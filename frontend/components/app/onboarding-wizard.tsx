@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useMemo, useState, useTransition } from "react";
 
 import { checkoutAction } from "@/app/actions/billing";
+import { saveIngestSourceAction } from "@/app/actions/ingest";
 import {
   completeOnboardingAction,
   saveOnboardingAction,
@@ -23,6 +24,7 @@ import { PlanCard } from "@/components/plan-card";
 import { buttonClasses } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import { idleState } from "@/lib/form-state";
 import { cx } from "@/lib/format";
 import type { BillingOverview, Onboarding, Plan, StreamKey, StreamSession } from "@/types/api";
 
@@ -31,6 +33,7 @@ type StepId =
   | "referral"
   | "usage"
   | "software"
+  | "channel"
   | "ingest-key"
   | "plugin-ask"
   | "plugin-download"
@@ -46,7 +49,7 @@ function buildSteps(
   software: "obs" | "streamlabs" | null,
   hasPlugin: boolean | null,
 ): StepId[] {
-  const head: StepId[] = ["welcome", "referral", "usage", "software", "ingest-key"];
+  const head: StepId[] = ["welcome", "referral", "usage", "software", "channel", "ingest-key"];
   const tail: StepId[] = ["social", "premium", "live"];
 
   if (software === "streamlabs") {
@@ -301,6 +304,11 @@ export function OnboardingWizard({
   /** Clear secret kept only in memory until onboarding ends. */
   const [creds, setCreds] = useState<Creds | null>(null);
   const [liveDetected, setLiveDetected] = useState(initial.live_detected);
+  const slotCount = Math.max(1, Math.min(4, overview.plan.max_concurrent_streams || 1));
+  const [channels, setChannels] = useState<string[]>(() => Array.from({ length: slotCount }, () => ""));
+  const [modes, setModes] = useState<Array<"rtmp" | "watch">>(() =>
+    Array.from({ length: slotCount }, () => "rtmp"),
+  );
 
   const steps = useMemo(() => buildSteps(software, hasPlugin), [software, hasPlugin]);
   const [step, setStep] = useState<StepId>(() =>
@@ -359,6 +367,34 @@ export function OnboardingWizard({
         return;
       }
       persist({ step: next, software }, next);
+      return;
+    }
+    if (step === "channel") {
+      if (channels.some((name) => name.trim().replace(/^[@#]/, "").length < 3)) {
+        setError("Indiquez le nom Twitch de chaque live, sans le @.");
+        return;
+      }
+      const data = new FormData();
+      data.set("slot_count", String(slotCount));
+      channels.forEach((name, index) => {
+        data.set(`mode_${index}`, modes[index] ?? "rtmp");
+        data.set(`channel_${index}`, name);
+      });
+      setError(null);
+      startTransition(async () => {
+        const result = await saveIngestSourceAction(idleState, data);
+        if (result.status === "error") {
+          setError(result.message ?? "Chaîne introuvable.");
+          return;
+        }
+        const saved = await saveOnboardingAction({ step: next });
+        if (saved.status === "error") {
+          setError(saved.message ?? "Enregistrement impossible.");
+          return;
+        }
+        setStep(next);
+        router.refresh();
+      });
       return;
     }
     if (step === "ingest-key") {
@@ -507,6 +543,53 @@ export function OnboardingWizard({
                 <p className="text-lg font-semibold text-white">{option.title}</p>
                 <p className="mt-1 text-sm text-ink-400">{option.body}</p>
               </button>
+            ))}
+          </div>
+        </Card>
+      ) : null}
+
+      {step === "channel" ? (
+        <Card>
+          <StepHeader
+            eyebrow="Chaîne"
+            title={slotCount > 1 ? "Les chaînes de vos lives" : "Votre chaîne Twitch"}
+            hint="Le chat, la parole et le volume restent les mêmes. Seule la vidéo change : la vôtre en RTMP, ou celle de la chaîne via streamlink. Aucun compte à connecter."
+          />
+          <div className="mt-6 space-y-4">
+            {channels.map((name, index) => (
+              <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
+                <legend className="px-1 text-sm font-medium text-white">
+                  {slotCount > 1 ? `Live ${index + 1}` : "Ce live"}
+                </legend>
+                <label className="block text-sm font-medium text-ink-200">
+                  Vidéo
+                  <select
+                    value={modes[index] ?? "rtmp"}
+                    onChange={(event) => {
+                      const value = event.target.value === "watch" ? "watch" : "rtmp";
+                      setModes((current) => current.map((item, i) => (i === index ? value : item)));
+                    }}
+                    className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100"
+                  >
+                    <option value="rtmp">Mon live — vidéo OBS (RTMP)</option>
+                    <option value="watch">Pas mon live — vidéo streamlink</option>
+                  </select>
+                </label>
+                <label className="block text-sm font-medium text-ink-200">
+                  Nom de chaîne Twitch
+                  <input
+                    value={name}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setChannels((current) => current.map((item, i) => (i === index ? value : item)));
+                    }}
+                    placeholder="xqc"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100"
+                  />
+                </label>
+              </fieldset>
             ))}
           </div>
         </Card>
@@ -800,8 +883,10 @@ export function OnboardingWizard({
               ? "…"
               : step === "welcome"
                 ? "C’est parti"
-                : step === "ingest-key"
-                  ? "Continuer avec cette clé"
+                : step === "channel"
+                  ? "Vérifier la chaîne"
+                  : step === "ingest-key"
+                    ? "Continuer avec cette clé"
                   : step === "plugin-connect" || step === "streamlabs-setup"
                     ? "C’est branché"
                     : step === "plugin-download"

@@ -22,6 +22,7 @@ import {
   getAuthSessions,
   getDataExports,
   getIngestKey,
+  getIngestSource,
   getSocialAccounts,
   requireSession,
 } from "@/lib/dal";
@@ -35,10 +36,16 @@ async function Settings() {
   const { token, me } = await requireSession(PATH);
   const { user, organization, capabilities } = me;
   const canManage = organization.role === "owner" || organization.role === "admin";
-  const [sessions, exports, ingestKey, social] = await Promise.all([
+  const [sessions, exports, ingestKey, ingestSource, social] = await Promise.all([
     getAuthSessions(token, PATH),
     capabilities.storage && canManage ? getDataExports(token, PATH) : Promise.resolve([]),
     capabilities.ingest_keys && canManage ? getIngestKey(token, PATH) : Promise.resolve(null),
+    capabilities.ingest_keys && canManage
+      ? getIngestSource(token, PATH)
+      : Promise.resolve({
+          slot_count: 1,
+          slots: [{ mode: "rtmp" as const, channel: "", channel_error: "", chat_error: "" }],
+        }),
     capabilities.social_oauth && canManage
       ? getSocialAccounts(token, PATH)
       : Promise.resolve({ items: [], oauth_available: false, platforms: [] }),
@@ -146,6 +153,8 @@ async function Settings() {
                 rtmpUrl={capabilities.ingest_rtmp_url}
                 existingKey={ingestKey}
                 timeZone={timeZone}
+                showSource
+                source={ingestSource}
               />
             </div>
           </Card>

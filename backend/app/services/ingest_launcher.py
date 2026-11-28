@@ -9,6 +9,7 @@ from __future__ import annotations
 import ast
 import asyncio
 import gzip
+import re
 import shlex
 import time
 import uuid
@@ -97,7 +98,15 @@ class InstanceView:
 
 
 class SpotLauncher(Protocol):
-    async def launch(self, *, organization_id: uuid.UUID, node_name: str) -> LaunchResult: ...
+    async def launch(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        node_name: str,
+        mode: str = "rtmp",
+        channel: str = "",
+        watch_path: str = "",
+    ) -> LaunchResult: ...
 
     async def terminate(self, *, instance_id: str) -> None: ...
 
@@ -110,10 +119,18 @@ class FakeSpotLauncher:
     def __init__(self) -> None:
         self.launched: dict[str, str] = {}
 
-    async def launch(self, *, organization_id: uuid.UUID, node_name: str) -> LaunchResult:
+    async def launch(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        node_name: str,
+        mode: str = "rtmp",
+        channel: str = "",
+        watch_path: str = "",
+    ) -> LaunchResult:
         import hashlib
 
-        _ = organization_id
+        _ = (organization_id, mode, channel, watch_path)
         # Stable for a given node name (relaunch) and different for each live slot.
         digest = hashlib.sha256(node_name.encode()).hexdigest()[:12]
         instance_id = f"i-fake-{digest}"
@@ -147,7 +164,9 @@ class AwsSpotLauncher:
             or "eu-north-1",
         )
 
-    def _boot_env_text(self) -> str:
+    def _boot_env_text(
+        self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
+    ) -> str:
         """Shell env for the spot. Stays in user-data, never in the media bucket."""
         settings = self._settings
         auth_url = (settings.ingest_api_auth_url or "").strip()
@@ -167,15 +186,20 @@ class AwsSpotLauncher:
             "AWS_REGION": (
                 settings.ingest_ec2_region or settings.s3_region or "eu-north-1"
             ),
-            "ASR_PROVIDER": (settings.asr_provider or "transcribe").strip(),
+            "ASR_PROVIDER": (settings.asr_provider or "whisper").strip(),
             "ASR_API_KEY": (
                 settings.asr_api_key.get_secret_value() if settings.asr_api_key else ""
             ),
             "ASR_BASE_URL": (settings.asr_base_url or "").strip(),
-            "ASR_MODEL": (settings.asr_model or "amazon-transcribe").strip(),
+            "ASR_MODEL": (
+                settings.asr_model or "Systran/faster-whisper-large-v3-turbo"
+            ).strip(),
             "BEDROCK_REGION": (settings.bedrock_region or "us-east-1").strip(),
             "BEDROCK_MODEL": (settings.bedrock_model or "us.openai.gpt-6-luna").strip(),
             "AUTH_HTTP_ADDRESS": auth_with_secret,
+            "MODE": "watch" if mode == "watch" and channel and watch_path else "rtmp",
+            "CH": channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else "",
+            "WATCH_PATH": watch_path if mode == "watch" else "",
         }
         lines = []
         for key, value in values.items():
@@ -215,12 +239,14 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         text = Path(__file__).with_name("ingest_onbox_analyze.py").read_text()
         return _strip_docstrings(text)
 
-    def _user_data_script(self) -> str:
+    def _user_data_script(
+        self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
+    ) -> str:
         """Self-contained boot script. Nothing is written to the media bucket."""
         region = (
             self._settings.ingest_ec2_region or self._settings.s3_region or "eu-north-1"
         )
-        env_text = self._boot_env_text()
+        env_text = self._boot_env_text(mode=mode, channel=channel, watch_path=watch_path)
         agent = self._packed_agent_source()
         onbox = self._packed_onbox_source()
         bootstrap = _strip_shell_comments(self._bootstrap_script(region))
@@ -249,7 +275,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "dnf install -y awscli python3 python3-pip"
             " || dnf install -y aws-cli python3 python3-pip || true\n"
             "python3 -m pip install --upgrade pip || true\n"
-            "python3 -m pip install 'boto3>=1.34' || true\n"
+            "python3 -m pip install 'boto3>=1.34' 'streamlink>=6' || true\n"
             "mkdir -p /etc/mediamtx /var/lib/streamclip/segments"
             " /var/run/streamclip /usr/local/bin /etc/streamclip\n"
             "if ! command -v ffmpeg >/dev/null 2>&1; then\n"
@@ -279,9 +305,13 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             + chunks["bootstrap"]
         )
 
-    def _user_data_gzip(self) -> bytes:
+    def _user_data_gzip(
+        self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
+    ) -> bytes:
         """Gzip for cloud-init. Decoded user-data must be <= 16384 bytes."""
-        raw = self._user_data_script().encode("utf-8")
+        raw = self._user_data_script(
+            mode=mode, channel=channel, watch_path=watch_path
+        ).encode("utf-8")
         packed = gzip.compress(raw, compresslevel=9, mtime=0)
         if len(packed) > 16384:
             raise RuntimeError(
@@ -355,7 +385,7 @@ while true; do
   PART="/var/lib/streamclip/segments/${{SAFE}}_$(printf %04d "$SEQ").partial.mp4"
   OUT="/var/lib/streamclip/segments/${{SAFE}}_$(printf %04d "$SEQ").mp4"
   ANALYZE="/var/lib/streamclip/segments/analyze_${{SAFE}}_$(printf %04d "$SEQ").mp4"
-  rm -f "$PART" "$OUT" "$ANALYZE"
+  rm -f "$PART" "$OUT" "$ANALYZE" "$PART.fifo"
   # Stream-copy the local RTMP. Do not ignore DTS (igndts stretches one video
   # frame across a congestion hole — picture frozen, audio still moving).
   # Keep the input queue modest: 4096 decoded-size packets plus a parallel
@@ -363,6 +393,15 @@ while true; do
   # OBS can stay connected to the edge while this reader drops or hangs
   # (librtmp often ignores -rw_timeout). Watch the file: if it stops growing,
   # kill ffmpeg and open a new read. Never exit the loop.
+  SLPID=0
+  INPUT="rtmp://127.0.0.1:1935/${{PATH_NAME}}"
+  STARTED_AT=$(date +%s)
+  if [ "$MODE" = watch ] && [ -n "$CH" ]; then
+    mkfifo "$PART.fifo"
+    streamlink "twitch.tv/$CH" best -O > "$PART.fifo" 2>>"$LOG" &
+    SLPID=$!
+    INPUT="$PART.fifo"
+  fi
   ffmpeg -hide_banner -loglevel warning -y \\
       -threads 1 \\
       -thread_queue_size 1024 \\
@@ -370,7 +409,7 @@ while true; do
       -rw_timeout 20000000 \\
       -fflags +genpts+discardcorrupt \\
       -err_detect ignore_err \\
-      -i "rtmp://127.0.0.1:1935/${{PATH_NAME}}" \\
+      -i "$INPUT" \\
       -t "$RECORD_S" \\
       -map "0:v:0" -map "0:a:0?" \\
       -c copy \\
@@ -410,8 +449,10 @@ while true; do
           "$EVENT_URL" >/dev/null 2>&1 || true
       fi
       kill -TERM "$FF_PID" 2>/dev/null || true
+      [ "$SLPID" = 0 ] || kill -TERM "$SLPID" 2>/dev/null || true
       sleep 1
       kill -KILL "$FF_PID" 2>/dev/null || true
+      [ "$SLPID" = 0 ] || kill -KILL "$SLPID" 2>/dev/null || true
       break
     fi
   done
@@ -470,7 +511,7 @@ while true; do
     QUEUED=0
     for _n in 1 2 3 4 5; do
       if curl -fsS --max-time 10 -X POST -H "Content-Type: application/json" \\
-        -d "{{\\"video_path\\":\\"${{ANALYZE}}\\",\\"stream_session_id\\":\\"${{LIVE_ID}}\\",\\"sequence\\":${{SEQ}},\\"storage_key\\":\\"${{KEY}}\\",\\"size_bytes\\":${{SIZE}}}}" \\
+        -d "{{\\"video_path\\":\\"${{ANALYZE}}\\",\\"stream_session_id\\":\\"${{LIVE_ID}}\\",\\"sequence\\":${{SEQ}},\\"storage_key\\":\\"${{KEY}}\\",\\"size_bytes\\":${{SIZE}},\\"started_at\\":$STARTED_AT}}" \\
         "http://127.0.0.1:8080/analyze"; then
         QUEUED=1
         break
@@ -629,10 +670,23 @@ UNIT
 systemctl daemon-reload
 systemctl enable --now streamclip-agent
 systemctl enable --now mediamtx
+[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
+if [ "$MODE" = watch ] && [ -n "$CH" ] && [ -n "$WATCH_PATH" ]; then
+  sleep 4
+  /usr/local/bin/streamclip-on-ready "$WATCH_PATH" || true
+fi
 """
 
 
-    async def launch(self, *, organization_id: uuid.UUID, node_name: str) -> LaunchResult:
+    async def launch(
+        self,
+        *,
+        organization_id: uuid.UUID,
+        node_name: str,
+        mode: str = "rtmp",
+        channel: str = "",
+        watch_path: str = "",
+    ) -> LaunchResult:
         settings = self._settings
         if not settings.ingest_launcher_configured:
             raise RuntimeError("Ingest EC2 launcher is not configured")
@@ -644,7 +698,9 @@ systemctl enable --now mediamtx
             # the API value exceed the 25600-byte encoded limit. Decoded gzip
             # must stay <= 16384. Hook and ASR keys stay in this payload,
             # not in the media bucket (every spot can read tmp/*).
-            user_data_gz = self._user_data_gzip()
+            user_data_gz = self._user_data_gzip(
+                mode=mode, channel=channel, watch_path=watch_path
+            )
             kwargs: dict = {
                 "ImageId": settings.ingest_ec2_ami_id,
                 "InstanceType": settings.ingest_ec2_instance_type or "t4g.medium",

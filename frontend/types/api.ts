@@ -45,6 +45,7 @@ export type Clip = {
   download_available: boolean;
   created_at: string;
   stream_session_id: string | null;
+  error?: string | null;
 };
 
 export type HighlightWord = {
@@ -70,6 +71,9 @@ export type Highlight = {
   camera: { detected: boolean; x: number; y: number };
   media_available: boolean;
   created_at: string;
+  clip_id?: string | null;
+  clip_status?: string | null;
+  triggers?: string[];
 };
 
 export type SocialAccount = {
@@ -407,6 +411,18 @@ export type AdminExport = {
 };
 
 export type AdminExportList = { items: AdminExport[]; next_cursor: string | null };
+
+export type IngestSlot = {
+  mode: "rtmp" | "watch";
+  channel: string;
+  channel_error: string;
+  chat_error: string;
+};
+
+export type IngestSource = {
+  slot_count: number;
+  slots: IngestSlot[];
+};
 
 export type StreamKey = {
   public_id: string;

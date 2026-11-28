@@ -1,0 +1,197 @@
+"""Export a highlight through the Remotion site, then show it in Clips."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+import httpx
+import pytest
+from pydantic import SecretStr
+from sqlalchemy import select
+
+from app.context import AppContext
+from app.core import release
+from app.core.ids import uuid7
+from app.models.clips import Clip, ClipVersion
+from app.models.enums import IngestProtocol, StreamSessionStatus
+from app.models.media import StreamSession
+from app.services import clip_render
+from tests.helpers import API, FakeStorage, error_code, register
+
+HOOK_SECRET = "ingest-hook-render-secret-32chars"
+RENDER_SECRET = "render-site-secret-32chars-value"
+
+
+async def _seed_highlight(client: httpx.AsyncClient, ctx: AppContext) -> tuple[object, UUID]:
+    monkey_secret = SecretStr(HOOK_SECRET)
+    ctx.settings.ingest_hook_secret = monkey_secret
+    account = await register(client, email=f"render-{uuid7().hex[:8]}@example.com")
+    async with ctx.db.system_tx() as session:
+        stream = StreamSession(
+            id=uuid7(),
+            organization_id=account.organization_id,
+            status=StreamSessionStatus.LIVE,
+            protocol=IngestProtocol.RTMP,
+            processing_profile="standard",
+        )
+        session.add(stream)
+        await session.flush()
+        stream_id = stream.id
+    posted = await client.post(
+        f"{API}/ingest/hooks/segment-analysis",
+        headers={"x-streamclip-ingest-secret": HOOK_SECRET},
+        json={
+            "stream_session_id": str(stream_id),
+            "sequence": 0,
+            "storage_key": f"tmp/lives/{stream_id}/seg_0000.mp4",
+            "size_bytes": 5_000_000,
+            "frames": 12,
+            "model": "us.openai.gpt-6-luna",
+            "provider": "onbox",
+            "transcript_text": "moment fort",
+            "transcript_words": [{"text": "moment", "start_ms": 1000, "end_ms": 1500}],
+            "moments": [
+                {
+                    "start_ms": 10_000,
+                    "end_ms": 70_000,
+                    "score": 0.9,
+                    "title": "A exporter",
+                    "description": "Vertical",
+                    "hashtags": ["#live"],
+                    "category": "punchline",
+                    "words": [{"text": "moment", "start_ms": 1000, "end_ms": 1500}],
+                    "camera": {"detected": True, "x": 1600, "y": 220},
+                }
+            ],
+        },
+    )
+    assert posted.status_code == 200, posted.text
+    listed = await client.get(f"{API}/highlights", headers=account.headers)
+    assert listed.status_code == 200
+    return account, UUID(listed.json()["items"][0]["id"])
+
+
+@pytest.mark.asyncio
+async def test_export_starts_remotion_and_callback_makes_the_clip_downloadable(
+    client: httpx.AsyncClient,
+    ctx: AppContext,
+    storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(release, "INGEST_KEYS_AVAILABLE", True)
+    account, highlight_id = await _seed_highlight(client, ctx)
+    ctx.settings.remotion_render_url = "https://render.test"
+    ctx.settings.remotion_render_secret = SecretStr(RENDER_SECRET)
+    seen: dict[str, object] = {}
+
+    async def fake_post(url: str, secret: str, payload: dict) -> None:
+        seen["url"] = url
+        seen["secret"] = secret
+        seen["payload"] = payload
+
+    monkeypatch.setattr(clip_render, "post_render_job", fake_post)
+
+    started = await client.post(
+        f"{API}/highlights/{highlight_id}/render",
+        headers=account.headers,
+        json={"gameplay_fit": "width"},
+    )
+    assert started.status_code == 200, started.text
+    body = started.json()
+    assert body["created"] is True
+    assert body["status"] == "rendering"
+    payload = seen["payload"]
+    assert isinstance(payload, dict)
+    assert payload["composition"] == "ViralHighlight"
+    assert payload["input_props"]["gameplayFit"] == "width"
+    assert payload["input_props"]["showWatermark"] is True
+    assert payload["input_props"]["src"].startswith("https://storage.test/")
+
+    again = await client.post(
+        f"{API}/highlights/{highlight_id}/render",
+        headers=account.headers,
+        json={"gameplay_fit": "height"},
+    )
+    assert again.status_code == 200
+    assert again.json()["created"] is False
+    assert again.json()["clip_id"] == body["clip_id"]
+
+    denied = await client.post(
+        f"{API}/clips/render-callback",
+        json={
+            "clip_id": body["clip_id"],
+            "version_id": payload["version_id"],
+            "status": "ready",
+        },
+    )
+    assert denied.status_code == 401
+    assert error_code(denied) == "invalid_render_secret"
+
+    missing = await client.post(
+        f"{API}/clips/render-callback",
+        headers={"x-streamclip-render-secret": RENDER_SECRET},
+        json={
+            "clip_id": body["clip_id"],
+            "version_id": payload["version_id"],
+            "status": "ready",
+            "size_bytes": 12,
+        },
+    )
+    assert missing.status_code == 503
+    assert error_code(missing) == "render_output_missing"
+
+    async with ctx.db.system_tx() as session:
+        version = (
+            await session.execute(
+                select(ClipVersion).where(ClipVersion.clip_id == UUID(body["clip_id"]))
+            )
+        ).scalar_one()
+        output_key = version.render_settings["storage_key"]
+    storage.objects[output_key] = b"mp4-bytes"
+
+    done = await client.post(
+        f"{API}/clips/render-callback",
+        headers={"x-streamclip-render-secret": RENDER_SECRET},
+        json={
+            "clip_id": body["clip_id"],
+            "version_id": payload["version_id"],
+            "status": "ready",
+            "size_bytes": len(b"mp4-bytes"),
+        },
+    )
+    assert done.status_code == 200, done.text
+
+    clips = await client.get(f"{API}/clips", headers=account.headers)
+    assert clips.status_code == 200
+    item = clips.json()["items"][0]
+    assert item["id"] == body["clip_id"]
+    assert item["status"] == "ready"
+    assert item["download_available"] is True
+    assert item["title"] == "A exporter"
+
+    highlights = await client.get(f"{API}/highlights", headers=account.headers)
+    assert highlights.json()["items"][0]["clip_status"] == "ready"
+
+
+@pytest.mark.asyncio
+async def test_export_without_a_render_site_does_not_create_a_clip(
+    client: httpx.AsyncClient, ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(release, "INGEST_KEYS_AVAILABLE", True)
+    account, highlight_id = await _seed_highlight(client, ctx)
+    ctx.settings.remotion_render_url = None
+    ctx.settings.remotion_render_secret = None
+    response = await client.post(
+        f"{API}/highlights/{highlight_id}/render",
+        headers=account.headers,
+        json={},
+    )
+    assert response.status_code == 503
+    assert error_code(response) == "render_unconfigured"
+    async with ctx.db.system_tx() as session:
+        count = (
+            await session.execute(
+                select(Clip).where(Clip.organization_id == account.organization_id)
+            )
+        ).scalars().all()
+    assert count == []

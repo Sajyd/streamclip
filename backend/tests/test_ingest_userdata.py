@@ -51,6 +51,9 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "BOOT_PREFIX" not in script
     assert "aws s3 cp" not in script.split("cat > /etc/streamclip/agent.env", 1)[0]
     assert "HOOK=" in script
+    assert "MODE=" in script
+    assert "streamlink" in script
+    assert "mkfifo" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
     assert not hasattr(launcher, "_publish_boot_bundle")
@@ -61,5 +64,6 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "def _render_html" in agent
     compile(agent, "agent.py", "exec")
     compile(onbox, "onbox.py", "exec")
-    assert "start_transcription_job" in onbox
+    assert "/asr" in onbox
+    assert "start_transcription_job" not in onbox
     assert "def _supervise_loops" in agent

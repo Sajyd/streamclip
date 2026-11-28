@@ -7,6 +7,7 @@ import subprocess
 from pathlib import Path
 
 from app.services import ingest_onbox_analyze as onbox
+from app.services.spike_signals import fuse_moments
 
 
 def test_extract_frames_seeks_every_ten_seconds(monkeypatch, tmp_path: Path) -> None:
@@ -57,88 +58,44 @@ def test_luna_timeline_keeps_word_and_frame_clocks(tmp_path: Path) -> None:
     assert len(images) == 2
 
 
-def test_transcribe_items_keep_word_times() -> None:
-    words = onbox._words_from_transcribe_items(
-        [
-            {
-                "type": "pronunciation",
-                "start_time": "180.0",
-                "end_time": "180.4",
-                "alternatives": [{"content": "let's"}],
-            },
-            {
-                "type": "pronunciation",
-                "start_time": "180.4",
-                "end_time": "181.0",
-                "alternatives": [{"content": "go"}],
-            },
-            {"type": "punctuation", "alternatives": [{"content": "!"}]},
-        ]
-    )
-    assert words == [
-        {"text": "let's", "start_ms": 180_000, "end_ms": 180_400},
-        {"text": "go!", "start_ms": 180_400, "end_ms": 181_000},
-    ]
-
-
-def test_transcribe_reads_job_word_times(monkeypatch) -> None:
+def test_transcribe_reads_spot_word_times(monkeypatch) -> None:
     seen: dict[str, object] = {}
 
-    class _Body:
+    class _Resp:
+        def __init__(self, payload: dict) -> None:
+            self._raw = json.dumps(payload).encode()
+
         def read(self) -> bytes:
-            return json.dumps(
-                {
-                    "results": {
-                        "transcripts": [{"transcript": "let's go"}],
-                        "items": [
-                            {
-                                "type": "pronunciation",
-                                "start_time": "180.0",
-                                "end_time": "181.0",
-                                "alternatives": [{"content": "go"}],
-                            }
-                        ],
-                    }
-                }
-            ).encode()
+            return self._raw
 
-    class _S3:
-        def get_object(self, **_kwargs):
-            return {"Body": _Body()}
+        def __enter__(self) -> _Resp:
+            return self
 
-        def delete_object(self, **kwargs):
-            seen["deleted"] = kwargs["Key"]
+        def __exit__(self, *_args: object) -> bool:
+            return False
 
-    class _Jobs:
-        def start_transcription_job(self, **kwargs):
-            seen["uri"] = kwargs["Media"]["MediaFileUri"]
-            seen["languages"] = kwargs["IdentifyMultipleLanguages"]
+    def urlopen(req, timeout=0):  # noqa: ANN001
+        _ = timeout
+        url = req.full_url
+        if url.endswith("/asr"):
+            return _Resp({"url": "http://10.0.0.8:8081"})
+        seen["audio"] = req.data
+        seen["url"] = url
+        return _Resp(
+            {"text": "let's go", "words": [{"text": "go", "start_ms": 180000, "end_ms": 181000}]}
+        )
 
-        def get_transcription_job(self, **_kwargs):
-            return {"TranscriptionJob": {"TranscriptionJobStatus": "COMPLETED"}}
+    monkeypatch.setenv("ASR_PROVIDER", "whisper")
+    monkeypatch.setenv("EVENT_URL", "https://streamclip.fr/api/v1/ingest/hooks/event")
+    monkeypatch.setenv("HOOK", "hook-test")
+    monkeypatch.setattr(onbox.urllib.request, "urlopen", urlopen)
 
-        def delete_transcription_job(self, **_kwargs):
-            seen["job_deleted"] = True
+    text, words = onbox.transcribe(b"RIFFwav", "tmp/lives/session/seg_0001.mp4")
 
-    def client(service, **_kwargs):
-        return _S3() if service == "s3" else _Jobs()
-
-    monkeypatch.setenv("ASR_PROVIDER", "transcribe")
-    monkeypatch.setenv("S3_BUCKET", "stream-clip")
-    monkeypatch.setenv("AWS_REGION", "eu-north-1")
-    monkeypatch.setitem(
-        __import__("sys").modules,
-        "boto3",
-        type("Boto", (), {"client": staticmethod(client)}),
-    )
-
-    text, words = onbox.transcribe(b"", "tmp/lives/session/seg_0001.mp4")
-
-    assert seen["uri"] == "s3://stream-clip/tmp/lives/session/seg_0001.mp4"
-    assert seen["languages"] is True
+    assert seen["url"] == "http://10.0.0.8:8081/transcribe"
+    assert seen["audio"] == b"RIFFwav"
     assert text == "let's go"
     assert words == [{"text": "go", "start_ms": 180_000, "end_ms": 181_000}]
-    assert seen["job_deleted"] is True
 
 
 def test_analyze_posts_frames_to_luna(monkeypatch, tmp_path: Path) -> None:
@@ -186,3 +143,79 @@ def test_analyze_posts_frames_to_luna(monkeypatch, tmp_path: Path) -> None:
 def test_transcribe_skips_when_provider_is_none(monkeypatch) -> None:
     monkeypatch.setenv("ASR_PROVIDER", "none")
     assert onbox.transcribe(b"abc") == ("", [])
+
+
+def _wav(seconds: int, loud_at: float) -> bytes:
+    import io
+    import math
+    import struct
+    import wave
+
+    rate = 16000
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        frames = bytearray()
+        for index in range(seconds * rate):
+            at = index / rate
+            amp = 8000 if loud_at <= at < loud_at + 3 else 180
+            sample = int(amp * math.sin(2 * math.pi * 220 * at))
+            frames += struct.pack("<h", sample)
+        handle.writeframes(frames)
+    return buf.getvalue()
+
+
+def test_audio_spike_marks_the_loud_stretch() -> None:
+    hits = onbox.audio_spike_times(_wav(90, 70))
+    assert hits
+    assert any(68_000 <= hit <= 76_000 for hit in hits)
+
+
+def test_chat_spike_marks_a_burst() -> None:
+    stamps = [second * 1000 for second in range(250)]
+    stamps += [second * 1000 + offset for second in range(250, 260) for offset in range(0, 1000, 100)]
+    hits = onbox.chat_spike_times(stamps, 300_000)
+    assert hits
+    assert any(250_000 <= hit <= 270_000 for hit in hits)
+
+
+def test_fuse_keeps_a_spoken_spike_and_drops_silence() -> None:
+    words = [
+        {"text": "let's", "start_ms": 120_000, "end_ms": 120_400},
+        {"text": "go", "start_ms": 120_400, "end_ms": 120_800},
+    ]
+    kept = fuse_moments(
+        [],
+        [{"kind": "audio", "time_ms": 10_000}, {"kind": "chat", "time_ms": 120_000}],
+        words,
+        180_000,
+    )
+    assert len(kept) == 1
+    assert kept[0]["triggers"] == ["chat"]
+    assert kept[0]["start_ms"] <= 120_000 <= kept[0]["end_ms"]
+
+
+def test_fuse_boosts_a_luna_moment_instead_of_duplicating_it() -> None:
+    moment = {
+        "start_ms": 90_000,
+        "end_ms": 150_000,
+        "score": 0.4,
+        "title": "Déjà trouvé",
+        "description": "",
+        "hashtags": [],
+        "category": "punchline",
+        "words": [],
+        "camera": {"detected": False, "x": 960, "y": 200},
+    }
+    kept = fuse_moments(
+        [moment],
+        [{"kind": "audio", "time_ms": 120_000}, {"kind": "chat", "time_ms": 121_000}],
+        [{"text": "go", "start_ms": 120_000, "end_ms": 120_200}],
+        180_000,
+    )
+    assert len(kept) == 1
+    assert kept[0]["title"] == "Déjà trouvé"
+    assert kept[0]["triggers"] == ["audio", "chat"]
+    assert kept[0]["score"] > 0.4

@@ -12,6 +12,7 @@ import type {
   Clip,
   DataExport,
   Highlight,
+  IngestSource,
   LivePlayback,
   Me,
   Meta,
@@ -105,6 +106,22 @@ export async function getAuthSessions(token: string, next: string): Promise<Auth
 
 export async function getDataExports(token: string, next: string): Promise<DataExport[]> {
   return unwrap(await api<{ items: DataExport[] }>("/account/exports", { token }), next).items;
+}
+
+const EMPTY_SOURCE: IngestSource = {
+  slot_count: 1,
+  slots: [{ mode: "rtmp", channel: "", channel_error: "", chat_error: "" }],
+};
+
+export async function getIngestSource(token: string, next: string): Promise<IngestSource> {
+  const result = await api<IngestSource>("/ingest/source", { token });
+  if (result.ok) {
+    return result.data;
+  }
+  if (result.error.status === 404) {
+    return EMPTY_SOURCE;
+  }
+  return unwrap(result, next);
 }
 
 export async function getIngestKey(token: string, next: string): Promise<StreamKey | null> {

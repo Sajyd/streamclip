@@ -46,6 +46,7 @@ class ViralMoment:
     words: list[dict[str, Any]]
     camera: CameraBox
     category: str = "punchline"
+    triggers: tuple[str, ...] = ()
 
 
 SYSTEM_PROMPT = """Tu analyses un extrait de live de 5 minutes (images + transcription).
@@ -255,6 +256,7 @@ def moments_to_json(moments: list[ViralMoment]) -> list[dict[str, Any]]:
             "category": m.category,
             "words": m.words,
             "camera": {"detected": m.camera.detected, "x": m.camera.x, "y": m.camera.y},
+            "triggers": list(m.triggers),
         }
         for m in moments
     ]

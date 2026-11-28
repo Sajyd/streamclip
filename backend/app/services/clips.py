@@ -33,6 +33,7 @@ class ClipRow:
     download_available: bool
     created_at: datetime
     stream_session_id: uuid.UUID | None
+    error: str | None = None
 
 
 async def list_clips(
@@ -101,6 +102,11 @@ async def list_clips(
                 download_available=download_available,
                 created_at=clip.created_at,
                 stream_session_id=clip.stream_session_id,
+                error=(
+                    version.error_message
+                    if version is not None and clip.status is ClipStatus.FAILED
+                    else None
+                ),
             )
         )
     return rows

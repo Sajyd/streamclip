@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.context import AppContext
 from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.models.analysis import HighlightCandidate
+from app.models.clips import Clip
 from app.models.enums import CandidateStatus
 from app.services.auth import Principal
 
@@ -36,6 +37,9 @@ class HighlightRow:
     words: list[dict[str, Any]]
     camera: dict[str, Any]
     created_at: datetime
+    clip_id: uuid.UUID | None = None
+    clip_status: str | None = None
+    triggers: tuple[str, ...] = ()
 
 
 def _row(candidate: HighlightCandidate) -> HighlightRow:
@@ -65,7 +69,42 @@ def _row(candidate: HighlightCandidate) -> HighlightRow:
             "y": int(camera.get("y") or 200),
         },
         created_at=candidate.created_at,
+        triggers=tuple(
+            item
+            for item in (breakdown.get("triggers") or [])
+            if item in ("chat", "audio")
+        ),
     )
+
+
+async def _attach_clips(
+    session: AsyncSession, organization_id: uuid.UUID, rows: list[HighlightRow]
+) -> list[HighlightRow]:
+    if not rows:
+        return rows
+    clips = (
+        await session.execute(
+            select(Clip)
+            .where(
+                Clip.organization_id == organization_id,
+                Clip.highlight_candidate_id.in_([row.id for row in rows]),
+                Clip.deleted_at.is_(None),
+            )
+            .order_by(Clip.created_at.desc())
+        )
+    ).scalars()
+    latest: dict[uuid.UUID, Clip] = {}
+    for clip in clips:
+        if clip.highlight_candidate_id and clip.highlight_candidate_id not in latest:
+            latest[clip.highlight_candidate_id] = clip
+    return [
+        replace(
+            row,
+            clip_id=latest[row.id].id if row.id in latest else None,
+            clip_status=latest[row.id].status.value if row.id in latest else None,
+        )
+        for row in rows
+    ]
 
 
 async def list_highlights(
@@ -87,7 +126,7 @@ async def list_highlights(
     if stream_session_id is not None:
         query = query.where(HighlightCandidate.stream_session_id == stream_session_id)
     rows = (await session.execute(query)).scalars().all()
-    return [_row(c) for c in rows]
+    return await _attach_clips(session, organization_id, [_row(c) for c in rows])
 
 
 async def get_highlight(
@@ -103,7 +142,8 @@ async def get_highlight(
     ).scalar_one_or_none()
     if candidate is None:
         raise NotFoundError("Highlight introuvable.", code="highlight_not_found")
-    return _row(candidate)
+    attached = await _attach_clips(session, organization_id, [_row(candidate)])
+    return attached[0]
 
 
 async def segment_media_url(

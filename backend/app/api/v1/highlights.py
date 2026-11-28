@@ -7,7 +7,14 @@ import uuid
 from fastapi import APIRouter, Query
 
 from app.api.deps import Ctx, CurrentPrincipal
-from app.schemas.api import HighlightList, HighlightOut, UrlResponse
+from app.schemas.api import (
+    HighlightList,
+    HighlightOut,
+    HighlightRenderOut,
+    HighlightRenderRequest,
+    UrlResponse,
+)
+from app.services import clip_render
 from app.services import highlights as highlights_service
 
 router = APIRouter(tags=["highlights"])
@@ -31,6 +38,9 @@ def _out(row: highlights_service.HighlightRow) -> HighlightOut:
         camera=row.camera,
         media_available=bool(row.storage_key),
         created_at=row.created_at,
+        clip_id=row.clip_id,
+        clip_status=row.clip_status,
+        triggers=list(row.triggers),
     )
 
 
@@ -65,3 +75,29 @@ async def highlight_media_url(
     highlight_id: uuid.UUID, principal: CurrentPrincipal, ctx: Ctx
 ) -> UrlResponse:
     return UrlResponse(url=await highlights_service.segment_media_url(ctx, principal, highlight_id))
+
+
+@router.post("/highlights/{highlight_id}/render", response_model=HighlightRenderOut)
+async def render_highlight(
+    highlight_id: uuid.UUID,
+    body: HighlightRenderRequest,
+    principal: CurrentPrincipal,
+    ctx: Ctx,
+) -> HighlightRenderOut:
+    """Start a vertical export on the deployed Remotion site."""
+    started = await clip_render.start_highlight_render(
+        ctx, principal, highlight_id, gameplay_fit=body.gameplay_fit
+    )
+    message = (
+        "Rendu lancé. Le clip apparaîtra dans Clips."
+        if started.created
+        else "Un rendu est déjà en cours pour ce highlight."
+    )
+    if started.status == "ready":
+        message = "Ce highlight est déjà rendu. Retrouvez-le dans Clips."
+    return HighlightRenderOut(
+        clip_id=started.clip_id,
+        status=started.status,
+        created=started.created,
+        message=message,
+    )

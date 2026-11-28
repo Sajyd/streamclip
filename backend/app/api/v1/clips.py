@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 from app.api.deps import Ctx, CurrentPrincipal
-from app.schemas.api import ClipList, ClipOut, UrlResponse
+from app.core.errors import AuthenticationError
+from app.schemas.api import ClipList, ClipOut, Message, RenderCallbackRequest, UrlResponse
+from app.services import clip_render
 from app.services import clips as clips_service
 
 router = APIRouter(tags=["clips"])
@@ -29,6 +31,7 @@ def _clip_out(row: clips_service.ClipRow) -> ClipOut:
         download_available=row.download_available,
         created_at=row.created_at,
         stream_session_id=row.stream_session_id,
+        error=row.error,
     )
 
 
@@ -44,3 +47,22 @@ async def clip_download_url(
     clip_id: uuid.UUID, principal: CurrentPrincipal, ctx: Ctx
 ) -> UrlResponse:
     return UrlResponse(url=await clips_service.download_url(ctx, principal, clip_id))
+
+
+@router.post("/clips/render-callback", response_model=Message)
+async def render_callback(
+    body: RenderCallbackRequest, request: Request, ctx: Ctx
+) -> Message:
+    """Remotion site reports that the MP4 was uploaded (or that render failed)."""
+    provided = request.headers.get("x-streamclip-render-secret", "")
+    if not clip_render.render_secret_ok(ctx, provided):
+        raise AuthenticationError("Secret de rendu invalide.", code="invalid_render_secret")
+    await clip_render.complete_render(
+        ctx,
+        clip_id=body.clip_id,
+        version_id=body.version_id,
+        status=body.status,
+        size_bytes=body.size_bytes,
+        error=body.error,
+    )
+    return Message(message="ok")

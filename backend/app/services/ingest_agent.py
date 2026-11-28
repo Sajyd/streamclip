@@ -20,6 +20,7 @@ import os
 import re
 import shutil
 import signal
+import socket
 import subprocess
 import threading
 import time
@@ -47,8 +48,6 @@ _lock = threading.Lock()
 _loops: dict[str, subprocess.Popen] = {}
 _started_at = time.time()
 _rate: dict[str, deque[float]] = defaultdict(deque)
-_net_prev: tuple[float, int, int] | None = None  # ts, rx, tx
-_net_bps: tuple[float, float] = (0.0, 0.0)
 # Background Luna analysis jobs (one worker thread pool via threading).
 _analyze_q: deque[dict[str, Any]] = deque()
 _analyze_inflight = 0
@@ -56,6 +55,8 @@ _analyze_done = 0
 _analyze_failed = 0
 _analyze_lock = threading.Lock()
 _analyze_workers_started = False
+_chat_times: deque[float] = deque(maxlen=20000)
+_chat_lock = threading.Lock()
 
 
 def _log(msg: str) -> None:
@@ -111,85 +112,6 @@ def _allow_request(client: str) -> bool:
         return False
     q.append(now)
     return True
-
-
-def _read_mem() -> dict:
-    out = {"total_mb": None, "available_mb": None, "used_pct": None}
-    try:
-        info: dict[str, int] = {}
-        for line in Path("/proc/meminfo").read_text().splitlines():
-            if ":" not in line:
-                continue
-            k, v = line.split(":", 1)
-            num = v.strip().split()[0]
-            info[k] = int(num)
-        total = info.get("MemTotal", 0)
-        avail = info.get("MemAvailable", 0)
-        if total > 0:
-            out["total_mb"] = round(total / 1024)
-            out["available_mb"] = round(avail / 1024)
-            out["used_pct"] = round(100 * (1 - avail / total), 1)
-    except OSError:
-        pass
-    return out
-
-
-def _read_load() -> list[float] | None:
-    try:
-        raw = Path("/proc/loadavg").read_text().split()
-        return [float(raw[0]), float(raw[1]), float(raw[2])]
-    except (OSError, ValueError, IndexError):
-        return None
-
-
-def _read_disk(path: Path) -> dict:
-    out = {"path": str(path), "total_gb": None, "used_gb": None, "free_gb": None, "used_pct": None}
-    try:
-        st = os.statvfs(path)
-        total = st.f_frsize * st.f_blocks
-        free = st.f_frsize * st.f_bavail
-        used = total - free
-        out["total_gb"] = round(total / (1024**3), 2)
-        out["used_gb"] = round(used / (1024**3), 2)
-        out["free_gb"] = round(free / (1024**3), 2)
-        out["used_pct"] = round(100 * used / total, 1) if total else None
-    except OSError:
-        pass
-    return out
-
-
-def _read_net() -> dict:
-    """Approx RX/TX bitrates on the primary non-lo interface."""
-    global _net_prev, _net_bps
-    rx = tx = 0
-    iface = None
-    try:
-        for line in Path("/proc/net/dev").read_text().splitlines()[2:]:
-            if ":" not in line:
-                continue
-            name, rest = line.split(":", 1)
-            name = name.strip()
-            if name == "lo":
-                continue
-            cols = rest.split()
-            r, t = int(cols[0]), int(cols[8])
-            if r + t >= rx + tx:
-                rx, tx, iface = r, t, name
-    except (OSError, ValueError, IndexError):
-        return {"iface": None, "rx_mbps": 0.0, "tx_mbps": 0.0}
-    now = time.time()
-    if _net_prev is not None:
-        dt = max(0.001, now - _net_prev[0])
-        _net_bps = (
-            max(0.0, (rx - _net_prev[1]) * 8 / dt / 1_000_000),
-            max(0.0, (tx - _net_prev[2]) * 8 / dt / 1_000_000),
-        )
-    _net_prev = (now, rx, tx)
-    return {
-        "iface": iface,
-        "rx_mbps": round(_net_bps[0], 2),
-        "tx_mbps": round(_net_bps[1], 2),
-    }
 
 
 def _buffer_stats() -> dict:
@@ -430,6 +352,7 @@ def _analyze_worker() -> None:
                 sequence=int(job["sequence"]),
                 storage_key=str(job["storage_key"]),
                 size_bytes=int(job.get("size_bytes") or 0),
+                chat_times_ms=list(job.get("chat_times_ms") or []),
             )
             with _analyze_lock:
                 _analyze_done += 1
@@ -446,6 +369,49 @@ def _analyze_worker() -> None:
                 pass
 
 
+def _chat_slice(started_at: float) -> list[int]:
+    if started_at <= 0:
+        return []
+    with _chat_lock:
+        stamps = list(_chat_times)
+    return [
+        int((stamp - started_at) * 1000)
+        for stamp in stamps
+        if started_at - 1 <= stamp <= started_at + 400
+    ]
+
+
+def _chat_loop() -> None:
+    channel = os.environ.get("CH", "").strip().lower().lstrip("#@")
+    if not re.fullmatch(r"[a-z0-9_]{3,25}", channel):
+        return
+    while True:
+        try:
+            sock = socket.create_connection(("irc.chat.twitch.tv", 6667), 30)
+            sock.settimeout(180)
+            sock.sendall(f"NICK justinfan{int(time.time()) % 100000}\r\nJOIN #{channel}\r\n".encode())
+            pending = b""
+            while True:
+                try:
+                    chunk = sock.recv(4096)
+                except socket.timeout:
+                    continue
+                if not chunk:
+                    break
+                pending += chunk
+                while b"\r\n" in pending:
+                    line, pending = pending.split(b"\r\n", 1)
+                    if line.startswith(b"PING"):
+                        sock.sendall(b"PONG :tmi.twitch.tv\r\n")
+                    elif b" PRIVMSG " in line:
+                        with _chat_lock:
+                            _chat_times.append(time.time())
+            sock.close()
+        except Exception as exc:  # noqa: BLE001
+            _log(f"chat_fail err={exc}")
+            time.sleep(5)
+
+
 def queue_analyze(
     *,
     video_path: str,
@@ -453,6 +419,7 @@ def queue_analyze(
     sequence: int,
     storage_key: str,
     size_bytes: int = 0,
+    started_at: float = 0,
 ) -> dict:
     """Queue local FFmpeg + ASR + Luna for a segment already on disk / S3."""
     path = (video_path or "").strip()
@@ -469,6 +436,7 @@ def queue_analyze(
         "sequence": int(sequence),
         "storage_key": str(storage_key).strip(),
         "size_bytes": int(size_bytes or 0),
+        "chat_times_ms": _chat_slice(float(started_at or 0)),
     }
     with _analyze_lock:
         # Drop duplicate sequence still waiting.
@@ -523,10 +491,10 @@ def stop_path(path: str) -> dict:
 
 
 def _asr_configured() -> bool:
-    provider = (os.environ.get("ASR_PROVIDER") or "transcribe").strip().lower()
+    provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
     if provider in ("", "none"):
         return False
-    if provider in ("bedrock", "voxtral", "transcribe"):
+    if provider in ("bedrock", "voxtral", "transcribe", "whisper"):
         return True
     return bool((os.environ.get("ASR_API_KEY") or "").strip())
 
@@ -569,28 +537,12 @@ def status() -> dict:
         "role": "dedicated-analysis",
         "port": PORT,
         "uptime_s": int(time.time() - _started_at),
-        "uptime_human": _fmt_uptime(int(time.time() - _started_at)),
         "rtmp_port": 1935,
         "storage_configured": bool(os.environ.get("S3_BUCKET")),
         "event_hook_configured": bool(os.environ.get("EVENT_URL")),
-        "memory": _read_mem(),
-        "loadavg": _read_load(),
-        "disk_root": _read_disk(Path("/")),
-        "disk_segments": _read_disk(SEGMENTS_DIR if SEGMENTS_DIR.exists() else Path("/var/lib")),
-        "bandwidth": _read_net(),
         "buffer": buf,
         "analyze": _analyze_stats(),
     }
-
-
-def _fmt_uptime(seconds: int) -> str:
-    h, rem = divmod(seconds, 3600)
-    m, s = divmod(rem, 60)
-    if h:
-        return f"{h}h {m}m {s}s"
-    if m:
-        return f"{m}m {s}s"
-    return f"{s}s"
 
 
 def _hook_secret() -> str:
@@ -906,6 +858,7 @@ class Handler(BaseHTTPRequestHandler):
                     sequence=int(body.get("sequence") or 0),
                     storage_key=str(body.get("storage_key") or ""),
                     size_bytes=int(body.get("size_bytes") or 0),
+                    started_at=float(body.get("started_at") or 0),
                 ),
             )
             return
@@ -940,6 +893,7 @@ def main() -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     SEGMENTS_DIR.mkdir(parents=True, exist_ok=True)
     _ensure_analyze_workers()
+    threading.Thread(target=_chat_loop, name="twitch-chat", daemon=True).start()
     threading.Thread(target=_supervise_loops, name="loop-supervise", daemon=True).start()
     recovered = recover_loops()
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)

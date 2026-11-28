@@ -1,9 +1,11 @@
 "use client";
 
 import { Player } from "@remotion/player";
-import { useEffect, useMemo, useState } from "react";
+import { useActionState, useEffect, useMemo, useState } from "react";
 
+import { renderHighlightAction } from "@/app/actions/highlights";
 import { ViralHighlight, COMPOSITION, type GameplayFit } from "@/remotion/ViralHighlight";
+import { idleState, type FormState } from "@/lib/form-state";
 import type { Highlight } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
@@ -29,6 +31,11 @@ export function HighlightPlayer({
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [fit, setFit] = useState<GameplayFit>("height");
+  const [renderState, renderAction, renderPending] = useActionState(
+    renderHighlightAction,
+    idleState as FormState,
+  );
+  const clipStatus = highlight.clip_status;
 
   const durationInFrames = useMemo(() => {
     const ms = Math.max(1000, highlight.relative_end_ms - highlight.relative_start_ms);
@@ -79,9 +86,30 @@ export function HighlightPlayer({
             <p className="mt-2 text-xs text-brand-300">{highlight.hashtags.join(" ")}</p>
           ) : null}
         </div>
-        <div className="flex flex-wrap gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <Badge tone="brand">{highlight.category}</Badge>
           {highlight.camera.detected ? <Badge tone="neutral">Cam streamer</Badge> : null}
+          {highlight.triggers?.includes("chat") ? <Badge tone="neutral">Chat</Badge> : null}
+          {highlight.triggers?.includes("audio") ? <Badge tone="neutral">Volume</Badge> : null}
+          {clipStatus === "ready" ? (
+            <a href="/clips" className={buttonClasses({ variant: "secondary", size: "sm" })}>
+              Voir le clip
+            </a>
+          ) : clipStatus === "queued" || clipStatus === "rendering" ? (
+            <span className="text-xs text-ink-300">Rendu en cours</span>
+          ) : (
+            <form action={renderAction}>
+              <input type="hidden" name="highlight_id" value={highlight.id} />
+              <input type="hidden" name="gameplay_fit" value={layoutControl ? fit : "height"} />
+              <button
+                type="submit"
+                disabled={renderPending || !highlight.media_available}
+                className={buttonClasses({ size: "sm" })}
+              >
+                {renderPending ? "Envoi…" : clipStatus === "failed" ? "Réessayer" : "Exporter"}
+              </button>
+            </form>
+          )}
         </div>
       </div>
 
@@ -148,6 +176,17 @@ export function HighlightPlayer({
         </div>
       ) : null}
       {error ? <p className="mt-2 text-xs text-danger-400">{error}</p> : null}
+      {renderState.status === "error" && renderState.message ? (
+        <p className="mt-2 text-xs text-danger-400">{renderState.message}</p>
+      ) : null}
+      {renderState.status === "success" && renderState.message ? (
+        <p className="mt-2 text-xs text-ok-400">
+          {renderState.message}{" "}
+          <a href="/clips" className="underline">
+            Ouvrir Clips
+          </a>
+        </p>
+      ) : null}
     </Card>
   );
 }

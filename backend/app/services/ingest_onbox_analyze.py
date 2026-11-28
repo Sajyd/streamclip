@@ -2,7 +2,7 @@
 """On-box 5-min segment analysis for the dedicated :8080 agent.
 
 Runs on the EC2 spot with stdlib + boto3 (installed at boot):
-  keyframes at fixed times → Amazon Transcribe (word times) → Bedrock GPT-6 Luna →
+  keyframes at fixed times → shared Whisper spot (word times) → Bedrock GPT-6 Luna →
   POST moments to the API persist hook.
 
 Deployed as /usr/local/bin/streamclip_onbox_analyze.py alongside the agent.
@@ -11,6 +11,7 @@ Deployed as /usr/local/bin/streamclip_onbox_analyze.py alongside the agent.
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -19,7 +20,9 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+from array import array
 from pathlib import Path
+from statistics import median
 from typing import Any
 
 # One still every 10s (≤24 per 5-min window). Keyframe-only so the decoder
@@ -164,99 +167,85 @@ def extract_audio_wav(video: Path, wav: Path) -> bool:
     return True
 
 
-def _words_from_transcribe_items(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Amazon Transcribe items. Times are seconds from the start of the segment."""
+def _words_from_spot(payload: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Whisper spot JSON. Times are already milliseconds from the segment start."""
     words: list[dict[str, Any]] = []
-    for item in items:
-        content = str(((item.get("alternatives") or [{}])[0]).get("content") or "")
-        if not content:
-            continue
-        if item.get("type") == "punctuation" and words:
-            words[-1]["text"] = f"{words[-1]['text']}{content}"
+    for word in payload.get("words") or []:
+        text = str(word.get("text") or "").strip()
+        if not text:
             continue
         try:
-            start_ms = int(float(item["start_time"]) * 1000)
-            end_ms = int(float(item["end_time"]) * 1000)
+            start_ms = int(word["start_ms"])
+            end_ms = int(word["end_ms"])
         except (KeyError, TypeError, ValueError):
             continue
-        words.append({"text": content, "start_ms": start_ms, "end_ms": max(start_ms + 1, end_ms)})
-    return words
+        words.append({"text": text, "start_ms": start_ms, "end_ms": max(start_ms + 1, end_ms)})
+    text = str(payload.get("text") or "").strip() or " ".join(word["text"] for word in words)
+    return text, words
+
+
+def _asr_lookup_url() -> str:
+    event = (os.environ.get("EVENT_URL") or "").strip().rstrip("/")
+    if event.endswith("/event"):
+        return event[: -len("/event")] + "/asr"
+    return f"{event}/asr" if event else ""
 
 
 def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str, Any]]]:
-    """Amazon Transcribe. Each word has start_ms/end_ms from the start of the segment."""
-    provider = (os.environ.get("ASR_PROVIDER") or "transcribe").strip().lower()
-    if provider in ("", "none"):
-        _log("asr_skipped provider_none")
-        return "", []
-    bucket = (os.environ.get("S3_BUCKET") or "").strip()
-    region = (os.environ.get("AWS_REGION") or "eu-north-1").strip()
-    key = storage_key.strip().lstrip("/")
-    if not bucket or (not key and not audio):
-        _log("asr_skipped no_media")
-        return "", []
-    try:
-        import boto3  # type: ignore[import-untyped]
+    """Shared g6f Whisper spot. Each word has start_ms/end_ms from the segment start.
 
-        s3 = boto3.client("s3", region_name=region)
-        jobs = boto3.client("transcribe", region_name=region)
-    except Exception as exc:  # noqa: BLE001
-        _log(f"asr_fail err={exc}")
+    The spot is launched with the live and may still be loading the model when
+    the first segment closes, so this retries for a few minutes.
+    """
+    _ = storage_key
+    provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
+    if provider in ("", "none") or not audio:
+        _log("asr_skipped")
         return "", []
-    uploaded = ""
-    if not key:
-        uploaded = f"tmp/asr/{int(time.time() * 1000)}.wav"
-        key = uploaded
-        s3.put_object(Bucket=bucket, Key=key, Body=audio, ContentType="audio/wav")
-    job_name = f"sc-{int(time.time() * 1000)}"
-    out_key = f"tmp/asr/{job_name}.json"
-    try:
-        jobs.start_transcription_job(
-            TranscriptionJobName=job_name,
-            Media={"MediaFileUri": f"s3://{bucket}/{key}"},
-            IdentifyMultipleLanguages=True,
-            LanguageOptions=["fr-FR", "en-US", "en-GB", "es-ES", "de-DE"],
-            OutputBucketName=bucket,
-            OutputKey=out_key,
-        )
-        status = "IN_PROGRESS"
-        failure = ""
-        for _ in range(90):
-            job = jobs.get_transcription_job(TranscriptionJobName=job_name)["TranscriptionJob"]
-            status = job.get("TranscriptionJobStatus") or ""
-            if status in ("COMPLETED", "FAILED"):
-                failure = str(job.get("FailureReason") or "")
-                break
-            time.sleep(2)
-        if status != "COMPLETED":
-            _log(f"asr_fail status={status} reason={failure[:240]}")
-            return "", []
-        try:
-            raw = s3.get_object(Bucket=bucket, Key=out_key)["Body"].read()
-        except Exception:  # noqa: BLE001
-            out_key = f"{out_key}.json"
-            raw = s3.get_object(Bucket=bucket, Key=out_key)["Body"].read()
-        payload = json.loads(raw)
-    except Exception as exc:  # noqa: BLE001
-        _log(f"asr_fail err={exc}")
+    lookup = _asr_lookup_url()
+    hook = os.environ.get("HOOK") or ""
+    if not lookup or not hook:
+        _log("asr_skipped no_hook")
         return "", []
-    finally:
-        try:
-            jobs.delete_transcription_job(TranscriptionJobName=job_name)
-        except Exception:  # noqa: BLE001
-            pass
-        for extra in (out_key, uploaded):
-            if not extra:
-                continue
+    host = ""
+    payload: dict[str, Any] | None = None
+    for _try in range(36):
+        if not host:
             try:
-                s3.delete_object(Bucket=bucket, Key=extra)
-            except Exception:  # noqa: BLE001
-                pass
-    results = payload.get("results") or {}
-    words = _words_from_transcribe_items(results.get("items") or [])
-    text = " ".join(part.get("transcript", "") for part in results.get("transcripts") or []).strip()
-    if not text:
-        text = " ".join(word["text"] for word in words).strip()
+                req = urllib.request.Request(
+                    lookup, headers={"X-Streamclip-Ingest-Secret": hook}
+                )
+                with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
+                    host = str(json.loads(resp.read().decode() or "{}").get("url") or "")
+            except Exception as exc:  # noqa: BLE001
+                _log(f"asr_lookup_fail err={exc}")
+        if host:
+            try:
+                req = urllib.request.Request(
+                    host.rstrip("/") + "/transcribe",
+                    data=audio,
+                    method="POST",
+                    headers={
+                        "Content-Type": "audio/wav",
+                        "X-Streamclip-Ingest-Secret": hook,
+                    },
+                )
+                with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
+                    payload = json.loads(resp.read().decode() or "{}")
+                break
+            except urllib.error.HTTPError as exc:
+                _log(f"asr_fail status={exc.code}")
+                if exc.code in (400, 401):
+                    return "", []
+                host = ""
+            except Exception as exc:  # noqa: BLE001
+                _log(f"asr_fail err={exc}")
+                host = ""
+        time.sleep(5)
+    if not payload:
+        _log("asr_skipped no_spot")
+        return "", []
+    text, words = _words_from_spot(payload)
     _log(
         f"asr_ok words={len(words)} chars={len(text)} "
         f"first_ms={words[0]['start_ms'] if words else 0} "
@@ -350,13 +339,74 @@ def _converse_text(response: dict[str, Any]) -> str:
     ).strip()
 
 
+def _pcm(wav: bytes) -> bytes:
+    if len(wav) < 44 or wav[:4] != b"RIFF":
+        return b""
+    i = 12
+    while i + 8 <= len(wav):
+        size = int.from_bytes(wav[i + 4 : i + 8], "little")
+        if wav[i : i + 4] == b"data":
+            return wav[i + 8 : i + 8 + size]
+        i += 8 + size + (size & 1)
+    return b""
+
+
+def audio_spike_times(wav: bytes) -> list[int]:
+    samples = array("h")
+    pcm = _pcm(wav)
+    samples.frombytes(pcm[: len(pcm) // 2 * 2])
+    hop = 8000
+    if len(samples) < hop * 120:
+        return []
+    levels = []
+    for start in range(0, len(samples) - hop + 1, hop):
+        window = samples[start : start + hop : 4]
+        levels.append(math.sqrt(sum(s * s for s in window) / len(window)))
+    base = max(median(levels), 50)
+    hits, last = [], -10**9
+    for i in range(6, len(levels)):
+        at = (i - 3) * 500
+        if sum(levels[i - 6 : i]) / 6 >= 2 * base and at - last >= 20000:
+            hits.append(at)
+            last = at
+    return hits
+
+
+def chat_spike_times(stamps_ms: list[int], duration_ms: int) -> list[int]:
+    if duration_ms < 60000:
+        return []
+    secs = min(int(duration_ms // 1000), 300)
+    counts = [0] * (secs + 1)
+    for raw in stamps_ms:
+        try:
+            sec = int(raw) // 1000
+        except (TypeError, ValueError):
+            continue
+        if 0 <= sec <= secs:
+            counts[sec] += 1
+    hits: list[int] = []
+    for end in range(60, secs + 1):
+        recent = sum(counts[end - 9 : end + 1])
+        base = sum(counts[: end - 9]) / max(end - 9, 1) * 10
+        at = end * 1000
+        if recent >= 40 and recent >= 3 * base and (not hits or at - hits[-1] >= 20000):
+            hits.append(at)
+    return hits
+
+
 def _luna_timeline(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
+    signals: list[dict[str, Any]] | None = None,
 ) -> str:
     """JSON clock Luna uses to place a highlight inside the segment."""
     payload = {
+        "signals": [
+            {"kind": str(item.get("kind") or ""), "time_ms": int(item["time_ms"])}
+            for item in (signals or [])[:12]
+            if "time_ms" in item
+        ],
         "words": [
             {
                 "text": str(word.get("text") or ""),
@@ -378,6 +428,7 @@ def _luna_content(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
+    signals: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Timeline JSON, then each distinct JPEG labeled with its segment time.
 
@@ -386,7 +437,7 @@ def _luna_content(
     in the JSON.
     """
     content: list[dict[str, Any]] = [
-        {"text": _luna_timeline(transcript_text, transcript_words, frames)}
+        {"text": _luna_timeline(transcript_text, transcript_words, frames, signals)}
     ]
     seen: set[bytes] = set()
     for _path, time_ms in frames:
@@ -404,6 +455,7 @@ def luna_analyze(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
+    signals: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
     """Call Bedrock GPT-6 Luna. Returns (moments, model_id, diagnostics)."""
     model = (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip()
@@ -426,7 +478,7 @@ def luna_analyze(
         raise RuntimeError("boto3 required on dedicated box") from exc
 
     client = boto3.client("bedrock-runtime", region_name=region)
-    content = _luna_content(transcript_text, transcript_words, frames)
+    content = _luna_content(transcript_text, transcript_words, frames, signals)
     response = client.converse(
         modelId=model,
         system=[{"text": SYSTEM_PROMPT}],
@@ -485,25 +537,10 @@ def luna_analyze(
         )
     else:
         diagnostics["empty_reason"] = ""
-        diagnostics["moment_summaries"] = [
-            {
-                "title": _clip(m.get("title"), 80),
-                "score": m.get("score"),
-                "start_ms": m.get("start_ms"),
-                "end_ms": m.get("end_ms"),
-                "category": m.get("category"),
-            }
-            for m in kept[:8]
-        ]
     _log(
         "luna_result "
-        f"frames={len(frames)} unique={diagnostics['unique_frames']} "
-        f"in={diagnostics['input_tokens']} words={len(transcript_words)} "
-        f"chars={len(transcript_text)} stop={diagnostics.get('stop_reason')} "
-        f"raw={diagnostics['raw_moments']} kept={len(kept)} "
-        f"dropped={diagnostics['dropped_count']} "
-        f"reason={diagnostics['empty_reason']} "
-        f"preview={diagnostics['raw_preview'][:400]}"
+        f"frames={len(frames)} kept={len(kept)} "
+        f"raw={diagnostics['raw_moments']} reason={diagnostics['empty_reason']}"
     )
     return kept, model, diagnostics
 
@@ -570,6 +607,18 @@ def post_analysis_result(payload: dict[str, Any]) -> bool:
     return False
 
 
+def _segment_signals(
+    wav: bytes, chat_times_ms: list[int] | None
+) -> tuple[list[dict[str, Any]], int]:
+    duration_ms = (len(_pcm(wav)) // 2) * 1000 // 16000 if wav else 300_000
+    spikes = [{"kind": "audio", "time_ms": at} for at in audio_spike_times(wav)]
+    spikes.extend(
+        {"kind": "chat", "time_ms": at}
+        for at in chat_spike_times(list(chat_times_ms or []), duration_ms)
+    )
+    return spikes, duration_ms
+
+
 def analyze_segment_file(
     *,
     video_path: Path,
@@ -577,6 +626,7 @@ def analyze_segment_file(
     sequence: int,
     storage_key: str,
     size_bytes: int = 0,
+    chat_times_ms: list[int] | None = None,
 ) -> dict[str, Any]:
     """Full local pipeline for one 5-min MP4. Returns the payload posted to the API."""
     size_bytes = size_bytes or (video_path.stat().st_size if video_path.is_file() else 0)
@@ -587,8 +637,10 @@ def analyze_segment_file(
         frames = extract_frames(video_path, frames_dir)
         transcript_text = ""
         words: list[dict[str, Any]] = []
-        if extract_audio_wav(video_path, wav_path):
-            transcript_text, words = transcribe(wav_path.read_bytes(), storage_key)
+        wav = wav_path.read_bytes() if extract_audio_wav(video_path, wav_path) else b""
+        if wav:
+            transcript_text, words = transcribe(wav, storage_key)
+        spikes, duration_ms = _segment_signals(wav, chat_times_ms)
         moments: list[dict[str, Any]] = []
         model = (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip()
         provider = "bedrock"
@@ -605,6 +657,7 @@ def analyze_segment_file(
                     transcript_text=transcript_text,
                     transcript_words=words,
                     frames=frames,
+                    signals=spikes,
                 )
                 moments = _attach_words(moments, words)
                 diagnostics["frames"] = len(frames)
@@ -619,6 +672,11 @@ def analyze_segment_file(
             diagnostics["empty_reason"] = "no_frames_no_transcript"
             diagnostics["frames"] = 0
             _log(f"skip_no_media seq={sequence} size={size_bytes}")
+
+        diagnostics["duration_ms"] = duration_ms
+        diagnostics["spikes"] = [
+            {"kind": item["kind"], "time_ms": item["time_ms"]} for item in spikes[:12]
+        ]
 
         payload = {
             "stream_session_id": stream_session_id,

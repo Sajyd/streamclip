@@ -218,6 +218,7 @@ async def persist_segment_analysis(
                     "relative_end_ms": moment.end_ms,
                     "segment_sequence": sequence,
                     "storage_key": storage_key,
+                    "triggers": list(moment.triggers),
                 },
                 verification={
                     "source": "luna",

@@ -287,10 +287,33 @@ async def _provision_node(
     node: IngestNode,
     organization_id: uuid.UUID,
     now: datetime,
+    slot: int = 0,
 ) -> IngestNode:
     launcher = get_launcher(settings)
     try:
-        launched = await launcher.launch(organization_id=organization_id, node_name=node.name)
+        from app.models.identity import OrganizationSettings
+        from app.services import ingest as ingest_service
+
+        settings_row = await session.get(OrganizationSettings, organization_id)
+        profile = dict((settings_row.preference_profile if settings_row else None) or {})
+        details = _details(node)
+        if not isinstance(details.get("slot"), int):
+            details["slot"] = slot
+            node.details = details
+        from app.services.ingest_slots import pick_slot
+
+        chosen = pick_slot(profile, int(details["slot"]))
+        mode = chosen["mode"] if chosen["mode"] in ("rtmp", "watch") else "rtmp"
+        channel = chosen["channel"]
+        key = await ingest_service.get_active_key(session, organization_id)
+        watch_path = f"live/{key.public_id}" if key is not None and mode == "watch" else ""
+        launched = await launcher.launch(
+            organization_id=organization_id,
+            node_name=node.name,
+            mode=mode,
+            channel=channel,
+            watch_path=watch_path,
+        )
     except Exception as exc:
         log.error("ingest_spot_launch_failed", organization_id=str(organization_id), error=str(exc))
         node.status = IngestNodeStatus.LOST
@@ -379,7 +402,7 @@ async def _ensure_extra_slot(
     )
     session.add(node)
     await session.flush()
-    return await _provision_node(session, settings, node, organization_id, now)
+    return await _provision_node(session, settings, node, organization_id, now, slot=len(busy))
 
 
 async def ensure_dedicated_node(

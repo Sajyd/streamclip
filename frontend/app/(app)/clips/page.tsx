@@ -3,7 +3,7 @@ import { Suspense } from "react";
 
 import { ClipsLibrary } from "@/components/app/clips-library";
 import { Skeleton } from "@/components/ui/primitives";
-import { getClips, requireSession } from "@/lib/dal";
+import { getClips, getSocialAccounts, requireSession } from "@/lib/dal";
 
 export const metadata: Metadata = { title: "Clips" };
 
@@ -11,8 +11,14 @@ const PATH = "/clips";
 
 async function ClipsContent() {
   const { token, me } = await requireSession(PATH);
-  const clips = await getClips(token, PATH);
-  return <ClipsLibrary clips={clips} timeZone={me.user.timezone} />;
+  const [clips, social] = await Promise.all([
+    getClips(token, PATH),
+    getSocialAccounts(token, PATH),
+  ]);
+  const platforms = social.items
+    .filter((account) => account.status === "connected")
+    .map((account) => account.platform);
+  return <ClipsLibrary clips={clips} timeZone={me.user.timezone} platforms={platforms} />;
 }
 
 export default function ClipsPage() {

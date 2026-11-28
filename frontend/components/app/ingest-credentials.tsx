@@ -7,15 +7,16 @@ import {
   resolveIngestAction,
   revokeIngestKeyAction,
   rotateIngestKeyAction,
+  saveIngestSourceAction,
   type IssueKeyState,
   type ResolveState,
 } from "@/app/actions/ingest";
 import { buttonClasses } from "@/components/ui/button";
-import { Form, FormMessage, SubmitButton } from "@/components/ui/form";
+import { Field, Form, FormMessage, SubmitButton } from "@/components/ui/form";
 import { Notice } from "@/components/ui/primitives";
 import { idleState, type FormState } from "@/lib/form-state";
 import { cx, formatDateTime } from "@/lib/format";
-import type { StreamKey } from "@/types/api";
+import type { IngestSource, StreamKey } from "@/types/api";
 
 const INITIAL: IssueKeyState = { ...idleState };
 
@@ -122,6 +123,63 @@ function IssueOrRotateForm({
   );
 }
 
+const selectClass =
+  "mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100";
+
+/** Channel name and video source for each live the plan allows. */
+export function IngestSourceForm({ source }: { source: IngestSource }) {
+  return (
+    <Form action={saveIngestSourceAction} className="space-y-4">
+      <input type="hidden" name="slot_count" value={source.slot_count} />
+      <p className="text-sm text-ink-400">
+        Le chat, la parole et le volume décident du clip sur chaque live. Seule la vidéo
+        change : OBS en RTMP, ou streamlink si ce n&apos;est pas votre live. Aucun compte
+        Twitch à connecter. Un nom introuvable ou un chat muet s&apos;affiche ici pour que
+        vous corrigiez.
+        {source.slot_count > 1
+          ? ` Votre offre a ${source.slot_count} lives : chacun a son nom et sa source. Le second ouvre un second serveur RTMP, ou un second streamlink.`
+          : " Pris en compte au prochain démarrage du serveur."}
+      </p>
+      {source.slots.map((slot, index) => (
+        <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
+          <legend className="px-1 text-sm font-medium text-white">
+            {source.slot_count > 1 ? `Live ${index + 1}` : "Ce live"}
+          </legend>
+          <label className="block text-sm font-medium text-ink-200">
+            Vidéo
+            <select name={`mode_${index}`} defaultValue={slot.mode} className={selectClass}>
+              <option value="rtmp">Mon live — vidéo OBS (RTMP)</option>
+              <option value="watch">Pas mon live — vidéo streamlink</option>
+            </select>
+          </label>
+          <Field
+            name={`channel_${index}`}
+            label="Nom de chaîne Twitch"
+            defaultValue={slot.channel}
+            placeholder="xqc"
+            autoComplete="off"
+            spellCheck={false}
+            required
+          />
+          {slot.channel_error ? (
+            <p role="alert" className="text-sm text-danger-400">
+              {slot.channel_error}
+            </p>
+          ) : null}
+          {slot.chat_error ? (
+            <p role="alert" className="text-sm text-danger-400">
+              {slot.chat_error}
+            </p>
+          ) : null}
+        </fieldset>
+      ))}
+      <SubmitButton pendingLabel="Vérification…" variant="secondary">
+        Enregistrer
+      </SubmitButton>
+    </Form>
+  );
+}
+
 /** Create / rotate / revoke — one RTMP URL + stream key for OBS. */
 export function StreamKeyManager({
   canManage,
@@ -132,6 +190,8 @@ export function StreamKeyManager({
   defaultLabel,
   onIssued,
   compact = false,
+  showSource = false,
+  source,
 }: {
   canManage: boolean;
   ingestOnline: boolean;
@@ -142,6 +202,9 @@ export function StreamKeyManager({
   onIssued?: (key: StreamKey) => void;
   /** Shorter copy for onboarding. */
   compact?: boolean;
+  /** Settings and live page: one channel per simultaneous live. */
+  showSource?: boolean;
+  source?: IngestSource;
 }) {
   const [freshKey, setFreshKey] = useState<StreamKey | null>(null);
   const [resolveState, resolveAction, resolvePending] = useActionState(
@@ -285,6 +348,8 @@ export function StreamKeyManager({
           Seul un administrateur de l&apos;espace peut créer ou régénérer la clé.
         </p>
       )}
+
+      {showSource && canManage && source ? <IngestSourceForm source={source} /> : null}
     </div>
   );
 }

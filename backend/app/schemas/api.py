@@ -216,6 +216,7 @@ class ClipOut(ApiModel):
     download_available: bool
     created_at: datetime
     stream_session_id: uuid.UUID | None
+    error: str | None = None
 
 
 class ClipList(ApiModel):
@@ -239,10 +240,32 @@ class HighlightOut(ApiModel):
     camera: dict[str, Any] = {}
     media_available: bool = False
     created_at: datetime
+    clip_id: uuid.UUID | None = None
+    clip_status: str | None = None
+    triggers: list[str] = []
 
 
 class HighlightList(ApiModel):
     items: list[HighlightOut]
+
+
+class HighlightRenderRequest(ApiModel):
+    gameplay_fit: Literal["height", "width"] = "height"
+
+
+class HighlightRenderOut(ApiModel):
+    clip_id: uuid.UUID
+    status: str
+    created: bool
+    message: str
+
+
+class RenderCallbackRequest(ApiModel):
+    clip_id: uuid.UUID
+    version_id: uuid.UUID
+    status: Literal["ready", "failed"]
+    size_bytes: int | None = None
+    error: str | None = None
 
 
 class SocialAccountOut(ApiModel):
@@ -643,6 +666,38 @@ class StreamKeyIssueRequest(ApiModel):
     label: Annotated[str, Field(default="", max_length=80)] = ""
 
 
+class IngestSlotOut(ApiModel):
+    """One live. Video is RTMP or streamlink; chat, speech and loudness are shared.
+
+    `channel` is a Twitch login, not an OAuth connection. Errors are empty when
+    the name resolves and public chat answers.
+    """
+
+    mode: Literal["rtmp", "watch"] = "rtmp"
+    channel: str = ""
+    channel_error: str = ""
+    chat_error: str = ""
+
+
+class IngestSlotIn(ApiModel):
+    mode: Literal["rtmp", "watch"] = "rtmp"
+    channel: Annotated[str, Field(max_length=32)] = ""
+
+
+class IngestSourceOut(ApiModel):
+    """One slot per simultaneous live the plan allows."""
+
+    slot_count: int
+    slots: list[IngestSlotOut]
+
+
+class IngestSourceUpdate(ApiModel):
+    slots: list[IngestSlotIn] = []
+    # Older clients send a single live. Kept so a one-field form still saves.
+    mode: Literal["rtmp", "watch"] = "rtmp"
+    channel: Annotated[str, Field(max_length=32)] = ""
+
+
 class IngestResolveRequest(ApiModel):
     # Full OBS stream key: `{public_id}/{secret}` (shown once at issue time).
     # Optional when the caller is authenticated — resolve uses their org.
@@ -741,6 +796,12 @@ class SegmentGateOut(ApiModel):
     record_seconds: int = 0
 
 
+class AsrSpotOut(ApiModel):
+    """Private URL of the shared Whisper spot. Empty while that spot is booting."""
+
+    url: str = ""
+
+
 class SegmentAnalysisMomentIn(ApiModel):
     """One viral moment already extracted on the per-user EC2 spot."""
 
@@ -755,6 +816,7 @@ class SegmentAnalysisMomentIn(ApiModel):
     category: Annotated[str, Field(max_length=32)] = "punchline"
     words: list[dict[str, Any]] = Field(default_factory=list)
     camera: dict[str, Any] = Field(default_factory=dict)
+    triggers: list[str] = Field(default_factory=list)
 
 
 class SegmentAnalysisHookRequest(ApiModel):

@@ -102,6 +102,11 @@ class FakeStorage:
     ) -> str:
         return f"https://storage.test/{key}?expires={expires_seconds}"
 
+    async def presigned_upload_url(
+        self, key: str, *, content_type: str, expires_seconds: int = 3600
+    ) -> str:
+        return f"https://storage.test/upload/{key}?type={content_type}&expires={expires_seconds}"
+
 
 # --- Stripe --------------------------------------------------------------------
 

@@ -78,6 +78,14 @@ resource "aws_security_group" "ingest" {
     cidr_blocks = ["0.0.0.0/0"]
   }
 
+  ingress {
+    description = "Shared Whisper spot, ingest spots only"
+    from_port   = 8081
+    to_port     = 8081
+    protocol    = "tcp"
+    self        = true
+  }
+
   dynamic "ingress" {
     for_each = length(var.ssh_cidr_blocks) > 0 ? [1] : []
     content {

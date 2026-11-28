@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.api.deps import Ctx, CurrentPrincipal, Meta, OptionalPrincipal
 from app.core import release
 from app.core.errors import (
+    AppError,
     AuthenticationError,
     NotFoundError,
     PermissionDeniedError,
@@ -28,6 +29,7 @@ from app.models.enums import (
     StreamEndReason,
     StreamSessionStatus,
 )
+from app.models.identity import OrganizationSettings
 from app.models.media import StreamKey, StreamSession
 from app.schemas.api import (
     IngestAuthHookRequest,
@@ -36,8 +38,13 @@ from app.schemas.api import (
     IngestRelayTargetOut,
     IngestResolveOut,
     IngestResolveRequest,
+    IngestSlotIn,
+    IngestSlotOut,
+    IngestSourceOut,
+    IngestSourceUpdate,
     LivePlaybackOut,
     Message,
+    AsrSpotOut,
     SegmentAnalysisHookOut,
     SegmentAnalysisHookRequest,
     SegmentGateOut,
@@ -46,6 +53,7 @@ from app.schemas.api import (
     StreamSessionList,
     StreamSessionOut,
 )
+from app.services import asr_spot
 from app.services import ingest as ingest_service
 from app.services import ingest_nodes
 from app.services import playback as playback_service
@@ -326,6 +334,104 @@ async def get_ingest_key(principal: CurrentPrincipal, ctx: Ctx) -> StreamKeyOut:
         raise NotFoundError("Aucune clé d'ingestion active.", code="stream_key_not_found")
     instance_rtmp = await _instance_rtmp_for_org(ctx, principal.organization_id)
     return _key_out(ctx, key, instance_rtmp_url=instance_rtmp)
+
+
+def _slot_count(plan_streams: int) -> int:
+    from app.services.ingest_slots import SLOT_CAP
+
+    return max(1, min(SLOT_CAP, int(plan_streams or 1)))
+
+
+def _source_out(profile: dict, count: int) -> IngestSourceOut:
+    from app.services.ingest_slots import pad_slots, read_slots
+
+    rows = pad_slots(read_slots(profile), count)
+    return IngestSourceOut(
+        slot_count=count,
+        slots=[
+            IngestSlotOut(
+                mode=row["mode"] if row["mode"] in ("rtmp", "watch") else "rtmp",
+                channel=row["channel"],
+                channel_error=row["channel_error"],
+                chat_error=row["chat_error"],
+            )
+            for row in rows
+        ],
+    )
+
+
+@router.get("/ingest/source", response_model=IngestSourceOut)
+async def get_ingest_source(principal: CurrentPrincipal, ctx: Ctx) -> IngestSourceOut:
+    from app.services import entitlements
+
+    async with ctx.db.system_tx() as session:
+        row = await session.get(OrganizationSettings, principal.organization_id)
+        profile = dict((row.preference_profile if row else None) or {})
+        ent = await entitlements.get_entitlement(session, principal.organization_id)
+    return _source_out(profile, _slot_count(ent.plan.max_concurrent_streams))
+
+
+@router.put("/ingest/source", response_model=IngestSourceOut)
+async def update_ingest_source(
+    body: IngestSourceUpdate, principal: CurrentPrincipal, ctx: Ctx
+) -> IngestSourceOut:
+    from app.services import entitlements, twitch_channel
+    from app.services.ingest_slots import channel_ok, clean_channel
+
+    if not principal.can_manage_organization:
+        raise PermissionDeniedError(
+            "Seul un administrateur de l'espace peut choisir la source du live.",
+            code="insufficient_role",
+        )
+    incoming = list(body.slots)
+    if not incoming:
+        incoming = [IngestSlotIn(mode=body.mode, channel=body.channel)]
+    async with ctx.db.system_tx() as session:
+        row = await session.get(OrganizationSettings, principal.organization_id)
+        if row is None:
+            raise NotFoundError("Organisation introuvable.", code="organization_not_found")
+        ent = await entitlements.get_entitlement(session, principal.organization_id)
+        count = _slot_count(ent.plan.max_concurrent_streams)
+        if len(incoming) != count:
+            raise AppError(
+                f"Cette offre a {count} live(s). Indiquez un nom de chaîne pour chacun.",
+                code="slot_count",
+            )
+        saved: list[dict[str, str]] = []
+        for index, slot in enumerate(incoming):
+            label = f"Live {index + 1}"
+            login = clean_channel(slot.channel)
+            if not login:
+                raise AppError(
+                    f"{label} : indiquez le nom de la chaîne Twitch.",
+                    code="channel_required",
+                )
+            if not channel_ok(login):
+                raise AppError(
+                    f"{label} : nom de chaîne Twitch invalide.",
+                    code="invalid_channel",
+                )
+            channel_error, chat_error = twitch_channel.probe(login)
+            if channel_error:
+                raise AppError(f"{label} : {channel_error}", code="channel_not_found")
+            mode = slot.mode if slot.mode in ("rtmp", "watch") else "rtmp"
+            saved.append(
+                {
+                    "mode": mode,
+                    "channel": login,
+                    "channel_error": "",
+                    "chat_error": chat_error,
+                }
+            )
+        profile = dict(row.preference_profile or {})
+        profile["ingest_slots"] = saved
+        # First slot stays on the old keys so a launch that has not been
+        # updated still reads a channel.
+        profile["ingest_mode"] = saved[0]["mode"]
+        profile["twitch_channel"] = saved[0]["channel"]
+        row.preference_profile = profile
+        await session.flush()
+    return _source_out({"ingest_slots": saved}, count)
 
 
 @router.post(
@@ -975,6 +1081,14 @@ async def mediamtx_event(
     )
 
 
+@router.get("/ingest/hooks/asr", response_model=AsrSpotOut)
+async def asr_spot_hook(request: Request, ctx: Ctx) -> AsrSpotOut:
+    """Private URL of the shared Whisper spot. Empty until that spot has an IP."""
+    _require_hook_secret(request, ctx)
+    async with ctx.db.system_tx() as session:
+        return AsrSpotOut(url=await asr_spot.current_url(session))
+
+
 @router.get("/ingest/hooks/segment-gate", response_model=SegmentGateOut)
 async def segment_gate(
     request: Request,
@@ -1026,25 +1140,35 @@ async def segment_analysis_persist(
     _require_hook_secret(request, ctx)
     from app.services.bedrock_luna import CameraBox, ViralMoment
     from app.services.segment_pipeline import WINDOW_MS, persist_segment_analysis
+    from app.services.spike_signals import fuse_moments
 
+    diagnostics = body.diagnostics or {}
+    fused = fuse_moments(
+        [item.model_dump() for item in body.moments],
+        list(diagnostics.get("spikes") or []),
+        list(body.transcript_words or []),
+        int(diagnostics.get("duration_ms") or 300_000),
+    )
     moments: list[ViralMoment] = []
-    for raw in body.moments:
-        cam = raw.camera or {}
+    for raw in fused:
+        cam = raw.get("camera") or {}
+        triggers = [item for item in (raw.get("triggers") or []) if item in ("chat", "audio")]
         moments.append(
             ViralMoment(
-                start_ms=raw.start_ms,
-                end_ms=raw.end_ms,
-                score=raw.score,
-                title=raw.title,
-                description=raw.description,
-                hashtags=list(raw.hashtags)[:12],
-                words=list(raw.words or []),
+                start_ms=int(raw["start_ms"]),
+                end_ms=int(raw["end_ms"]),
+                score=float(raw.get("score") or 0),
+                title=str(raw.get("title") or "Moment fort")[:200],
+                description=str(raw.get("description") or "")[:2000],
+                hashtags=[str(tag) for tag in (raw.get("hashtags") or [])][:12],
+                words=list(raw.get("words") or []),
                 camera=CameraBox(
                     detected=bool(cam.get("detected")),
                     x=max(0, min(1919, int(cam.get("x") or 960))),
                     y=max(0, min(1079, int(cam.get("y") or 200))),
                 ),
-                category=raw.category or "punchline",
+                category=str(raw.get("category") or "punchline")[:32],
+                triggers=tuple(triggers)[:4],
             )
         )
 

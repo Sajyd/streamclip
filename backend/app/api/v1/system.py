@@ -97,6 +97,10 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
     leftover `analysis.transcribe` rows close instead of staying queued; the
     handler does not download video or call Luna.
     """
+    async with ctx.db.system_tx() as session:
+        from app.services import asr_spot
+
+        await asr_spot.reconcile(session, ctx.settings)
     summary = await run_due_tasks(
         ctx,
         worker=f"drain-{getattr(request.state, 'request_id', 'unknown')}",

@@ -5,10 +5,45 @@ import { refresh } from "next/cache";
 import { api } from "@/lib/api";
 import { failure, success, text, type FormState } from "@/lib/form-state";
 import { authorized } from "@/lib/mutations";
-import type { IngestResolve, StreamKey } from "@/types/api";
+import type { IngestResolve, IngestSource, StreamKey } from "@/types/api";
 
 export type IssueKeyState = FormState & { key?: StreamKey };
 export type ResolveState = FormState & { resolve?: IngestResolve };
+
+export async function saveIngestSourceAction(
+  _previous: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const count = Math.max(1, Number(text(formData, "slot_count") || "1"));
+  const slots = Array.from({ length: count }, (_, index) => ({
+    mode: text(formData, `mode_${index}`) === "watch" ? "watch" : "rtmp",
+    channel: text(formData, `channel_${index}`).replace(/^[@#]/, "").toLowerCase(),
+  }));
+  const result = await authorized((token) =>
+    api<IngestSource>("/ingest/source", {
+      method: "PUT",
+      token,
+      body: { slots },
+    }),
+  );
+  if (!result.ok) {
+    const values: Record<string, string> = { slot_count: String(count) };
+    for (const [index, slot] of slots.entries()) {
+      values[`mode_${index}`] = slot.mode;
+      values[`channel_${index}`] = slot.channel;
+    }
+    return failure(result.error, values);
+  }
+  refresh();
+  const saved = result.data.slots
+    .map((slot, index) => {
+      const video = slot.mode === "watch" ? "streamlink" : "RTMP";
+      const problem = slot.chat_error ? ` — ${slot.chat_error}` : "";
+      return `Live ${index + 1} : ${video}, chat de ${slot.channel}${problem}`;
+    })
+    .join(". ");
+  return success(`${saved}. Le prochain serveur croise le chat, la parole et le volume.`);
+}
 
 export async function issueIngestKeyAction(
   _previous: IssueKeyState,

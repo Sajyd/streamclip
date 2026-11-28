@@ -111,12 +111,14 @@ class Settings(BaseSettings):
     ingest_rtmps_url: str | None = None
 
     # --- ASR / transcription ------------------------------------------------
-    # On the spot: transcribe (Amazon Transcribe, word times, instance role) | none.
+    # On the ingest spot: whisper (shared g6f spot, word times) | none.
     # API leftovers: none | console | openai_compatible.
-    asr_provider: str = "transcribe"
+    asr_provider: str = "whisper"
     asr_api_key: SecretStr | None = None
     asr_base_url: str = ""
-    asr_model: str = "amazon-transcribe"
+    asr_model: str = "Systran/faster-whisper-large-v3-turbo"
+    # Shared by every live. Spot, started and stopped with the lives.
+    asr_instance_type: str = "g6f.large"
 
     # --- Bedrock multimodal (OpenAI GPT-6 Luna) -----------------------------
     # Luna is served via cross-Region inference on bedrock-runtime (US profile).
@@ -124,6 +126,12 @@ class Settings(BaseSettings):
     bedrock_model: str = "us.openai.gpt-6-luna"
     # Length of each recorded HD segment on the ingest instance (seconds).
     segment_duration_sec: int = 300
+
+    # --- Remotion render site ------------------------------------------------
+    # Dedicated renderer (not this API). Export posts a job; the site uploads
+    # the MP4 to a presigned URL and calls back.
+    remotion_render_url: str | None = None
+    remotion_render_secret: SecretStr | None = None
 
     # --- Operations ---------------------------------------------------------
     cron_secret: SecretStr | None = None

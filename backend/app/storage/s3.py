@@ -125,3 +125,14 @@ class ObjectStorage:
             Params=params,
             ExpiresIn=expires_seconds,
         )
+
+    async def presigned_upload_url(
+        self, key: str, *, content_type: str, expires_seconds: int = 3600
+    ) -> str:
+        """PUT URL for the render site. Content-Type is part of the signature."""
+        return await asyncio.to_thread(
+            self._client.generate_presigned_url,
+            "put_object",
+            Params={"Bucket": self.bucket, "Key": key, "ContentType": content_type},
+            ExpiresIn=expires_seconds,
+        )
