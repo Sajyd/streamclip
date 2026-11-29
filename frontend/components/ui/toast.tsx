@@ -51,7 +51,9 @@ export function toast(message: string, tone: ToastTone = "info") {
 
 function subscribe(listener: () => void) {
   listeners.add(listener);
-  return () => listeners.delete(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 function snapshot() {
