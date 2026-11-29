@@ -501,11 +501,14 @@ while true; do
       echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upload_fail path=$PATH_NAME seq=$SEQ key=$KEY" >>"$LOG" || true
     fi
     # Ack only after the object is actually on S3. Analysis still runs from the local file.
+    ELAPSED_S=$(($(date +%s)-STARTED_AT))
+    [ $ELAPSED_S -lt 1 ]&&ELAPSED_S=1
+    [ $ELAPSED_S -gt $RECORD_S ]&&ELAPSED_S=$RECORD_S
     ACK=""
     if [ "$UPLOADED" = 1 ]; then
     ACK=$(curl -fsS --max-time 20 -X POST -H "Content-Type: application/json" \\
       -H "X-Streamclip-Ingest-Secret: $HOOK" \\
-      -d "{{\\"event\\":\\"segment\\",\\"path\\":\\"${{PATH_NAME}}\\",\\"protocol\\":\\"rtmp\\",\\"storage_key\\":\\"${{KEY}}\\",\\"sequence\\":${{SEQ}},\\"size_bytes\\":${{SIZE}},\\"processed_ms\\":$((RECORD_S * 1000))}}" \\
+      -d "{{\\"event\\":\\"segment\\",\\"path\\":\\"${{PATH_NAME}}\\",\\"protocol\\":\\"rtmp\\",\\"storage_key\\":\\"${{KEY}}\\",\\"sequence\\":${{SEQ}},\\"size_bytes\\":${{SIZE}},\\"processed_ms\\":$((ELAPSED_S * 1000))}}" \\
       "$EVENT_URL" || true)
     fi
     if printf '%s' "$ACK" | grep -q 'quota_exhausted'; then

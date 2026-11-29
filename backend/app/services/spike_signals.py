@@ -81,15 +81,18 @@ def fuse_moments(
             for word in words
             if int(word["end_ms"]) >= start and int(word["start_ms"]) <= end
         ]
-        if len(quote) < 2:
+        if len(quote) < 2 and (words or "audio" not in group["kinds"]):
             continue
         kinds = sorted(group["kinds"])
+        title = " ".join(str(word["text"]) for word in quote[:8])[:80]
+        if not title:
+            title = "Cri" if "audio" in kinds else "Moment fort"
         moments.append(
             {
                 "start_ms": start,
                 "end_ms": max(start + 1, end),
                 "score": 0.74 if len(kinds) > 1 else 0.58,
-                "title": " ".join(str(word["text"]) for word in quote[:8])[:80] or "Moment fort",
+                "title": title,
                 "description": "Repéré par " + " et ".join(kinds) + ".",
                 "hashtags": [],
                 "category": "reaction",

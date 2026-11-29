@@ -356,7 +356,7 @@ def audio_spike_times(wav: bytes) -> list[int]:
     pcm = _pcm(wav)
     samples.frombytes(pcm[: len(pcm) // 2 * 2])
     hop = 8000
-    if len(samples) < hop * 120:
+    if len(samples) < hop * 16:
         return []
     levels = []
     for start in range(0, len(samples) - hop + 1, hop):

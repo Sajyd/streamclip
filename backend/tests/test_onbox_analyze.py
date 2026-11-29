@@ -211,6 +211,19 @@ def test_speech_without_a_moment_stays_empty() -> None:
     )
 
 
+def test_a_shout_without_a_transcript_is_still_a_moment() -> None:
+    kept = fuse_moments(
+        [],
+        [{"kind": "audio", "time_ms": 40_000}],
+        [],
+        120_000,
+    )
+    assert len(kept) == 1
+    assert kept[0]["title"] == "Cri"
+    assert kept[0]["triggers"] == ["audio"]
+    assert kept[0]["start_ms"] <= 40_000 <= kept[0]["end_ms"]
+
+
 def test_fuse_keeps_a_spoken_spike_and_drops_silence() -> None:
     words = [
         {"text": "let's", "start_ms": 120_000, "end_ms": 120_400},
