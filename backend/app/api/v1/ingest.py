@@ -1253,8 +1253,8 @@ async def segment_analysis_persist(
             diagnostics=analysis_log,
         )
         if already_billed is None:
-                heard = int((body.diagnostics or {}).get("duration_ms") or WINDOW_MS)
-                bill = min(heard, WINDOW_MS, ent.quota.remaining_ms)
+            heard = int((body.diagnostics or {}).get("duration_ms") or WINDOW_MS)
+            bill = min(heard, WINDOW_MS, ent.quota.remaining_ms)
             await ingest_service.record_processed_tick(
                 session,
                 stream,
