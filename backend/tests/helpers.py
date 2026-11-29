@@ -90,6 +90,9 @@ class FakeStorage:
     async def object_exists(self, key: str) -> bool:
         return key in self.objects
 
+    async def object_size(self, key: str) -> int:
+        return len(self.objects[key])
+
     async def delete_tenant_objects(self, organization_id: uuid.UUID) -> int:
         prefix = f"tenants/{organization_id}/"
         keys = [key for key in self.objects if key.startswith(prefix)]

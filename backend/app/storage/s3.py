@@ -89,12 +89,16 @@ class ObjectStorage:
 
     async def object_exists(self, key: str) -> bool:
         try:
-            await asyncio.to_thread(self._client.head_object, Bucket=self.bucket, Key=key)
+            await self.object_size(key)
         except ClientError as exc:
             if exc.response.get("Error", {}).get("Code") in ("404", "NoSuchKey", "NotFound"):
                 return False
             raise
         return True
+
+    async def object_size(self, key: str) -> int:
+        head = await asyncio.to_thread(self._client.head_object, Bucket=self.bucket, Key=key)
+        return int(head["ContentLength"])
 
     def _delete_prefix(self, prefix: str) -> int:
         deleted = 0

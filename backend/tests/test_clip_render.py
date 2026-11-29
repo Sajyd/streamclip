@@ -216,6 +216,10 @@ async def test_lambda_render_webhook_copies_the_mp4(
     assert payload["type"] == "start"
     assert payload["version"] == "4.0.314"
     assert payload["serveUrl"] == clip_render.SERVE_URL
+    assert payload["deleteAfter"] is None
+    assert payload["outName"]["bucketName"] == ctx.settings.s3_bucket
+    assert "/clips/" in payload["outName"]["key"]
+    assert payload["outName"]["key"].endswith(".mp4")
     custom = payload["webhook"]["customData"]
 
     webhook = {

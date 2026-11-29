@@ -105,6 +105,7 @@ def lambda_start_payload(
     props: dict[str, Any],
     clip_id: uuid.UUID,
     version_id: uuid.UUID,
+    output_key: str,
 ) -> dict[str, Any]:
     secret = settings.remotion_render_secret
     if secret is None:
@@ -126,10 +127,12 @@ def lambda_start_payload(
         "x264Preset": None,
         "jpegQuality": 80,
         "maxRetries": 1,
-        "privacy": "private",
+        "privacy": "no-acl",
         "logLevel": "info",
         "frameRange": None,
-        "outName": None,
+        # The MP4 is the user's clip. It is written into the app bucket and
+        # kept there; Remotion must not expire it.
+        "outName": {"bucketName": settings.s3_bucket, "key": output_key},
         "timeoutInMilliseconds": 30000,
         "chromiumOptions": {},
         "scale": 1,
@@ -153,7 +156,7 @@ def lambda_start_payload(
         "bucketName": None,
         "audioCodec": None,
         "offthreadVideoCacheSizeInBytes": None,
-        "deleteAfter": "1-day",
+        "deleteAfter": None,
         "colorSpace": None,
         "preferLossless": False,
         "forcePathStyle": False,
@@ -376,7 +379,11 @@ async def start_highlight_render(
         props = {**input_props, "src": source_url}
         if use_lambda:
             payload = lambda_start_payload(
-                settings, props=props, clip_id=clip_id, version_id=version_id
+                settings,
+                props=props,
+                clip_id=clip_id,
+                version_id=version_id,
+                output_key=output_key,
             )
             await asyncio.to_thread(invoke_lambda, settings, payload)
         else:
@@ -451,7 +458,16 @@ async def apply_lambda_webhook(ctx: AppContext, body: bytes, signature: str) -> 
         raise ServiceUnavailableError(
             "La vidéo rendue n'a pas d'adresse.", code="render_output_missing"
         )
-    size = await copy_lambda_output(ctx, output_url, output_key)
+    if ctx.storage is None:
+        raise ServiceUnavailableError(
+            "Le stockage des clips n'est pas disponible.", code="storage_unavailable"
+        )
+    # Remotion writes the MP4 straight to the tenant key and does not expire it.
+    # A render that still landed in Remotion's own bucket is copied across.
+    if await ctx.storage.object_exists(output_key):
+        size = await ctx.storage.object_size(output_key)
+    else:
+        size = await copy_lambda_output(ctx, output_url, output_key)
     await complete_render(
         ctx,
         clip_id=clip_id,
