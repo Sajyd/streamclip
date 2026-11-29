@@ -5,7 +5,7 @@ import { ConceptFlow } from "@/components/marketing/concept-flow";
 import { AvailabilityNotice, Pricing, PricingFallback } from "@/components/marketing/pricing";
 import { SiteFooter, SiteHeader } from "@/components/marketing/site-chrome";
 import { ButtonLink } from "@/components/ui/button";
-import { Notice } from "@/components/ui/primitives";
+import { ToastOnMount } from "@/components/ui/toast";
 
 const FEATURES = [
   {
@@ -96,11 +96,10 @@ async function AccountDeletedNotice({ searchParams }: { searchParams: PageProps<
     return null;
   }
   return (
-    <div className="mx-auto w-full max-w-6xl px-4 pt-6 sm:px-6">
-      <Notice tone="ok" title="Votre compte est fermé">
-        Votre abonnement éventuel est résilié et vos données sont en cours de suppression.
-      </Notice>
-    </div>
+    <ToastOnMount
+      tone="success"
+      message="Votre compte est fermé. Votre abonnement éventuel est résilié et vos données sont en cours de suppression."
+    />
   );
 }
 

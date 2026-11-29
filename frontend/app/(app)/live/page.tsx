@@ -30,19 +30,8 @@ async function LiveContent() {
     ? highlights.filter((h) => h.stream_session_id === playback.session_id)
     : highlights;
 
-  const problems =
-    source?.slots.flatMap((slot, index) => {
-      const lines = [slot.channel_error, slot.chat_error].filter(Boolean);
-      return lines.map((line) => `Live ${index + 1} : ${line}`);
-    }) ?? [];
-
   return (
     <div className="space-y-6">
-      {problems.length > 0 ? (
-        <p role="alert" className="rounded-2xl border border-danger-500/30 bg-danger-500/10 px-4 py-3 text-sm text-danger-400">
-          {problems.join(" ")} Corrigez le nom de chaîne ci-dessous.
-        </p>
-      ) : null}
       <LiveMonitor
         initialPlayback={playback}
         initialHighlights={scoped}

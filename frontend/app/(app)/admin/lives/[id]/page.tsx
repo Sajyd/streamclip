@@ -8,7 +8,8 @@ import { StatusBadge } from "@/components/app/admin-analytics";
 import { AdminLivePlayer } from "@/components/app/admin-live-player";
 import { AdminShell } from "@/components/app/admin-shell";
 import { buttonClasses } from "@/components/ui/button";
-import { Form, FormMessage, SubmitButton } from "@/components/ui/form";
+import { Form, SubmitButton } from "@/components/ui/form";
+import { ToastOnMount } from "@/components/ui/toast";
 import { Card, Skeleton } from "@/components/ui/primitives";
 import { adminFetch, requireStaff } from "@/lib/admin";
 import { formatDateTime, formatDuration } from "@/lib/format";
@@ -50,7 +51,6 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
               <SubmitButton variant="danger" size="sm" pendingLabel="Arrêt…">
                 Arrêter le live
               </SubmitButton>
-              <FormMessage />
             </Form>
           ) : null}
           <Link href="/admin/lives?all=1" className={buttonClasses({ variant: "secondary", size: "sm" })}>
@@ -102,13 +102,10 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
               </>
             ) : null}
             {detail.error_code || detail.error_message ? (
-              <>
-                <dt className="text-ink-400">Erreur</dt>
-                <dd className="text-red-300">
-                  {detail.error_code}
-                  {detail.error_message ? ` — ${detail.error_message}` : ""}
-                </dd>
-              </>
+              <ToastOnMount
+                tone="error"
+                message={[detail.error_code, detail.error_message].filter(Boolean).join(" — ")}
+              />
             ) : null}
           </dl>
         </Card>
@@ -155,10 +152,7 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
                 ) : null}
               </dd>
               {detail.ingest_node.launch_error ? (
-                <>
-                  <dt className="text-ink-400">Launch</dt>
-                  <dd className="text-red-300">{detail.ingest_node.launch_error}</dd>
-                </>
+                <ToastOnMount tone="error" message={detail.ingest_node.launch_error} />
               ) : null}
             </dl>
           ) : (
@@ -221,7 +215,9 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
                     <span className="text-ink-500">×{t.attempts}</span>
                   </div>
                   <p className="mt-1 text-ink-500">{formatDateTime(t.created_at, timeZone)}</p>
-                  {t.last_error ? <p className="mt-1 text-red-300">{t.last_error}</p> : null}
+                  {t.last_error ? (
+                    <ToastOnMount tone="error" message={`${t.kind} : ${t.last_error}`} />
+                  ) : null}
                 </li>
               ))}
             </ul>

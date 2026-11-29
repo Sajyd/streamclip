@@ -15,7 +15,7 @@ import { AutoRefresh } from "@/components/app/auto-refresh";
 import { StreamKeyManager } from "@/components/app/ingest-credentials";
 import { SocialConnections } from "@/components/app/social-connections";
 import { buttonClasses } from "@/components/ui/button";
-import { Field, Form, FormMessage, SelectField, SubmitButton } from "@/components/ui/form";
+import { Field, Form, SelectField, SubmitButton } from "@/components/ui/form";
 import { Badge, Card, CardDescription, CardTitle, Notice, Skeleton } from "@/components/ui/primitives";
 import { PASSWORD_MIN_LENGTH, SUPPORTED_TIME_ZONES } from "@/lib/constants";
 import {
@@ -189,7 +189,7 @@ async function Settings() {
                   </p>
                 </div>
                 {session.current ? null : (
-                  <Form action={revokeSessionAction} quiet className="shrink-0 space-y-0">
+                  <Form action={revokeSessionAction} className="shrink-0 space-y-0">
                     <input type="hidden" name="session_id" value={session.id} />
                     <SubmitButton variant="secondary" size="sm" pendingLabel="…">
                       Déconnecter
@@ -267,7 +267,7 @@ async function Settings() {
             effacés. Un abonnement en cours est résilié. Cette action est définitive ; les factures
             déjà émises restent conservées par notre prestataire de paiement, comme la loi l&apos;impose.
           </CardDescription>
-          <Form action={deleteAccountAction} quiet className="mt-5 max-w-md">
+          <Form action={deleteAccountAction} className="mt-5 max-w-md">
             <Field
               name="current_password"
               type="password"
@@ -282,7 +282,6 @@ async function Settings() {
               autoCapitalize="characters"
               required
             />
-            <FormMessage />
             <SubmitButton variant="danger" pendingLabel="Suppression…">
               Supprimer définitivement mon compte
             </SubmitButton>

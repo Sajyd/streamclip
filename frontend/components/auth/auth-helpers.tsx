@@ -2,7 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
 
-import { Notice } from "@/components/ui/primitives";
+import { ToastOnMount, type ToastTone } from "@/components/ui/toast";
 import { getPublicInfo } from "@/lib/dal";
 import { readSession, safeNextPath } from "@/lib/session";
 
@@ -36,14 +36,14 @@ export async function QueryField({
   return <input type="hidden" name={name} value={value} />;
 }
 
-const REASONS: Record<string, { tone: "neutral" | "ok" | "warn"; text: string }> = {
-  expired: { tone: "neutral", text: "Votre session a expiré. Connectez-vous à nouveau." },
-  suspended: { tone: "warn", text: "Ce compte est suspendu. Contactez le support." },
+const REASONS: Record<string, { tone: ToastTone; text: string }> = {
+  expired: { tone: "info", text: "Votre session a expiré. Connectez-vous à nouveau." },
+  suspended: { tone: "error", text: "Ce compte est suspendu. Contactez le support." },
   "password-reset": {
-    tone: "ok",
+    tone: "success",
     text: "Mot de passe modifié. Connectez-vous avec votre nouveau mot de passe.",
   },
-  "signed-out": { tone: "ok", text: "Vous êtes déconnecté de tous vos appareils." },
+  "signed-out": { tone: "success", text: "Vous êtes déconnecté de tous vos appareils." },
 };
 
 export async function ReasonNotice({ searchParams }: { searchParams: SearchParams }) {
@@ -51,11 +51,7 @@ export async function ReasonNotice({ searchParams }: { searchParams: SearchParam
   if (!reason) {
     return null;
   }
-  return (
-    <Notice tone={reason.tone} className="mb-5">
-      {reason.text}
-    </Notice>
-  );
+  return <ToastOnMount tone={reason.tone} message={reason.text} />;
 }
 
 /** Password recovery needs e-mail delivery: the link only shows when it works. */

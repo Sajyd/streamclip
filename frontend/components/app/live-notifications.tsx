@@ -1,10 +1,11 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { markNotificationsReadAction } from "@/app/actions/account";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import { toast, type ToastTone } from "@/components/ui/toast";
 import { cx, formatDateTime } from "@/lib/format";
 import { fetchNotifications } from "@/lib/notifications-poll";
 import type { Notification, NotificationList } from "@/types/api";
@@ -22,12 +23,32 @@ type Props = {
   pollMs?: number;
 };
 
+const TOAST_TONE: Record<Notification["severity"], ToastTone> = {
+  info: "info",
+  success: "success",
+  warning: "info",
+  error: "error",
+};
+
 export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Props) {
   const [current, setCurrent] = useState(notifications);
+  const seen = useRef<Set<string> | null>(null);
 
   useEffect(() => {
     setCurrent(notifications);
   }, [notifications]);
+
+  useEffect(() => {
+    if (seen.current === null) {
+      seen.current = new Set(current.items.map((item) => item.id));
+      return;
+    }
+    for (const item of current.items) {
+      if (seen.current.has(item.id)) continue;
+      seen.current.add(item.id);
+      toast(item.title, TOAST_TONE[item.severity]);
+    }
+  }, [current.items]);
 
   useEffect(() => {
     let cancelled = false;

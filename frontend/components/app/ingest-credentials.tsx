@@ -12,7 +12,8 @@ import {
   type ResolveState,
 } from "@/app/actions/ingest";
 import { buttonClasses } from "@/components/ui/button";
-import { Field, Form, FormMessage, SubmitButton } from "@/components/ui/form";
+import { Field, Form, SubmitButton } from "@/components/ui/form";
+import { toast, useActionToast } from "@/components/ui/toast";
 import { Notice } from "@/components/ui/primitives";
 import { idleState, type FormState } from "@/lib/form-state";
 import { cx, formatDateTime } from "@/lib/format";
@@ -22,7 +23,6 @@ const INITIAL: IssueKeyState = { ...idleState };
 
 /** Full-value copy field — long keys must wrap, never truncate. */
 export function CopyField({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false);
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
@@ -31,12 +31,15 @@ export function CopyField({ label, value }: { label: string; value: string }) {
           type="button"
           className="shrink-0 text-xs font-medium text-brand-300 hover:text-brand-200"
           onClick={async () => {
-            await navigator.clipboard.writeText(value);
-            setCopied(true);
-            setTimeout(() => setCopied(false), 1500);
+            try {
+              await navigator.clipboard.writeText(value);
+              toast("Copié.", "success");
+            } catch {
+              toast("Copie impossible.", "error");
+            }
           }}
         >
-          {copied ? "Copié" : "Copier"}
+          Copier
         </button>
       </div>
       <code className="block max-h-40 overflow-y-auto rounded-lg border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-sm leading-relaxed break-all whitespace-pre-wrap text-ink-100 select-all">
@@ -79,6 +82,7 @@ function IssueOrRotateForm({
 }) {
   const [state, formAction, pending] = useActionState(action, INITIAL);
   const issued = state.key;
+  useActionToast(state);
 
   useEffect(() => {
     if (issued?.stream_key) {
@@ -105,19 +109,6 @@ function IssueOrRotateForm({
         <PendingButton pending={pending} pendingLabel={pendingLabel}>
           {submitLabel}
         </PendingButton>
-        {state.status !== "idle" && state.message ? (
-          <p
-            role={state.status === "error" ? "alert" : "status"}
-            className={cx(
-              "rounded-lg border px-3 py-2 text-sm",
-              state.status === "error"
-                ? "border-danger-500/40 bg-danger-500/10 text-danger-400"
-                : "border-ok-500/40 bg-ok-500/10 text-ok-400",
-            )}
-          >
-            {state.message}
-          </p>
-        ) : null}
       </form>
     </div>
   );
@@ -128,6 +119,22 @@ const selectClass =
 
 /** Channel name and video source for each live the plan allows. */
 export function IngestSourceForm({ source }: { source: IngestSource }) {
+  const problems = source.slots.flatMap((slot, index) => {
+    const prefix = source.slot_count > 1 ? `Live ${index + 1} : ` : "";
+    return [slot.channel_error, slot.chat_error]
+      .filter(Boolean)
+      .map((line) => `${prefix}${line}`);
+  });
+  const problemKey = problems.join("\n");
+
+  useEffect(() => {
+    if (!problemKey) return;
+    const timer = window.setTimeout(() => {
+      for (const line of problemKey.split("\n")) toast(line, "error");
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [problemKey]);
+
   return (
     <Form action={saveIngestSourceAction} className="space-y-4">
       <input type="hidden" name="slot_count" value={source.slot_count} />
@@ -161,16 +168,6 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
             spellCheck={false}
             required
           />
-          {slot.channel_error ? (
-            <p role="alert" className="text-sm text-danger-400">
-              {slot.channel_error}
-            </p>
-          ) : null}
-          {slot.chat_error ? (
-            <p role="alert" className="text-sm text-danger-400">
-              {slot.chat_error}
-            </p>
-          ) : null}
         </fieldset>
       ))}
       <SubmitButton pendingLabel="Vérification…" variant="secondary">
@@ -211,6 +208,7 @@ export function StreamKeyManager({
     resolveIngestAction,
     { ...idleState } satisfies ResolveState,
   );
+  useActionToast(resolveState);
   const spotUrl =
     resolveState.resolve?.status === "ready" ? resolveState.resolve.rtmp_url : null;
   const edgeRtmp = spotUrl ?? freshKey?.rtmps_url ?? existingKey?.rtmps_url ?? null;
@@ -270,15 +268,6 @@ export function StreamKeyManager({
           ) : null}
         </form>
       ) : null}
-      {resolveState.status === "error" && resolveState.message ? (
-        <p role="alert" className="text-sm text-danger-400">
-          {resolveState.message}
-        </p>
-      ) : null}
-      {resolveState.resolve && resolveState.resolve.status !== "ready" ? (
-        <p className="text-sm text-ink-300">{resolveState.resolve.message}</p>
-      ) : null}
-
       {activeMeta || clearSecret ? (
         <div className="space-y-3 rounded-2xl border border-white/10 bg-ink-950/70 p-4">
           <p className="text-sm font-medium text-white">
@@ -338,7 +327,6 @@ export function StreamKeyManager({
                 <SubmitButton variant="danger" pendingLabel="Révocation…">
                   Révoquer la clé
                 </SubmitButton>
-                <FormMessage />
               </Form>
             ) : null}
           </div>

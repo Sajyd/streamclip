@@ -4,6 +4,7 @@ import Hls from "hls.js";
 import { useEffect, useRef, useState } from "react";
 
 import { Badge } from "@/components/ui/primitives";
+import { toast } from "@/components/ui/toast";
 import { cx } from "@/lib/format";
 
 type Props = {
@@ -19,7 +20,6 @@ type Props = {
 export function LivePlayer({ src, status, message, className, fill = false }: Props) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [playing, setPlaying] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -36,7 +36,6 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       return;
     }
 
-    setError(null);
     setNeedsGesture(false);
     setLoading(true);
     let cancelled = false;
@@ -53,7 +52,6 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
         if (!cancelled) {
           setPlaying(true);
           setNeedsGesture(false);
-          setError(null);
           setLoading(false);
         }
       } catch {
@@ -67,7 +65,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
 
     const onFatal = (msg: string) => {
       if (!cancelled) {
-        setError(msg);
+        toast(msg, "error");
         setPlaying(false);
         setLoading(false);
         setNeedsGesture(false);
@@ -95,7 +93,6 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       hls = null;
       hlsRef.current = null;
       video.removeAttribute("src");
-      setError(null);
       setLoading(true);
 
       if (video.canPlayType("application/vnd.apple.mpegurl")) {
@@ -186,7 +183,6 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       await video.play();
       setPlaying(true);
       setNeedsGesture(false);
-      setError(null);
       setLoading(false);
     } catch {
       setNeedsGesture(true);
@@ -195,8 +191,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
 
   const isLive = status === "live";
   const canPreview = isLive || status === "starting";
-  const showOverlay =
-    !canPreview || Boolean(error) || needsGesture || (loading && !playing);
+  const showOverlay = !canPreview || needsGesture || (loading && !playing);
 
   return (
     <div
@@ -230,7 +225,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
         </div>
         {showOverlay ? (
           <div className="pointer-events-none absolute inset-0 z-20 flex flex-col items-center justify-center gap-3 bg-ink-950/75 px-6 text-center">
-            {needsGesture && canPreview && !error ? (
+            {needsGesture && canPreview ? (
               <button
                 type="button"
                 className="pointer-events-auto flex flex-col items-center gap-3"
@@ -243,13 +238,10 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
               </button>
             ) : (
               <p className="text-sm text-ink-300">
-                {error ||
-                  (loading && canPreview
-                    ? "Connexion à l'aperçu…"
-                    : message ||
-                      (canPreview
-                        ? "Connexion à l'aperçu…"
-                        : "En attente de votre diffusion…"))}
+                {loading && canPreview
+                  ? "Connexion à l'aperçu…"
+                  : message ||
+                    (canPreview ? "Connexion à l'aperçu…" : "En attente de votre diffusion…")}
               </p>
             )}
           </div>

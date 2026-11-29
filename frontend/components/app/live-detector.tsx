@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 
 import { saveOnboardingAction } from "@/app/actions/onboarding";
 import { Badge } from "@/components/ui/primitives";
+import { toast } from "@/components/ui/toast";
 import { fetchIngestSessions } from "@/lib/live-poll";
 import type { StreamSession } from "@/types/api";
 
@@ -62,6 +63,7 @@ export function LiveDetector({
   useEffect(() => {
     if (!live || announced.current) return;
     announced.current = true;
+    toast("Live détecté.", "success");
     if (!persistDetection) {
       onDetected?.();
       return;

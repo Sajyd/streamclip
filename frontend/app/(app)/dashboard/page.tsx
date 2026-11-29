@@ -10,7 +10,8 @@ import { LiveNotifications } from "@/components/app/live-notifications";
 import { LiveQuota } from "@/components/app/live-quota";
 import { RecentHighlights } from "@/components/app/recent-highlights";
 import { ButtonLink } from "@/components/ui/button";
-import { Form, FormMessage, SubmitButton } from "@/components/ui/form";
+import { Form, SubmitButton } from "@/components/ui/form";
+import { ToastOnMount } from "@/components/ui/toast";
 import { Notice, Skeleton } from "@/components/ui/primitives";
 import {
   getBillingOverview,
@@ -84,9 +85,10 @@ async function Dashboard() {
       ) : null}
 
       {overview.payment_failed ? (
-        <Notice tone="danger" title="Le dernier paiement a échoué">
-          Mettez à jour votre moyen de paiement depuis la page Abonnement pour conserver votre offre.
-        </Notice>
+        <ToastOnMount
+          tone="error"
+          message="Le dernier paiement a échoué. Mettez à jour votre moyen de paiement depuis la page Abonnement."
+        />
       ) : null}
 
       {!user.email_verified && capabilities.email_delivery ? (
@@ -95,11 +97,10 @@ async function Dashboard() {
             Un e-mail de confirmation a été envoyé à {user.email}. Il permet de récupérer votre compte
             en cas d&apos;oubli du mot de passe.
           </p>
-          <Form action={resendVerificationAction} quiet className="mt-3 space-y-2">
+          <Form action={resendVerificationAction} className="mt-3 space-y-2">
             <SubmitButton variant="secondary" size="sm" pendingLabel="Envoi…">
               Renvoyer l&apos;e-mail
             </SubmitButton>
-            <FormMessage />
           </Form>
         </Notice>
       ) : null}

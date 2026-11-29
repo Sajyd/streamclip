@@ -10,6 +10,7 @@ import {
 } from "@/app/actions/social";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Notice } from "@/components/ui/primitives";
+import { useActionToast } from "@/components/ui/toast";
 import { idleState } from "@/lib/form-state";
 import { cx } from "@/lib/format";
 import type { SocialAccountList } from "@/types/api";
@@ -39,6 +40,9 @@ export function SocialConnections({
     disconnectSocialAction,
     INITIAL,
   );
+  useActionToast(connectState);
+  useActionToast(autoState);
+  useActionToast(disconnectState);
 
   useEffect(() => {
     if (connectState.authorizeUrl) {
@@ -151,23 +155,7 @@ export function SocialConnections({
           >
             {savingAuto ? "Enregistrement…" : "Enregistrer"}
           </button>
-          {autoState.message ? (
-            <p className="text-sm text-ink-300" role="status">
-              {autoState.message}
-            </p>
-          ) : null}
         </form>
-      ) : null}
-
-      {connectState.status === "error" && connectState.message ? (
-        <p role="alert" className="text-sm text-danger-400">
-          {connectState.message}
-        </p>
-      ) : null}
-      {disconnectState.status === "error" && disconnectState.message ? (
-        <p role="alert" className="text-sm text-danger-400">
-          {disconnectState.message}
-        </p>
       ) : null}
     </div>
   );

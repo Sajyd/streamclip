@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect } from "react";
+import { useActionState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 
 import {
@@ -10,6 +10,7 @@ import {
 } from "@/app/actions/clips";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import { toast, useActionToast } from "@/components/ui/toast";
 import { idleState, type FormState } from "@/lib/form-state";
 import { cx, formatDateTime } from "@/lib/format";
 import type { Clip } from "@/types/api";
@@ -53,6 +54,7 @@ const PLATFORM_LABELS: Record<string, string> = {
 
 function PublishButton({ clipId, platform }: { clipId: string; platform: string }) {
   const [state, formAction, pending] = useActionState(publishClipAction, idleState as FormState);
+  useActionToast(state);
   return (
     <form action={formAction}>
       <input type="hidden" name="clip_id" value={clipId} />
@@ -64,12 +66,6 @@ function PublishButton({ clipId, platform }: { clipId: string; platform: string 
       >
         {pending ? "Envoi…" : `Publier sur ${PLATFORM_LABELS[platform] ?? platform}`}
       </button>
-      {state.status === "success" && state.message ? (
-        <p className="mt-1 text-xs text-ok-400">{state.message}</p>
-      ) : null}
-      {state.status === "error" && state.message ? (
-        <p className="mt-1 text-xs text-danger-400">{state.message}</p>
-      ) : null}
     </form>
   );
 }
@@ -79,6 +75,7 @@ function DownloadButton({ clip }: { clip: Clip }) {
     clipDownloadUrlAction,
     idleState as DownloadState,
   );
+  useActionToast(state);
 
   useEffect(() => {
     if (state.status === "success" && state.url) {
@@ -100,9 +97,6 @@ function DownloadButton({ clip }: { clip: Clip }) {
       <button type="submit" disabled={pending} className={buttonClasses({ variant: "secondary", size: "sm" })}>
         {pending ? "Préparation…" : "Télécharger"}
       </button>
-      {state.status === "error" && state.message ? (
-        <p className="mt-1 text-xs text-danger-400">{state.message}</p>
-      ) : null}
     </form>
   );
 }
@@ -117,7 +111,18 @@ export function ClipsLibrary({
   platforms?: string[];
 }) {
   const router = useRouter();
+  const reportedFailures = useRef(new Set<string>());
   const rendering = clips.some((clip) => clip.status === "queued" || clip.status === "rendering");
+
+  useEffect(() => {
+    for (const clip of clips) {
+      if (clip.status !== "failed" || !clip.error) continue;
+      const key = `${clip.id}:${clip.error}`;
+      if (reportedFailures.current.has(key)) continue;
+      reportedFailures.current.add(key);
+      toast(`${clip.title} : ${clip.error}`, "error");
+    }
+  }, [clips]);
 
   useEffect(() => {
     if (!rendering) return;
@@ -175,9 +180,6 @@ export function ClipsLibrary({
                 </p>
                 {clip.description ? (
                   <p className={cx("mt-1 line-clamp-2 text-sm text-ink-300")}>{clip.description}</p>
-                ) : null}
-                {clip.status === "failed" && clip.error ? (
-                  <p className="mt-1 text-xs text-danger-400">{clip.error}</p>
                 ) : null}
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">

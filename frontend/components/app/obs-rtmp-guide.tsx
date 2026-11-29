@@ -43,7 +43,7 @@ function CredsCard({
 }) {
   if (!creds) {
     return (
-      <p className="rounded-2xl border border-danger-500/30 bg-danger-500/10 px-4 py-3 text-sm text-danger-400">
+      <p className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 text-sm text-ink-300">
         {emptyHint}
       </p>
     );

@@ -9,6 +9,7 @@ import { idleState, type FormState } from "@/lib/form-state";
 import type { Highlight } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import { toast, useActionToast } from "@/components/ui/toast";
 
 type Props = {
   highlight: Highlight;
@@ -28,13 +29,13 @@ export function HighlightPlayer({
   layoutControl = false,
 }: Props) {
   const [src, setSrc] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [fit, setFit] = useState<GameplayFit>("height");
   const [renderState, renderAction, renderPending] = useActionState(
     renderHighlightAction,
     idleState as FormState,
   );
+  useActionToast(renderState);
   const clipStatus = highlight.clip_status;
 
   const durationInFrames = useMemo(() => {
@@ -44,11 +45,10 @@ export function HighlightPlayer({
 
   async function loadMedia() {
     setLoading(true);
-    setError(null);
     const result = await mediaUrlAction(highlight.id);
     setLoading(false);
     if (result.error || !result.url) {
-      setError(result.error || "Extrait indisponible");
+      toast(result.error || "Extrait indisponible", "error");
       return;
     }
     setSrc(result.url);
@@ -174,18 +174,6 @@ export function HighlightPlayer({
             />
           </button>
         </div>
-      ) : null}
-      {error ? <p className="mt-2 text-xs text-danger-400">{error}</p> : null}
-      {renderState.status === "error" && renderState.message ? (
-        <p className="mt-2 text-xs text-danger-400">{renderState.message}</p>
-      ) : null}
-      {renderState.status === "success" && renderState.message ? (
-        <p className="mt-2 text-xs text-ok-400">
-          {renderState.message}{" "}
-          <a href="/clips" className="underline">
-            Ouvrir Clips
-          </a>
-        </p>
       ) : null}
     </Card>
   );

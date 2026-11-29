@@ -7,6 +7,7 @@ import { PlanSummary, QuotaSummary } from "@/components/app/billing-widgets";
 import { PlanCard, PlanGrid } from "@/components/plan-card";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { Card, CardDescription, CardTitle, Notice, Skeleton } from "@/components/ui/primitives";
+import { ToastOnMount } from "@/components/ui/toast";
 import { getBillingOverview, getPublicInfo, requireSession } from "@/lib/dal";
 import type { BillingOverview, Plan } from "@/types/api";
 
@@ -19,9 +20,10 @@ type SearchParams = PageProps<"/billing">["searchParams"];
 function CheckoutOutcome({ outcome, overview }: { outcome: string | undefined; overview: BillingOverview }) {
   if (outcome === "canceled") {
     return (
-      <Notice tone="neutral" title="Paiement annulé">
-        Aucun montant n&apos;a été débité. Vous pouvez choisir une offre quand vous le souhaitez.
-      </Notice>
+      <ToastOnMount
+        tone="info"
+        message="Paiement annulé. Aucun montant n'a été débité."
+      />
     );
   }
   if (outcome !== "success") {
@@ -29,9 +31,10 @@ function CheckoutOutcome({ outcome, overview }: { outcome: string | undefined; o
   }
   if (overview.is_paid) {
     return (
-      <Notice tone="ok" title={`Votre offre ${overview.plan.name} est active`}>
-        Merci ! Votre quota mensuel a été mis à jour.
-      </Notice>
+      <ToastOnMount
+        tone="success"
+        message={`Votre offre ${overview.plan.name} est active. Votre quota mensuel a été mis à jour.`}
+      />
     );
   }
   // The subscription is activated by the payment provider's confirmation,
@@ -89,9 +92,10 @@ async function Billing({ searchParams }: { searchParams: SearchParams }) {
       <CheckoutOutcome outcome={outcome} overview={overview} />
 
       {overview.payment_failed ? (
-        <Notice tone="danger" title="Le dernier paiement a échoué">
-          Mettez à jour votre moyen de paiement pour conserver votre offre.
-        </Notice>
+        <ToastOnMount
+          tone="error"
+          message="Le dernier paiement a échoué. Mettez à jour votre moyen de paiement pour conserver votre offre."
+        />
       ) : null}
 
       {!overview.billing_available ? (

@@ -10,6 +10,7 @@ import {
 } from "react";
 
 import { buttonClasses, type ButtonSize, type ButtonVariant } from "@/components/ui/button";
+import { useActionToast } from "@/components/ui/toast";
 import { cx } from "@/lib/format";
 import { idleState, type FormState } from "@/lib/form-state";
 
@@ -23,47 +24,24 @@ type FormAction =
 
 type FormProps = Omit<ComponentProps<"form">, "action"> & {
   action: FormAction;
-  /** Hide the status message (when the form shows it elsewhere). */
-  quiet?: boolean;
 };
 
 /**
  * A form bound to a Server Action. Works without JavaScript; with it, shows
- * the pending state, the outcome, and per-field errors.
+ * the pending state. Success and error outcomes appear as toasts.
  */
-export function Form({ action, quiet = false, className, children, ...props }: FormProps) {
+export function Form({ action, className, children, ...props }: FormProps) {
   const [state, formAction, pending] = useActionState(
     action as (state: FormState, formData: FormData) => Promise<FormState>,
     idleState,
   );
+  useActionToast(state);
   return (
     <FormContext value={{ state, pending }}>
       <form action={formAction} noValidate className={cx("space-y-4", className)} {...props}>
         {children}
-        {quiet ? null : <FormMessage />}
       </form>
     </FormContext>
-  );
-}
-
-export function FormMessage() {
-  const { state } = use(FormContext);
-  if (state.status === "idle" || !state.message) {
-    return null;
-  }
-  const isError = state.status === "error";
-  return (
-    <p
-      role={isError ? "alert" : "status"}
-      className={cx(
-        "rounded-lg border px-3 py-2 text-sm",
-        isError
-          ? "border-danger-500/40 bg-danger-500/10 text-danger-400"
-          : "border-ok-500/40 bg-ok-500/10 text-ok-400",
-      )}
-    >
-      {state.message}
-    </p>
   );
 }
 

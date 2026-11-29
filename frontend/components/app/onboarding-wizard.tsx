@@ -22,6 +22,7 @@ import {
 } from "@/components/app/obs-rtmp-guide";
 import { PlanCard } from "@/components/plan-card";
 import { buttonClasses } from "@/components/ui/button";
+import { toast } from "@/components/ui/toast";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { idleState } from "@/lib/form-state";
@@ -293,7 +294,6 @@ export function OnboardingWizard({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
-  const [error, setError] = useState<string | null>(null);
   const [referral, setReferral] = useState<string | null>(initial.referral_source);
   const [usage, setUsage] = useState<string | null>(initial.usage);
   const [software, setSoftware] = useState<"obs" | "streamlabs" | null>(initial.software);
@@ -325,11 +325,10 @@ export function OnboardingWizard({
   }
 
   function persist(patch: OnboardingPatch, next?: StepId) {
-    setError(null);
     startTransition(async () => {
       const result = await saveOnboardingAction(patch);
       if (result.status === "error") {
-        setError(result.message ?? "Enregistrement impossible.");
+        toast(result.message ?? "Enregistrement impossible.", "error");
         return;
       }
       if (next) setStep(next);
@@ -347,7 +346,7 @@ export function OnboardingWizard({
     }
     if (step === "referral") {
       if (!referral) {
-        setError("Choisissez une option.");
+        toast("Choisissez une option.", "error");
         return;
       }
       persist({ step: next, referral_source: referral }, next);
@@ -355,7 +354,7 @@ export function OnboardingWizard({
     }
     if (step === "usage") {
       if (!usage) {
-        setError("Choisissez un type de contenu.");
+        toast("Choisissez un type de contenu.", "error");
         return;
       }
       persist({ step: next, usage }, next);
@@ -363,7 +362,7 @@ export function OnboardingWizard({
     }
     if (step === "software") {
       if (!software) {
-        setError("Choisissez OBS ou Streamlabs.");
+        toast("Choisissez OBS ou Streamlabs.", "error");
         return;
       }
       persist({ step: next, software }, next);
@@ -371,7 +370,7 @@ export function OnboardingWizard({
     }
     if (step === "channel") {
       if (channels.some((name) => name.trim().replace(/^[@#]/, "").length < 3)) {
-        setError("Indiquez le nom Twitch de chaque live, sans le @.");
+        toast("Indiquez le nom Twitch de chaque live, sans le @.", "error");
         return;
       }
       const data = new FormData();
@@ -380,16 +379,15 @@ export function OnboardingWizard({
         data.set(`mode_${index}`, modes[index] ?? "rtmp");
         data.set(`channel_${index}`, name);
       });
-      setError(null);
       startTransition(async () => {
         const result = await saveIngestSourceAction(idleState, data);
         if (result.status === "error") {
-          setError(result.message ?? "Chaîne introuvable.");
+          toast(result.message ?? "Chaîne introuvable.", "error");
           return;
         }
         const saved = await saveOnboardingAction({ step: next });
         if (saved.status === "error") {
-          setError(saved.message ?? "Enregistrement impossible.");
+          toast(saved.message ?? "Enregistrement impossible.", "error");
           return;
         }
         setStep(next);
@@ -399,11 +397,11 @@ export function OnboardingWizard({
     }
     if (step === "ingest-key") {
       if (!ingestKey && !creds) {
-        setError("Créez votre clé pour continuer.");
+        toast("Créez votre clé pour continuer.", "error");
         return;
       }
       if (!creds) {
-        setError("Affichez le secret (créer ou régénérer) pour le garder sous la main.");
+        toast("Affichez le secret (créer ou régénérer) pour le garder sous la main.", "error");
         return;
       }
       const afterKey: StepId = software === "streamlabs" ? "streamlabs-setup" : "plugin-ask";
@@ -411,7 +409,7 @@ export function OnboardingWizard({
       return;
     }
     if (step === "plugin-ask") {
-      setError("Répondez oui ou non pour continuer.");
+      toast("Répondez oui ou non pour continuer.", "error");
       return;
     }
     if (
@@ -435,7 +433,6 @@ export function OnboardingWizard({
 
   function answerPlugin(installed: boolean) {
     setHasPlugin(installed);
-    setError(null);
     const next: StepId = installed ? "plugin-connect" : "plugin-download";
     persist({ step: next, ingest_ready: true }, next);
   }
@@ -451,12 +448,10 @@ export function OnboardingWizard({
     }
     const previous = steps[index - 1];
     if (!previous) return;
-    setError(null);
     setStep(previous);
   }
 
   function finish(liveDetected = false) {
-    setError(null);
     wipeSecret();
     startTransition(async () => {
       const result = await completeOnboardingAction({
@@ -469,7 +464,7 @@ export function OnboardingWizard({
         ingest_ready: true,
       });
       if (result.status === "error") {
-        setError(result.message ?? "Impossible de terminer.");
+        toast(result.message ?? "Impossible de terminer.", "error");
         return;
       }
       router.replace("/dashboard");
@@ -603,8 +598,8 @@ export function OnboardingWizard({
             hint="Un clic. Le serveur et la clé restent visibles jusqu’à la fin de l’onboarding."
           />
           {creds ? (
-            <div className="mt-6 space-y-3 rounded-2xl border border-ok-500/30 bg-ok-500/10 p-4">
-              <p className="text-sm font-semibold text-ok-400">Clé prête — copiez-la</p>
+            <div className="mt-6 space-y-3 rounded-2xl border border-white/10 bg-ink-950/70 p-4">
+              <p className="text-sm font-medium text-white">Serveur et clé</p>
               <CopyField label="Serveur RTMP" value={creds.server} />
               <CopyField label="Clé secrète" value={creds.streamKey} />
             </div>
@@ -852,15 +847,6 @@ export function OnboardingWizard({
             </button>
           </div>
         </Card>
-      ) : null}
-
-      {error ? (
-        <p
-          role="alert"
-          className="mt-4 rounded-lg border border-danger-500/40 bg-danger-500/10 px-3 py-2 text-sm text-danger-400"
-        >
-          {error}
-        </p>
       ) : null}
 
       {step !== "live" && step !== "premium" && step !== "plugin-ask" ? (
