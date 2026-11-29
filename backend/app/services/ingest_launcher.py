@@ -280,13 +280,13 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             + chunks["agent.env"]
             + "E\n"
             "chmod 600 /etc/streamclip/agent.env\n"
-            "cat > /usr/local/bin/streamclip-analysis-agent.py <<'A'\n"
+            "cat > /usr/local/bin/a.py <<'A'\n"
             + chunks["agent"]
             + "A\n"
             "cat > /usr/local/bin/onbox.py <<'O'\n"
             + chunks["onbox"]
             + "O\n"
-            "chmod 700 /usr/local/bin/streamclip-analysis-agent.py"
+            "chmod 700 /usr/local/bin/a.py"
             " /usr/local/bin/onbox.py\n"
             + chunks["bootstrap"]
             + "dnf install -y awscli python3 python3-pip"
@@ -310,7 +310,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "systemctl enable --now streamclip-agent || true\n"
             "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
             "if [ \"$MODE\" = watch ] && [ -n \"$CH\" ] && [ -n \"$WATCH_PATH\" ]; then\n"
-            "  /usr/local/bin/streamclip-on-ready \"$WATCH_PATH\" || true\n"
+            "  /usr/local/bin/on \"$WATCH_PATH\" || true\n"
             "fi\n"
         )
 
@@ -338,7 +338,7 @@ curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/v${{MTX_VER
 chmod +x /usr/local/bin/mediamtx
 
 # Continuous 5-min windows: record → S3 → :8080/analyze → immediately next window.
-cat > /usr/local/bin/streamclip-segment-loop <<'AGENT'
+cat > /usr/local/bin/seg <<'AGENT'
 #!/bin/bash
 set -uo pipefail
 PATH_NAME="$1"
@@ -356,7 +356,7 @@ if [ -f "$PIDFILE" ]; then
   OLD_PID=$(cat "$PIDFILE" 2>/dev/null || true)
   if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
     OLD_CMD=$(tr '\\0' ' ' < "/proc/$OLD_PID/cmdline" 2>/dev/null || true)
-    if echo "$OLD_CMD" | grep -q 'streamclip-segment-loop' \\
+    if echo "$OLD_CMD" | grep -q '/usr/local/bin/seg' \\
       && echo "$OLD_CMD" | grep -Fq -- "$PATH_NAME"; then
       exit 0
     fi
@@ -549,11 +549,11 @@ while true; do
   fi
 done
 AGENT
-chmod +x /usr/local/bin/streamclip-segment-loop
+chmod +x /usr/local/bin/seg
 
 # Agent binaries are fetched above (encrypted). Nothing secret is embedded here.
 
-cat > /usr/local/bin/streamclip-on-ready <<'ONREADY'
+cat > /usr/local/bin/on <<'ONREADY'
 #!/bin/bash
 PATH_NAME="$1"
 SAFE=$(echo "$PATH_NAME" | tr '/:' '__')
@@ -577,12 +577,12 @@ fi
 if ! curl -fsS -X POST -H "Content-Type: application/json" \\
     -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
     "http://127.0.0.1:8080/start"; then
-  nohup /usr/local/bin/streamclip-segment-loop "$PATH_NAME" >>/var/log/streamclip-segment.log 2>&1 &
+  nohup /usr/local/bin/seg "$PATH_NAME" >>/var/log/streamclip-segment.log 2>&1 &
 fi
 ONREADY
-chmod +x /usr/local/bin/streamclip-on-ready
+chmod +x /usr/local/bin/on
 
-cat > /usr/local/bin/streamclip-on-not-ready <<'OFFREADY'
+cat > /usr/local/bin/off <<'OFFREADY'
 #!/bin/bash
 PATH_NAME="$1"
 # shellcheck disable=SC1091
@@ -595,7 +595,7 @@ curl -fsS -X POST -H "Content-Type: application/json" \\
   -d "{{\\"event\\":\\"publisher_disconnect\\",\\"path\\":\\"$PATH_NAME\\",\\"protocol\\":\\"rtmp\\"}}" \\
   "$EVENT_URL" || true
 OFFREADY
-chmod +x /usr/local/bin/streamclip-on-not-ready
+chmod +x /usr/local/bin/off
 
 # Quote heredoc so $MTX_PATH is written literally for MediaMTX to expand at runtime.
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'
@@ -625,8 +625,8 @@ authHTTPAddress: AUTH_HTTP_ADDRESS_PLACEHOLDER
 pathDefaults:
   # Timed 5-min capture is owned by streamclip-segment-loop (exact cadence).
   record: no
-  runOnReady: /usr/local/bin/streamclip-on-ready $MTX_PATH
-  runOnNotReady: /usr/local/bin/streamclip-on-not-ready $MTX_PATH
+  runOnReady: /usr/local/bin/on $MTX_PATH
+  runOnNotReady: /usr/local/bin/off $MTX_PATH
 paths:
   all_others:
 YAML
@@ -658,7 +658,7 @@ Wants=network-online.target
 Type=simple
 EnvironmentFile=-/etc/streamclip/agent.env
 Environment=AWS_DEFAULT_REGION={region_q}
-ExecStart=/usr/bin/python3 /usr/local/bin/streamclip-analysis-agent.py
+ExecStart=/usr/bin/python3 /usr/local/bin/a.py
 Restart=always
 RestartSec=2
 [Install]

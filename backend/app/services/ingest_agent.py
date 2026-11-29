@@ -190,7 +190,7 @@ def _paths_from_state() -> list[str]:
 
 
 def _orphan_loop_pid(clean: str) -> int | None:
-    """PID of an unmanaged streamclip-segment-loop still holding this path."""
+    """PID of an unmanaged segment loop still holding this path."""
     safe = clean.replace("/", "_").replace(":", "_")
     pidfile = STATE_DIR / f"seg_{safe}.pid"
     if not pidfile.exists():
@@ -207,7 +207,7 @@ def _orphan_loop_pid(clean: str) -> int | None:
         cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode()
     except OSError:
         return None
-    if "streamclip-segment-loop" not in cmdline:
+    if "/usr/local/bin/seg" not in cmdline and "streamclip-segment-loop" not in cmdline:
         return None
     if clean not in cmdline:
         return None
@@ -218,7 +218,7 @@ def _spawn_loop(clean: str) -> subprocess.Popen:
     env = os.environ.copy()
     log_fh = open("/var/log/streamclip-segment.log", "a")  # noqa: SIM115 — kept for child lifetime
     return subprocess.Popen(
-        ["/usr/local/bin/streamclip-segment-loop", clean],
+        ["/usr/local/bin/seg", clean],
         env=env,
         stdout=log_fh,
         stderr=subprocess.STDOUT,

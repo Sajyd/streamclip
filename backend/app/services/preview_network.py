@@ -285,7 +285,7 @@ for pid in os.listdir("/proc"):
         continue
     if PUBLIC_ID not in cmd:
         continue
-    if "ffmpeg" in cmd or "streamclip-edge-relay" in cmd or "streamclip-segment-loop" in cmd:
+    if "ffmpeg" in cmd or "streamclip-edge-relay" in cmd or "streamclip-segment-loop" in cmd or "/usr/local/bin/seg" in cmd:
         try:
             os.kill(int(pid), signal.SIGTERM)
         except OSError:
@@ -508,16 +508,16 @@ def patch_dedicated_preview(
     script = f"""
 set -euo pipefail
 mkdir -p /usr/local/bin /etc/streamclip /var/run/streamclip
-echo '{agent_b64}' | base64 -d > /tmp/streamclip-analysis-agent.new
+echo '{agent_b64}' | base64 -d > /tmp/a.new
 AGENT_RESTART=0
-if ! cmp -s /tmp/streamclip-analysis-agent.new /usr/local/bin/streamclip-analysis-agent.py 2>/dev/null; then
-  install -m 755 /tmp/streamclip-analysis-agent.new /usr/local/bin/streamclip-analysis-agent.py
+if ! cmp -s /tmp/a.new /usr/local/bin/a.py 2>/dev/null; then
+  install -m 755 /tmp/a.new /usr/local/bin/a.py
   AGENT_RESTART=1
   echo "dedicated_agent_updated"
 else
   echo "dedicated_agent_unchanged"
 fi
-rm -f /tmp/streamclip-analysis-agent.new
+rm -f /tmp/a.new
 if [ -f /etc/mediamtx/mediamtx.yml ]; then
   if grep -qE '^hls:[[:space:]]*yes' /etc/mediamtx/mediamtx.yml \\
     && grep -qE '^hlsAddress:[[:space:]]*127\\.0\\.0\\.1:8888' /etc/mediamtx/mediamtx.yml; then
@@ -525,7 +525,7 @@ if [ -f /etc/mediamtx/mediamtx.yml ]; then
   else
     AUTH_LINE=$(grep -E '^authHTTPAddress:' /etc/mediamtx/mediamtx.yml | head -1 || true)
     [ -n "${{AUTH_LINE:-}}" ] || AUTH_LINE='authHTTPAddress: http://127.0.0.1/'
-    python3 -c 'import pathlib,sys; auth=sys.argv[1]; pathlib.Path("/etc/mediamtx/mediamtx.yml").write_text("logLevel: info\\nwriteQueueSize: 16384\\nreadTimeout: 60s\\nwriteTimeout: 60s\\nrtmp: yes\\nrtmpAddress: :1935\\nsrt: yes\\nsrtAddress: :8890\\nwebrtc: no\\nhls: yes\\nhlsAddress: 127.0.0.1:8888\\nhlsAlwaysRemux: yes\\nhlsSegmentCount: 12\\nhlsSegmentDuration: 2s\\nrtsp: yes\\nrtspAddress: :8554\\nauthMethod: http\\n"+auth+"\\npathDefaults:\\n  record: no\\n  runOnReady: /usr/local/bin/streamclip-on-ready $MTX_PATH\\n  runOnNotReady: /usr/local/bin/streamclip-on-not-ready $MTX_PATH\\npaths:\\n  all_others:\\n")' "$AUTH_LINE"
+    python3 -c 'import pathlib,sys; auth=sys.argv[1]; pathlib.Path("/etc/mediamtx/mediamtx.yml").write_text("logLevel: info\\nwriteQueueSize: 16384\\nreadTimeout: 60s\\nwriteTimeout: 60s\\nrtmp: yes\\nrtmpAddress: :1935\\nsrt: yes\\nsrtAddress: :8890\\nwebrtc: no\\nhls: yes\\nhlsAddress: 127.0.0.1:8888\\nhlsAlwaysRemux: yes\\nhlsSegmentCount: 12\\nhlsSegmentDuration: 2s\\nrtsp: yes\\nrtspAddress: :8554\\nauthMethod: http\\n"+auth+"\\npathDefaults:\\n  record: no\\n  runOnReady: /usr/local/bin/on $MTX_PATH\\n  runOnNotReady: /usr/local/bin/off $MTX_PATH\\npaths:\\n  all_others:\\n")' "$AUTH_LINE"
     systemctl restart mediamtx || true
   fi
 fi
