@@ -181,6 +181,36 @@ def test_chat_spike_marks_a_burst() -> None:
     assert any(250_000 <= hit <= 270_000 for hit in hits)
 
 
+def test_quiet_video_without_chat_or_speech_still_becomes_a_clip() -> None:
+    from app.services.spike_signals import keep_visible_video
+
+    kept = keep_visible_video(
+        [],
+        frames=30,
+        words=[],
+        spikes=[],
+        duration_ms=300_000,
+    )
+    assert len(kept) == 1
+    assert kept[0]["title"] == "Extrait"
+    assert kept[0]["end_ms"] == 60_000
+
+
+def test_speech_without_a_moment_stays_empty() -> None:
+    from app.services.spike_signals import keep_visible_video
+
+    assert (
+        keep_visible_video(
+            [],
+            frames=30,
+            words=[{"text": "bonjour", "start_ms": 0, "end_ms": 400}],
+            spikes=[],
+            duration_ms=60_000,
+        )
+        == []
+    )
+
+
 def test_fuse_keeps_a_spoken_spike_and_drops_silence() -> None:
     words = [
         {"text": "let's", "start_ms": 120_000, "end_ms": 120_400},

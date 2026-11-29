@@ -5,6 +5,41 @@ from __future__ import annotations
 from typing import Any
 
 
+def keep_visible_video(
+    moments: list[dict[str, Any]],
+    *,
+    frames: int,
+    words: list[dict[str, Any]],
+    spikes: list[dict[str, Any]],
+    duration_ms: int,
+) -> list[dict[str, Any]]:
+    """A picture with no speech and no chat is still one clip.
+
+    Luna is told to return nothing when it cannot find a reaction. A quiet
+    background video then disappears. Keep the first minute of that picture.
+    """
+    if moments or frames <= 0 or words:
+        return moments
+    if any(str(item.get("kind") or "") == "chat" for item in spikes):
+        return moments
+    span = duration_ms if duration_ms > 1_000 else min(max(frames, 1), 6) * 10_000
+    end = min(span, 60_000)
+    return [
+        {
+            "start_ms": 0,
+            "end_ms": end,
+            "score": 0.4,
+            "title": "Extrait",
+            "description": "Vidéo sans message de chat ni voix détectée.",
+            "hashtags": [],
+            "category": "reaction",
+            "words": [],
+            "camera": {"detected": False, "x": 960, "y": 200},
+            "triggers": ["video"],
+        }
+    ]
+
+
 def fuse_moments(
     moments: list[dict[str, Any]],
     spikes: list[dict[str, Any]],

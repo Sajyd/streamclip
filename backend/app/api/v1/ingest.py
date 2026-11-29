@@ -1161,14 +1161,23 @@ async def segment_analysis_persist(
     _require_hook_secret(request, ctx)
     from app.services.bedrock_luna import CameraBox, ViralMoment
     from app.services.segment_pipeline import WINDOW_MS, persist_segment_analysis
-    from app.services.spike_signals import fuse_moments
+    from app.services.spike_signals import fuse_moments, keep_visible_video
 
     diagnostics = body.diagnostics or {}
-    fused = fuse_moments(
-        [item.model_dump() for item in body.moments],
-        list(diagnostics.get("spikes") or []),
-        list(body.transcript_words or []),
-        int(diagnostics.get("duration_ms") or 300_000),
+    spikes = list(diagnostics.get("spikes") or [])
+    words = list(body.transcript_words or [])
+    duration_ms = int(diagnostics.get("duration_ms") or 300_000)
+    fused = keep_visible_video(
+        fuse_moments(
+            [item.model_dump() for item in body.moments],
+            spikes,
+            words,
+            duration_ms,
+        ),
+        frames=body.frames,
+        words=words,
+        spikes=spikes,
+        duration_ms=duration_ms,
     )
     moments: list[ViralMoment] = []
     for raw in fused:
