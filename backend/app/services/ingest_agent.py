@@ -299,6 +299,7 @@ def _respawn_dead_loops() -> int:
 def _load_onbox_analyze():
     """Load streamclip_onbox_analyze from /usr/local/bin or next to this file."""
     candidates = [
+        Path("/usr/local/bin/onbox.py"),
         Path("/usr/local/bin/streamclip_onbox_analyze.py"),
         Path(__file__).with_name("ingest_onbox_analyze.py"),
         Path(__file__).with_name("streamclip_onbox_analyze.py"),

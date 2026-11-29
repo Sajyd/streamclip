@@ -259,9 +259,9 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "bootstrap": bootstrap,
         }
         markers = {
-            "agent.env": "STREAMCLIP_ENV",
-            "agent": "STREAMCLIP_AGENT_PY",
-            "onbox": "STREAMCLIP_ONBOX_PY",
+            "agent.env": "E",
+            "agent": "A",
+            "onbox": "O",
         }
         for label, body in chunks.items():
             marker = markers.get(label)
@@ -276,18 +276,18 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "umask 077\n"
             "mkdir -p /etc/mediamtx /var/lib/streamclip/segments"
             " /var/run/streamclip /usr/local/bin /etc/streamclip\n"
-            "cat > /etc/streamclip/agent.env <<'STREAMCLIP_ENV'\n"
+            "cat > /etc/streamclip/agent.env <<'E'\n"
             + chunks["agent.env"]
-            + "STREAMCLIP_ENV\n"
+            + "E\n"
             "chmod 600 /etc/streamclip/agent.env\n"
-            "cat > /usr/local/bin/streamclip-analysis-agent.py <<'STREAMCLIP_AGENT_PY'\n"
+            "cat > /usr/local/bin/streamclip-analysis-agent.py <<'A'\n"
             + chunks["agent"]
-            + "STREAMCLIP_AGENT_PY\n"
-            "cat > /usr/local/bin/streamclip_onbox_analyze.py <<'STREAMCLIP_ONBOX_PY'\n"
+            + "A\n"
+            "cat > /usr/local/bin/onbox.py <<'O'\n"
             + chunks["onbox"]
-            + "STREAMCLIP_ONBOX_PY\n"
+            + "O\n"
             "chmod 700 /usr/local/bin/streamclip-analysis-agent.py"
-            " /usr/local/bin/streamclip_onbox_analyze.py\n"
+            " /usr/local/bin/onbox.py\n"
             + chunks["bootstrap"]
             + "dnf install -y awscli python3 python3-pip"
             " || dnf install -y aws-cli python3 python3-pip || true\n"
