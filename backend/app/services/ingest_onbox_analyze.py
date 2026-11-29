@@ -356,7 +356,7 @@ def audio_spike_times(wav: bytes) -> list[int]:
     pcm = _pcm(wav)
     samples.frombytes(pcm[: len(pcm) // 2 * 2])
     hop = 8000
-    if len(samples) < hop * 16:
+    if len(samples) < hop * 4:
         return []
     levels = []
     for start in range(0, len(samples) - hop + 1, hop):
@@ -364,9 +364,9 @@ def audio_spike_times(wav: bytes) -> list[int]:
         levels.append(math.sqrt(sum(s * s for s in window) / len(window)))
     base = max(median(levels), 50)
     hits, last = [], -10**9
-    for i in range(6, len(levels)):
-        at = (i - 3) * 500
-        if sum(levels[i - 6 : i]) / 6 >= 2 * base and at - last >= 20000:
+    for i, level in enumerate(levels):
+        at = i * 500
+        if level >= 3 * base and at - last >= 8000:
             hits.append(at)
             last = at
     return hits

@@ -46,7 +46,7 @@ def fuse_moments(
     words: list[dict[str, Any]],
     duration_ms: int,
 ) -> list[dict[str, Any]]:
-    """A peak becomes a moment only when the transcript shows someone spoke."""
+    """Loudness and chat are enough. Words are attached when a transcript exists."""
     groups: list[dict[str, Any]] = []
     for spike in sorted(spikes, key=lambda item: int(item["time_ms"])):
         kind = str(spike.get("kind") or "")
@@ -81,12 +81,10 @@ def fuse_moments(
             for word in words
             if int(word["end_ms"]) >= start and int(word["start_ms"]) <= end
         ]
-        if len(quote) < 2 and (words or "audio" not in group["kinds"]):
-            continue
         kinds = sorted(group["kinds"])
         title = " ".join(str(word["text"]) for word in quote[:8])[:80]
         if not title:
-            title = "Cri" if "audio" in kinds else "Moment fort"
+            title = "Cri" if "audio" in kinds else "Chat"
         moments.append(
             {
                 "start_ms": start,

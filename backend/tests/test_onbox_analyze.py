@@ -224,7 +224,7 @@ def test_a_shout_without_a_transcript_is_still_a_moment() -> None:
     assert kept[0]["start_ms"] <= 40_000 <= kept[0]["end_ms"]
 
 
-def test_fuse_keeps_a_spoken_spike_and_drops_silence() -> None:
+def test_fuse_keeps_a_shout_and_a_chat_burst() -> None:
     words = [
         {"text": "let's", "start_ms": 120_000, "end_ms": 120_400},
         {"text": "go", "start_ms": 120_400, "end_ms": 120_800},
@@ -235,9 +235,22 @@ def test_fuse_keeps_a_spoken_spike_and_drops_silence() -> None:
         words,
         180_000,
     )
+    assert [item["triggers"] for item in kept] == [["audio"], ["chat"]]
+    assert kept[0]["title"] == "Cri"
+    assert kept[1]["title"] == "let's go"
+    assert kept[1]["words"] == words
+
+
+def test_chat_without_a_transcript_is_still_a_moment() -> None:
+    kept = fuse_moments(
+        [],
+        [{"kind": "chat", "time_ms": 90_000}],
+        [],
+        180_000,
+    )
     assert len(kept) == 1
-    assert kept[0]["triggers"] == ["chat"]
-    assert kept[0]["start_ms"] <= 120_000 <= kept[0]["end_ms"]
+    assert kept[0]["title"] == "Chat"
+    assert kept[0]["words"] == []
 
 
 def test_fuse_boosts_a_luna_moment_instead_of_duplicating_it() -> None:
