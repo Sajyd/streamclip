@@ -56,9 +56,13 @@ function rewritePlaylist(body: string): string {
     .join("\n");
 }
 
-async function forwardHls(upstream: Response): Promise<Response> {
+async function forwardHls(upstream: Response, filePath: string): Promise<Response> {
   const contentType = upstream.headers.get("content-type") || "application/octet-stream";
   if (!upstream.ok) {
+    const playlist = filePath.endsWith(".m3u8");
+    if (playlist || upstream.status >= 500) {
+      console.error("hls_proxy_error", { path: filePath, status: upstream.status });
+    }
     // Don't leak API JSON to hls.js — empty body + status is enough.
     return new Response(null, {
       status: upstream.status,
@@ -107,8 +111,12 @@ export async function proxyUserHls(filePath: string): Promise<Response> {
       new URL(`/api/v1/ingest/playback/hls/${safe}`, baseUrl()),
       { headers: await bffHeaders(access), cache: "no-store" },
     );
-    return forwardHls(upstream);
-  } catch {
+    return forwardHls(upstream, safe);
+  } catch (error) {
+    console.error("hls_proxy_unreachable", {
+      path: safe,
+      error: error instanceof Error ? error.message : error,
+    });
     return new Response(null, { status: 502, headers: { "Cache-Control": "no-store" } });
   }
 }
@@ -131,8 +139,13 @@ export async function proxyAdminHls(liveId: string, filePath: string): Promise<R
       new URL(`/api/v1/admin/lives/${liveId}/playback/hls/${safe}`, baseUrl()),
       { headers: await bffHeaders(access), cache: "no-store" },
     );
-    return forwardHls(upstream);
-  } catch {
+    return forwardHls(upstream, safe);
+  } catch (error) {
+    console.error("hls_proxy_unreachable", {
+      liveId,
+      path: safe,
+      error: error instanceof Error ? error.message : error,
+    });
     return new Response(null, { status: 502, headers: { "Cache-Control": "no-store" } });
   }
 }

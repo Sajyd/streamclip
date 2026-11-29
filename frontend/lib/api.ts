@@ -1,6 +1,7 @@
 import "server-only";
 
 import { headers } from "next/headers";
+import { unstable_rethrow } from "next/navigation";
 
 /**
  * Server-side client of the STREAMCLIP API.
@@ -123,7 +124,14 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (error) {
-    console.error("api_unreachable", { path, error: error instanceof Error ? error.message : error });
+    // Prerender aborts fetch() on purpose. Swallowing that looks like an outage
+    // and renders "service indisponible" on the dashboard.
+    unstable_rethrow(error);
+    console.error("api_unreachable", {
+      method,
+      path,
+      error: error instanceof Error ? error.message : error,
+    });
     return { ok: false, error: UNAVAILABLE };
   }
 
@@ -142,5 +150,12 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (response.ok) {
     return { ok: true, data: undefined as T };
   }
-  return { ok: false, error: parseError(response.status, payload) };
+  const error = parseError(response.status, payload);
+  const details = { method, path, status: error.status, code: error.code };
+  if (error.status >= 500) {
+    console.error("api_error", details);
+  } else if (error.status !== 401) {
+    console.warn("api_error", details);
+  }
+  return { ok: false, error };
 }

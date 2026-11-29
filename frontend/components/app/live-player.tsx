@@ -26,8 +26,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
 
   useEffect(() => {
     const video = videoRef.current;
-    const canPreview = status === "live" || status === "starting";
-    if (!video || !src || !canPreview) {
+    if (!video || !src) {
       setPlaying(false);
       setNeedsGesture(false);
       setLoading(false);
@@ -42,6 +41,9 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
     let hls: Hls | null = null;
     let retryTimer = 0;
     let attempt = 0;
+    let netTries = 0;
+    let mediaTries = 0;
+    let handling = false;
 
     const tryPlay = async () => {
       if (!video || cancelled) return;
@@ -63,25 +65,13 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       }
     };
 
-    const onFatal = (msg: string) => {
-      if (!cancelled) {
-        toast(msg, "error");
-        setPlaying(false);
-        setLoading(false);
-        setNeedsGesture(false);
-      }
-    };
-
     const scheduleRetry = () => {
       attempt += 1;
-      if (attempt > 40) {
-        onFatal("Aperçu indisponible — réessayez dans un instant.");
-        return;
-      }
+      const delay = Math.min(5000, 800 * 2 ** Math.min(attempt, 3));
       window.clearTimeout(retryTimer);
       retryTimer = window.setTimeout(() => {
         if (!cancelled) attach();
-      }, 1500);
+      }, delay);
     };
 
     let clearNative = () => {};
@@ -108,15 +98,22 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
         return;
       }
       if (!Hls.isSupported()) {
-        onFatal("Lecture non supportée sur ce navigateur.");
+        if (!cancelled) {
+          toast("Lecture non supportée sur ce navigateur.", "error");
+          setPlaying(false);
+          setLoading(false);
+        }
         return;
       }
+      netTries = 0;
+      mediaTries = 0;
       hls = new Hls({
         // Blob workers are blocked by the page CSP; demux on the main thread.
         enableWorker: false,
         // A deeper buffer and long fragment retries: a slow link waits for the
         // segment instead of skipping ahead (frozen picture, then a time jump).
         lowLatencyMode: false,
+        liveDurationInfinity: true,
         liveSyncDurationCount: 5,
         liveMaxLatencyDurationCount: 20,
         maxBufferLength: 30,
@@ -141,21 +138,47 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       hls.attachMedia(video);
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         attempt = 0;
+        netTries = 0;
+        mediaTries = 0;
         void tryPlay();
       });
       hls.on(Hls.Events.ERROR, (_event, data) => {
-        if (!data.fatal || cancelled) return;
-        if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
-          try {
-            hls?.recoverMediaError();
-            return;
-          } catch {
-            // Reattach below.
-          }
+        if (!data.fatal || cancelled || handling) return;
+        const current = hls;
+        if (!current) return;
+        // A publisher drop resets the live edge. Jump back before tearing
+        // the player down; keep retrying for as long as the preview URL exists.
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR && netTries < 4) {
+          handling = true;
+          netTries += 1;
+          window.clearTimeout(retryTimer);
+          retryTimer = window.setTimeout(() => {
+            handling = false;
+            if (!cancelled && hls === current) current.startLoad(-1);
+          }, 1000);
+          return;
         }
-        hls?.destroy();
+        if (data.type === Hls.ErrorTypes.MEDIA_ERROR && mediaTries < 2) {
+          handling = true;
+          mediaTries += 1;
+          try {
+            current.recoverMediaError();
+          } catch {
+            handling = false;
+            current.destroy();
+            hls = null;
+            hlsRef.current = null;
+            scheduleRetry();
+            return;
+          }
+          handling = false;
+          return;
+        }
+        handling = true;
+        current.destroy();
         hls = null;
         hlsRef.current = null;
+        handling = false;
         scheduleRetry();
       });
     };
@@ -171,7 +194,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       video.removeAttribute("src");
       video.load();
     };
-  }, [src, status]);
+  }, [src]);
 
   async function startPlayback() {
     const video = videoRef.current;
@@ -190,7 +213,8 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
   }
 
   const isLive = status === "live";
-  const canPreview = isLive || status === "starting";
+  const reconnecting = status === "reconnecting";
+  const canPreview = isLive || reconnecting || status === "starting";
   const showOverlay = !canPreview || needsGesture || (loading && !playing);
 
   return (
@@ -217,6 +241,8 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
               <span className="mr-1.5 inline-block size-1.5 animate-pulse rounded-full bg-danger-400" />
               EN DIRECT
             </Badge>
+          ) : reconnecting ? (
+            <Badge tone="warn">Reconnexion…</Badge>
           ) : status === "starting" ? (
             <Badge tone="warn">Démarrage…</Badge>
           ) : (

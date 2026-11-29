@@ -137,11 +137,19 @@ class RequestContextMiddleware:
         try:
             await self.app(scope, receive_wrapper, send_wrapper)
         finally:
-            log.info(
-                "request",
-                method=scope["method"],
-                path=scope["path"],
-                status=status_code,
-                duration_ms=round((time.perf_counter() - started) * 1000, 1),
-                client_ip=client_ip,
-            )
+            duration_ms = round((time.perf_counter() - started) * 1000, 1)
+            fields = {
+                "method": scope["method"],
+                "path": scope["path"],
+                "status": status_code,
+                "duration_ms": duration_ms,
+                "client_ip": client_ip,
+            }
+            # Failures go out as warning/error so they show in Vercel runtime logs.
+            # 401 is expected (expired access token) and would drown the rest.
+            if status_code >= 500:
+                log.error("api_error", **fields)
+            elif status_code >= 400 and status_code != 401:
+                log.warning("api_error", **fields)
+            else:
+                log.info("request", **fields)

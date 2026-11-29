@@ -94,7 +94,10 @@ export function LiveMonitor({
 
   // Prefer media playlist; master (index) also works once rewritten by the proxy.
   const src =
-    playback.preview_available && (playback.status === "live" || playback.status === "starting")
+    playback.preview_available &&
+    (playback.status === "live" ||
+      playback.status === "starting" ||
+      playback.status === "reconnecting")
       ? `${hlsBase}/index.m3u8`
       : null;
 
@@ -105,9 +108,11 @@ export function LiveMonitor({
   const friendlyMessage =
     playback.status === "live"
       ? "Votre live est en cours."
-      : playback.status === "starting"
-        ? "Préparation de l'aperçu…"
-        : "Aucun live en cours pour le moment.";
+      : playback.status === "reconnecting"
+        ? "Reconnexion du flux…"
+        : playback.status === "starting"
+          ? "Préparation de l'aperçu…"
+          : "Aucun live en cours pour le moment.";
 
   if (playerOnly) {
     return (

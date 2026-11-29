@@ -218,10 +218,14 @@ def _assemble_playback(
         )
     # HLS is remuxed on the shared edge as soon as OBS connects. A dedicated
     # spot is only a fallback host — waiting for it left the preview blank.
-    can_preview = bool(public_id and (edge_host or dedicated_host) and stream.status in _LIVE)
-    if stream.status not in _LIVE:
+    hosts_ready = bool(public_id and (edge_host or dedicated_host))
+    # A publisher flap marks the session interrupted for a few minutes. Keep
+    # the preview URL so the player can reconnect instead of going offline.
+    if stream.status == StreamSessionStatus.INTERRUPTED and hosts_ready:
+        status, preview, message = "reconnecting", True, "Reconnexion du flux…"
+    elif stream.status not in _LIVE:
         status, preview, message = "offline", False, offline_message
-    elif not can_preview:
+    elif not hosts_ready:
         status, preview, message = (
             "starting",
             False,

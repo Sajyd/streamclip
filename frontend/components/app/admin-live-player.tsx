@@ -94,7 +94,10 @@ export function AdminLivePlayer({
   }, [liveId]);
 
   const src =
-    playback.preview_available && playback.status === "live"
+    playback.preview_available &&
+    (playback.status === "live" ||
+      playback.status === "starting" ||
+      playback.status === "reconnecting")
       ? `/admin/lives/${liveId}/stream/index.m3u8`
       : null;
 
@@ -132,7 +135,9 @@ export function AdminLivePlayer({
         message={
           playback.status === "live"
             ? "Live en cours."
-            : playback.message || "Aucun live en cours."
+            : playback.status === "reconnecting"
+              ? "Reconnexion du flux…"
+              : playback.message || "Aucun live en cours."
         }
       />
     </Card>
