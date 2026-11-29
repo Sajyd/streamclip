@@ -231,6 +231,14 @@ def _starting_is_stale(node: IngestNode, *, now: datetime) -> bool:
     return now - anchor > STARTING_STALE_AFTER
 
 
+async def plan_live_cap(session: AsyncSession, organization_id: uuid.UUID) -> int:
+    """How many lives this organization may run at once. One instance each."""
+    from app.services.ingest_slots import SLOT_CAP
+
+    entitlement = await entitlements.get_entitlement(session, organization_id)
+    return max(1, min(SLOT_CAP, int(entitlement.plan.max_concurrent_streams or 1)))
+
+
 async def assert_can_go_live(session: AsyncSession, organization_id: uuid.UUID) -> None:
     """Subscription active + remaining processing hours required to start a live."""
     try:
@@ -368,19 +376,16 @@ async def _ensure_extra_slot(
     settings: Settings,
     organization_id: uuid.UUID,
     now: datetime,
+    slot: int | None = None,
 ) -> IngestNode:
     """Another live: reuse an idle spot, otherwise launch a new IP."""
     busy = await open_node_ids(session, organization_id)
-    if busy:
-        entitlement = await entitlements.get_entitlement(session, organization_id)
-        if len(busy) >= entitlement.plan.max_concurrent_streams:
-            raise PermissionDeniedError(
-                "Votre offre n'autorise pas un second live en même temps.",
-                code="concurrent_stream_limit",
-            )
+    wanted = len(busy) if slot is None else slot
     for node in await list_active_dedicated_nodes(session, organization_id):
-        if node.id in busy:
+        if int(_details(node).get("slot") or 0) != wanted:
             continue
+        if node.id in busy and node.status is IngestNodeStatus.READY:
+            return node
         if node.public_hostname and node.status in (
             IngestNodeStatus.READY,
             IngestNodeStatus.DRAINING,
@@ -394,6 +399,12 @@ async def _ensure_extra_slot(
             return node
         if node.status is IngestNodeStatus.STARTING and not _starting_is_stale(node, now=now):
             return node
+    cap = await plan_live_cap(session, organization_id)
+    if len(busy) >= cap:
+        raise PermissionDeniedError(
+            "Tous les lives de votre offre sont déjà en cours.",
+            code="concurrent_stream_limit",
+        )
     node = _fresh_node(
         settings,
         organization_id=organization_id,
@@ -402,7 +413,7 @@ async def _ensure_extra_slot(
     )
     session.add(node)
     await session.flush()
-    return await _provision_node(session, settings, node, organization_id, now, slot=len(busy))
+    return await _provision_node(session, settings, node, organization_id, now, slot=wanted)
 
 
 async def ensure_dedicated_node(
@@ -412,6 +423,7 @@ async def ensure_dedicated_node(
     organization_id: uuid.UUID,
     start: bool = True,
     additional: bool = False,
+    slot: int = 0,
 ) -> IngestNode:
     """Return a spot for this org; launch when needed.
 
@@ -420,8 +432,10 @@ async def ensure_dedicated_node(
     """
     await assert_can_go_live(session, organization_id)
     now = datetime.now(UTC)
-    if additional:
-        return await _ensure_extra_slot(session, settings, organization_id, now)
+    if slot > 0 or additional:
+        return await _ensure_extra_slot(
+            session, settings, organization_id, now, slot=slot if slot > 0 else None
+        )
     existing = await get_dedicated_node(session, organization_id)
     if (
         existing is not None
@@ -497,6 +511,7 @@ async def resolve_for_organization(
     *,
     organization_id: uuid.UUID,
     new_server: bool = False,
+    slot: int = 0,
 ) -> ResolveResult:
     api = ingest_api_url(settings)
     await assert_can_go_live(session, organization_id)
@@ -507,6 +522,7 @@ async def resolve_for_organization(
             organization_id=organization_id,
             start=True,
             additional=new_server,
+            slot=slot,
         )
     except PermissionDeniedError:
         raise
@@ -564,6 +580,7 @@ async def resolve_for_organization(
                         organization_id=organization_id,
                         start=True,
                         additional=new_server,
+                        slot=slot,
                     )
                 except PermissionDeniedError:
                     raise
@@ -578,7 +595,11 @@ async def resolve_for_organization(
                         message="Impossible de démarrer votre instance d'ingestion. Réessayez.",
                     )
                 return await resolve_for_organization(
-                    session, settings, organization_id=organization_id, new_server=new_server
+                    session,
+                    settings,
+                    organization_id=organization_id,
+                    new_server=new_server,
+                    slot=slot,
                 )
             if view.public_hostname and view.public_hostname != host:
                 node.public_hostname = view.public_hostname
@@ -622,6 +643,7 @@ async def resolve_for_organization(
                     organization_id=organization_id,
                     start=True,
                     additional=new_server,
+                    slot=slot,
                 )
             except PermissionDeniedError:
                 raise
@@ -636,7 +658,11 @@ async def resolve_for_organization(
                     message="Impossible de démarrer votre instance d'ingestion. Réessayez.",
                 )
             return await resolve_for_organization(
-                session, settings, organization_id=organization_id, new_server=new_server
+                session,
+                settings,
+                organization_id=organization_id,
+                new_server=new_server,
+                slot=slot,
             )
         return ResolveResult(
             status="ready",

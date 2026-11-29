@@ -49,6 +49,14 @@ def read_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
     return []
 
 
+def slot_from_path(path: str) -> int:
+    """RTMP path slot. `live/{id}/{key}` is live 0; `.../{key}/1` is the next one."""
+    parts = [part for part in path.strip("/").split("/") if part]
+    if len(parts) >= 2 and parts[-1].isdigit() and not parts[-1].startswith("sc_"):
+        return max(0, min(SLOT_CAP - 1, int(parts[-1])))
+    return 0
+
+
 def pick_slot(profile: dict[str, Any] | None, index: int) -> dict[str, str]:
     slots = read_slots(profile)
     if not slots:

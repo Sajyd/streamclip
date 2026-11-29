@@ -735,12 +735,16 @@ async def mediamtx_auth(body: IngestAuthHookRequest, request: Request, ctx: Ctx)
             organization_id=key.organization_id,
             node_id=node.id if node is not None else None,
         )
+        from app.services.ingest_slots import slot_from_path
+
+        live_slot = slot_from_path(body.path)
         stream = await ingest_service.open_session_for_publish(
             session,
             key=key,
             protocol=protocol,
             remote_ip=body.ip,
             ingest_node_id=node.id if node is not None else None,
+            slot=live_slot,
         )
         if node is not None and stream.ingest_node_id is None:
             stream.ingest_node_id = node.id
@@ -804,8 +808,21 @@ async def relay_target(
             )
         try:
             await ingest_nodes.assert_can_go_live(session, key.organization_id)
+            from app.services.ingest_slots import slot_from_path
+
+            live_slot = slot_from_path(path)
+            cap = await ingest_nodes.plan_live_cap(session, key.organization_id)
+            if live_slot >= cap:
+                return IngestRelayTargetOut(
+                    status="unavailable",
+                    rtmp_push_url=None,
+                    message="Votre offre n'autorise pas un live de plus.",
+                )
             result = await ingest_nodes.resolve_for_organization(
-                session, ctx.settings, organization_id=key.organization_id
+                session,
+                ctx.settings,
+                organization_id=key.organization_id,
+                slot=live_slot,
             )
         except PermissionDeniedError as exc:
             _pipeline_audit(
@@ -829,6 +846,7 @@ async def relay_target(
                 protocol=IngestProtocol.RTMP,
                 remote_ip=None,
                 ingest_node_id=result.node_id,
+                slot=live_slot,
             )
         except PermissionDeniedError as exc:
             return IngestRelayTargetOut(
@@ -963,12 +981,15 @@ async def mediamtx_event(
             # Stall ticks must not open a new live — they fire when the recorder
             # has no publisher.
             try:
+                from app.services.ingest_slots import slot_from_path
+
                 stream, opened = await ingest_service.ensure_session_for_publisher(
                     session,
                     key=key,
                     protocol=_PROTOCOL_MAP.get(body.protocol.lower(), IngestProtocol.RTMP),
                     remote_ip=body.ip,
                     ingest_node_id=node.id if node is not None else None,
+                    slot=slot_from_path(body.path),
                 )
             except PermissionDeniedError as exc:
                 if getattr(exc, "code", None) == "admin_stopped":

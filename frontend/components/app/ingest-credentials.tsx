@@ -1,15 +1,13 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useState } from "react";
 
 import {
   issueIngestKeyAction,
-  resolveIngestAction,
   revokeIngestKeyAction,
   rotateIngestKeyAction,
   saveIngestSourceAction,
   type IssueKeyState,
-  type ResolveState,
 } from "@/app/actions/ingest";
 import { buttonClasses } from "@/components/ui/button";
 import { Field, Form, SubmitButton } from "@/components/ui/form";
@@ -181,12 +179,11 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
 export function StreamKeyManager({
   canManage,
   ingestOnline,
-  rtmpUrl: _rtmpUrl,
+  rtmpUrl,
   existingKey,
   timeZone,
   defaultLabel,
   onIssued,
-  onServer,
   compact = false,
   showSource = false,
   source,
@@ -198,8 +195,6 @@ export function StreamKeyManager({
   timeZone?: string;
   defaultLabel?: string;
   onIssued?: (key: StreamKey) => void;
-  /** Called once the dedicated instance is listening, with its RTMP URL. */
-  onServer?: (url: string) => void;
   /** Shorter copy for onboarding. */
   compact?: boolean;
   /** Settings and live page: one channel per simultaneous live. */
@@ -207,46 +202,9 @@ export function StreamKeyManager({
   source?: IngestSource;
 }) {
   const [freshKey, setFreshKey] = useState<StreamKey | null>(null);
-  const [resolveState, resolveAction, resolvePending] = useActionState(
-    resolveIngestAction,
-    { ...idleState } satisfies ResolveState,
-  );
-  useActionToast(resolveState);
-  const resolveStatus = resolveState.resolve?.status ?? null;
-  const spotUrl =
-    resolveStatus === "ready" ? (resolveState.resolve?.rtmp_url ?? null) : null;
   const activeMeta = freshKey ?? existingKey;
   const clearSecret = freshKey?.stream_key ?? null;
-  const [gaveUp, setGaveUp] = useState(false);
-  const waiting = !gaveUp && (resolveStatus === "starting" || resolvePending);
-  const pollServer = useRef("false");
-  const polls = useRef(0);
-  const onServerRef = useRef(onServer);
-  onServerRef.current = onServer;
-
-  useEffect(() => {
-    if (spotUrl) onServerRef.current?.(spotUrl);
-  }, [spotUrl]);
-
-  useEffect(() => {
-    if (resolveStatus !== "starting") {
-      polls.current = 0;
-      setGaveUp(false);
-      return;
-    }
-    if (polls.current >= 48) {
-      setGaveUp(true);
-      toast("Le serveur met trop de temps à répondre. Relancez-le.", "error");
-      return;
-    }
-    const timer = window.setTimeout(() => {
-      polls.current += 1;
-      const data = new FormData();
-      data.set("new_server", pollServer.current);
-      resolveAction(data);
-    }, 5000);
-    return () => window.clearTimeout(timer);
-  }, [resolveStatus, resolveState, resolveAction]);
+  const serverUrl = freshKey?.rtmps_url ?? existingKey?.rtmps_url ?? rtmpUrl;
 
   function handleIssued(key: StreamKey) {
     setFreshKey(key);
@@ -257,9 +215,11 @@ export function StreamKeyManager({
     <div className="space-y-4">
       {!compact ? (
         <Notice tone="neutral" title="Connexion OBS / Streamlabs">
-          Le serveur est éteint tant que personne n&apos;est en live. Démarrez-le ici : il
-          s&apos;allume, puis l&apos;adresse de cette instance apparaît. Collez-la dans OBS avec
-          la clé. Un second live ouvre une autre instance.
+          Collez ce serveur et la clé. Chaque direct détecté démarre sa propre instance,
+          dans la limite de votre offre, puis elle s&apos;éteint quand le direct s&apos;arrête.
+          {source && source.slot_count > 1
+            ? ` Live 2 : la même clé suivie de /1.`
+            : ""}
         </Notice>
       ) : null}
 
@@ -269,56 +229,15 @@ export function StreamKeyManager({
         </Notice>
       ) : null}
 
-      {waiting ? (
-        <Notice tone="warn" title="Démarrage du serveur">
-          {resolveState.resolve?.message ||
-            "Instance éteinte. Elle démarre — l'adresse OBS s'affiche dès qu'elle écoute."}
-        </Notice>
-      ) : null}
-
-      {spotUrl ? (
+      {serverUrl ? (
         <div className="rounded-2xl border border-white/10 bg-ink-950/70 p-4">
-          <CopyField label="Serveur OBS / Streamlabs" value={spotUrl} />
+          <CopyField label="Serveur OBS / Streamlabs" value={serverUrl} />
           <p className="mt-2 text-xs text-ink-400">
-            Service = Personnalisé. Cette adresse est celle de l&apos;instance qui vient de
-            démarrer. Elle ne sert qu&apos;à ce live.
+            Service = Personnalisé. Cette adresse ne change pas. Le direct la réveille.
           </p>
         </div>
       ) : null}
 
-      {activeMeta || canManage ? (
-        <form
-          action={resolveAction}
-          className="flex flex-wrap gap-2"
-          onSubmit={(event) => {
-            const submitter = (event.nativeEvent as SubmitEvent).submitter;
-            pollServer.current = submitter?.getAttribute("value") === "true" ? "true" : "false";
-            polls.current = 0;
-            setGaveUp(false);
-          }}
-        >
-          <button
-            type="submit"
-            name="new_server"
-            value="false"
-            disabled={waiting}
-            className={buttonClasses({ variant: "secondary" })}
-          >
-            {waiting ? "Démarrage…" : spotUrl ? "Rafraîchir le serveur" : "Démarrer le serveur de ce live"}
-          </button>
-          {spotUrl ? (
-            <button
-              type="submit"
-              name="new_server"
-              value="true"
-              disabled={waiting}
-              className={buttonClasses({ variant: "secondary" })}
-            >
-              Autre live (nouvelle IP)
-            </button>
-          ) : null}
-        </form>
-      ) : null}
       {activeMeta || clearSecret ? (
         <div className="space-y-3 rounded-2xl border border-white/10 bg-ink-950/70 p-4">
           <p className="text-sm font-medium text-white">
@@ -333,7 +252,7 @@ export function StreamKeyManager({
                 Elle ne sera plus réaffichée après avoir quitté cette page. L&apos;ancienne clé ne
                 fonctionne plus.
               </Notice>
-              {spotUrl ? <CopyField label="Serveur" value={spotUrl} /> : null}
+              {serverUrl ? <CopyField label="Serveur" value={serverUrl} /> : null}
               <CopyField label="Clé secrète" value={clearSecret} />
             </>
           ) : (

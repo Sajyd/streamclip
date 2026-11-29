@@ -272,24 +272,8 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "#!/bin/bash\n"
             "set -eo pipefail\n"
             "umask 077\n"
-            "dnf install -y awscli python3 python3-pip"
-            " || dnf install -y aws-cli python3 python3-pip || true\n"
-            "python3 -m pip install --upgrade pip || true\n"
-            "python3 -m pip install 'boto3>=1.34' 'streamlink>=6' || true\n"
             "mkdir -p /etc/mediamtx /var/lib/streamclip/segments"
             " /var/run/streamclip /usr/local/bin /etc/streamclip\n"
-            "if ! command -v ffmpeg >/dev/null 2>&1; then\n"
-            "  FFDIR=$(mktemp -d)\n"
-            '  curl -fsSL "https://johnvansickle.com/ffmpeg/releases/'
-            'ffmpeg-release-arm64-static.tar.xz" -o "$FFDIR/ffmpeg.tar.xz"\n'
-            '  tar -xJf "$FFDIR/ffmpeg.tar.xz" -C "$FFDIR"\n'
-            "  install -m 755 \"$FFDIR\"/ffmpeg-*-arm64-static/ffmpeg"
-            " /usr/local/bin/ffmpeg\n"
-            "  install -m 755 \"$FFDIR\"/ffmpeg-*-arm64-static/ffprobe"
-            " /usr/local/bin/ffprobe || true\n"
-            '  rm -rf "$FFDIR"\n'
-            "fi\n"
-            "ffmpeg -version | head -1\n"
             "cat > /etc/streamclip/agent.env <<'STREAMCLIP_ENV'\n"
             + chunks["agent.env"]
             + "STREAMCLIP_ENV\n"
@@ -303,6 +287,27 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "chmod 700 /usr/local/bin/streamclip-analysis-agent.py"
             " /usr/local/bin/streamclip_onbox_analyze.py\n"
             + chunks["bootstrap"]
+            + "dnf install -y awscli python3 python3-pip"
+            " || dnf install -y aws-cli python3 python3-pip || true\n"
+            "python3 -m pip install --upgrade pip || true\n"
+            "python3 -m pip install 'boto3>=1.34' 'streamlink>=6' || true\n"
+            "if ! command -v ffmpeg >/dev/null 2>&1; then\n"
+            "  FFDIR=$(mktemp -d)\n"
+            '  curl -fsSL "https://johnvansickle.com/ffmpeg/releases/'
+            'ffmpeg-release-arm64-static.tar.xz" -o "$FFDIR/ffmpeg.tar.xz"\n'
+            '  tar -xJf "$FFDIR/ffmpeg.tar.xz" -C "$FFDIR"\n'
+            "  install -m 755 \"$FFDIR\"/ffmpeg-*-arm64-static/ffmpeg"
+            " /usr/local/bin/ffmpeg\n"
+            "  install -m 755 \"$FFDIR\"/ffmpeg-*-arm64-static/ffprobe"
+            " /usr/local/bin/ffprobe || true\n"
+            '  rm -rf "$FFDIR"\n'
+            "fi\n"
+            "ffmpeg -version | head -1\n"
+            "systemctl enable --now streamclip-agent || true\n"
+            "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
+            "if [ \"$MODE\" = watch ] && [ -n \"$CH\" ] && [ -n \"$WATCH_PATH\" ]; then\n"
+            "  /usr/local/bin/streamclip-on-ready \"$WATCH_PATH\" || true\n"
+            "fi\n"
         )
 
     def _user_data_gzip(
@@ -656,8 +661,8 @@ UNIT
 cat > /etc/systemd/system/mediamtx.service <<'UNIT'
 [Unit]
 Description=STREAMCLIP MediaMTX ingest
-After=network-online.target streamclip-agent.service
-Wants=network-online.target streamclip-agent.service
+After=network-online.target
+Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/mediamtx /etc/mediamtx/mediamtx.yml
@@ -668,13 +673,7 @@ Environment=AWS_DEFAULT_REGION={region_q}
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now streamclip-agent
 systemctl enable --now mediamtx
-[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
-if [ "$MODE" = watch ] && [ -n "$CH" ] && [ -n "$WATCH_PATH" ]; then
-  sleep 4
-  /usr/local/bin/streamclip-on-ready "$WATCH_PATH" || true
-fi
 """
 
 

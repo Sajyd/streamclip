@@ -159,10 +159,29 @@ async def ensure_dedicated_ingest_node(ctx: AppContext, task: ClaimedTask) -> No
     from app.services import ingest_nodes
 
     organization_id = _uuid(task, "organization_id")
+    raw_session = task.payload.get("stream_session_id")
     async with ctx.db.system_tx() as session:
+        slot = 0
+        if raw_session:
+            from app.models.media import StreamSession
+
+            stream = await session.get(StreamSession, _uuid(task, "stream_session_id"))
+            title = (stream.title or "") if stream is not None else ""
+            if title.startswith("slot:"):
+                try:
+                    slot = int(title.split(":", 1)[1])
+                except ValueError:
+                    slot = 0
+        cap = await ingest_nodes.plan_live_cap(session, organization_id)
+        if slot >= cap:
+            return
         try:
             await ingest_nodes.ensure_dedicated_node(
-                session, ctx.settings, organization_id=organization_id, start=True
+                session,
+                ctx.settings,
+                organization_id=organization_id,
+                start=True,
+                slot=slot,
             )
         except PermissionDeniedError as exc:
             # No plan / exhausted hours — drop the task permanently.

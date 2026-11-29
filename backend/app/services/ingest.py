@@ -91,12 +91,13 @@ def endpoints_for(
 ) -> IngestEndpoints:
     """Values shown in the product UI / OBS.
 
-    RTMP URL   = this live's own spot (`rtmp://<ip>:1935/live`). Empty until that
-    instance is up. The shared edge is not an OBS server.
-    Stream Key = {public_id}/{secret}  (shown once).
+    RTMP URL   = one stable edge URL for every org (OBS Server field).
+    Stream Key = {public_id}/{secret}  (shown once). Connecting starts the
+    org's instance; the edge relays there. The dedicated IP stays internal.
     """
     from app.services.ingest_nodes import ingest_api_url
 
+    _ = instance_rtmp_url
     stream_key = f"{public_id}/{secret}" if secret else None
     srt: str | None = None
     host = (settings.ingest_public_host or "").strip() or None
@@ -108,7 +109,7 @@ def endpoints_for(
             srt = srt.format(public_id=public_id, secret=secret)
     return IngestEndpoints(
         ingest_api_url=ingest_api_url(settings),
-        rtmps_url=(instance_rtmp_url or None),
+        rtmps_url=settings.edge_rtmp_url,
         srt_url=srt,
         stream_key=stream_key,
         online=settings.ingest_online,
@@ -230,6 +231,7 @@ async def open_session_for_publish(
     protocol: IngestProtocol,
     remote_ip: str | None,
     ingest_node_id: uuid.UUID | None = None,
+    slot: int = 0,
 ) -> StreamSession:
     """Start (or resume) a live session when MediaMTX accepts a publisher."""
     entitlement = await entitlements.get_entitlement(session, key.organization_id)
@@ -241,8 +243,16 @@ async def open_session_for_publish(
 
     now = datetime.now(UTC)
     key.last_used_at = now
+    from app.models.media import IngestNode
+    from app.services.ingest_nodes import plan_live_cap
 
-    existing = (
+    cap = await plan_live_cap(session, key.organization_id)
+    if slot >= cap:
+        raise ConflictError(
+            "Votre offre n'autorise pas un live de plus.",
+            code="concurrent_stream_limit",
+        )
+    open_rows = (
         await session.execute(
             select(StreamSession)
             .where(
@@ -251,11 +261,32 @@ async def open_session_for_publish(
                 StreamSession.status.in_(tuple(OPEN_SESSION_STATUSES)),
             )
             .order_by(StreamSession.created_at.desc())
-            .limit(1)
         )
-    ).scalar_one_or_none()
-    # A second live on another spot must not reuse the session already bound
-    # to a different instance.
+    ).scalars().all()
+
+    def _marked_slot(stream: StreamSession) -> int | None:
+        title = stream.title or ""
+        if title.startswith("slot:"):
+            try:
+                return int(title.split(":", 1)[1])
+            except ValueError:
+                return None
+        return None
+
+    existing: StreamSession | None = None
+    for candidate in open_rows:
+        marked = _marked_slot(candidate)
+        if marked is None and candidate.ingest_node_id is not None:
+            bound = await session.get(IngestNode, candidate.ingest_node_id)
+            if bound is not None:
+                raw = (bound.details or {}).get("slot")
+                marked = int(raw) if isinstance(raw, int) else 0
+        if marked is None:
+            marked = 0
+        if marked == slot:
+            existing = candidate
+            break
+    # A publish on the spot must not attach to a session owned by another box.
     if (
         existing is not None
         and ingest_node_id is not None
@@ -296,10 +327,9 @@ async def open_session_for_publish(
         await session.flush()
         return existing
 
-    open_count = await count_open_sessions(session, key.organization_id)
-    if open_count >= entitlement.plan.max_concurrent_streams:
+    if len(open_rows) >= cap:
         raise ConflictError(
-            "Un live est déjà en cours pour cet espace.",
+            "Tous les lives de votre offre sont déjà en cours.",
             code="concurrent_stream_limit",
         )
 
@@ -310,6 +340,7 @@ async def open_session_for_publish(
         ingest_node_id=ingest_node_id,
         status=StreamSessionStatus.LIVE,
         protocol=protocol,
+        title=f"slot:{slot}",
         started_at=now,
         last_media_at=now,
     )
@@ -338,6 +369,7 @@ async def ensure_session_for_publisher(
     protocol: IngestProtocol,
     remote_ip: str | None,
     ingest_node_id: uuid.UUID | None = None,
+    slot: int = 0,
 ) -> tuple[StreamSession, bool]:
     """Return the open session for this key, creating one when the publisher is still connected.
 
@@ -357,6 +389,11 @@ async def ensure_session_for_publisher(
             .limit(1)
         )
     ).scalar_one_or_none()
+    if existing is not None:
+        title = existing.title or ""
+        marked = int(title.split(":", 1)[1]) if title.startswith("slot:") else 0
+        if marked != slot:
+            existing = None
     if existing is not None:
         if ingest_node_id is not None and existing.ingest_node_id is None:
             existing.ingest_node_id = ingest_node_id
@@ -389,6 +426,7 @@ async def ensure_session_for_publisher(
         protocol=protocol,
         remote_ip=remote_ip,
         ingest_node_id=ingest_node_id,
+        slot=slot,
     )
     return created, True
 
