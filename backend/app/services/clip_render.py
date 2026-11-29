@@ -1,17 +1,20 @@
-"""Ask the Remotion site to render one highlight into a vertical clip.
+"""Ask Remotion Lambda to render one highlight into a vertical clip.
 
-The API does not run Chrome. It creates the Clip row, hands the composition
-props to the deployed renderer, and marks the clip ready when that site
-uploads the MP4 and calls back.
+The API does not run Chrome. It starts the deployed function, then copies the
+MP4 into the tenant bucket when Remotion's webhook arrives.
 """
 
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import hmac
+import json
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import unquote, urlparse
 
 import httpx
 import structlog
@@ -19,6 +22,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.context import AppContext
+from app.core.config import Settings
 from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.core.ids import uuid7
 from app.models.analysis import HighlightCandidate
@@ -42,6 +46,13 @@ log = structlog.get_logger(__name__)
 COMPOSITION_ID = "ViralHighlight"
 OUTPUT_CONTENT_TYPE = "video/mp4"
 ACTIVE_STATUSES = (ClipStatus.QUEUED, ClipStatus.RENDERING, ClipStatus.READY)
+# Must match the deployed function. Remotion rejects a different version.
+LAMBDA_VERSION = "4.0.314"
+SERVE_URL = (
+    "https://remotionlambda-eunorth1-r576im5dr8.s3.eu-north-1.amazonaws.com"
+    "/sites/viral-highlight/index.html"
+)
+FUNCTION_NAME = "remotion-render-4-0-314-mem3009mb-disk10240mb-900sec"
 
 
 @dataclass(frozen=True, slots=True)
@@ -73,6 +84,142 @@ async def post_render_job(url: str, secret: str, payload: dict[str, Any]) -> Non
     if response.status_code not in (200, 202):
         detail = (response.text or "")[:300]
         raise RuntimeError(f"render_site_status={response.status_code} body={detail}")
+
+
+def lambda_ready(settings: Settings) -> bool:
+    name = (settings.remotion_function_name or "").strip()
+    site = (settings.remotion_serve_url or "").strip()
+    return bool(name and site.startswith("http"))
+
+
+def _props_payload(props: dict[str, Any]) -> dict[str, str]:
+    encoded = json.dumps(props, ensure_ascii=False, separators=(", ", ": "))
+    if len(encoded) > 200_000:
+        raise RuntimeError("input props too large for an inline Lambda payload")
+    return {"type": "payload", "payload": encoded}
+
+
+def lambda_start_payload(
+    settings: Settings,
+    *,
+    props: dict[str, Any],
+    clip_id: uuid.UUID,
+    version_id: uuid.UUID,
+) -> dict[str, Any]:
+    secret = settings.remotion_render_secret
+    if secret is None:
+        raise RuntimeError("REMOTION_RENDER_SECRET is required to sign the webhook")
+    return {
+        "type": "start",
+        "version": LAMBDA_VERSION,
+        "rendererFunctionName": None,
+        "framesPerLambda": None,
+        "composition": COMPOSITION_ID,
+        "serveUrl": (settings.remotion_serve_url or "").strip(),
+        "inputProps": _props_payload(props),
+        "codec": "h264",
+        "imageFormat": "jpeg",
+        "crf": None,
+        "envVariables": {},
+        "pixelFormat": None,
+        "proResProfile": None,
+        "x264Preset": None,
+        "jpegQuality": 80,
+        "maxRetries": 1,
+        "privacy": "private",
+        "logLevel": "info",
+        "frameRange": None,
+        "outName": None,
+        "timeoutInMilliseconds": 30000,
+        "chromiumOptions": {},
+        "scale": 1,
+        "everyNthFrame": 1,
+        "numberOfGifLoops": None,
+        "concurrencyPerLambda": 1,
+        "downloadBehavior": {"type": "play-in-browser"},
+        "muted": False,
+        "overwrite": False,
+        "audioBitrate": None,
+        "videoBitrate": None,
+        "encodingBufferSize": None,
+        "encodingMaxRate": None,
+        "webhook": {
+            "url": f"{settings.public_app_url.rstrip('/')}/api/v1/clips/lambda-webhook",
+            "secret": secret.get_secret_value(),
+            "customData": {"clipId": str(clip_id), "versionId": str(version_id)},
+        },
+        "forceHeight": None,
+        "forceWidth": None,
+        "bucketName": None,
+        "audioCodec": None,
+        "offthreadVideoCacheSizeInBytes": None,
+        "deleteAfter": "1-day",
+        "colorSpace": None,
+        "preferLossless": False,
+        "forcePathStyle": False,
+        "metadata": None,
+        "apiKey": None,
+        "offthreadVideoThreads": None,
+        "storageClass": None,
+    }
+
+
+def invoke_lambda(settings: Settings, payload: dict[str, Any]) -> dict[str, Any]:
+    """Start a render. Returns when Lambda has accepted it, not when the MP4 exists."""
+    from app.aws.session import boto3_session
+
+    name = (settings.remotion_function_name or "").strip()
+    client = boto3_session(settings).client("lambda", region_name=settings.remotion_aws_region)
+    response = client.invoke(
+        FunctionName=name,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode(),
+    )
+    raw = response["Payload"].read()
+    body = json.loads(raw.decode() or "{}")
+    if response.get("FunctionError") or body.get("type") == "error":
+        message = body.get("message") or body.get("errorMessage") or "lambda invoke failed"
+        raise RuntimeError(str(message)[:500])
+    if not body.get("renderId"):
+        raise RuntimeError("lambda did not return a render id")
+    return body
+
+
+def parse_s3_https_url(url: str) -> tuple[str, str]:
+    """`https://s3.<region>.amazonaws.com/<bucket>/<key>`."""
+    parsed = urlparse(url)
+    parts = [unquote(part) for part in parsed.path.split("/") if part]
+    if parsed.scheme != "https" or len(parts) < 2 or not parsed.netloc.startswith("s3."):
+        raise ValueError("unexpected remotion output url")
+    return parts[0], "/".join(parts[1:])
+
+
+async def copy_lambda_output(ctx: AppContext, url: str, output_key: str) -> int:
+    """Copy the private render into the tenant clip key. Returns the size."""
+    from app.aws.session import boto3_session
+
+    source_bucket, source_key = parse_s3_https_url(url)
+    client = boto3_session(ctx.settings).client("s3", region_name=ctx.settings.remotion_aws_region)
+    await asyncio.to_thread(
+        client.copy_object,
+        Bucket=ctx.storage.bucket,
+        Key=output_key,
+        CopySource={"Bucket": source_bucket, "Key": source_key},
+        ContentType=OUTPUT_CONTENT_TYPE,
+        ServerSideEncryption="AES256",
+        MetadataDirective="REPLACE",
+    )
+    head = await asyncio.to_thread(
+        client.head_object, Bucket=ctx.storage.bucket, Key=output_key
+    )
+    return int(head["ContentLength"])
+
+
+def webhook_signature_ok(secret: str, body: bytes, header: str) -> bool:
+    digest = hmac.new(secret.encode(), body, hashlib.sha512).hexdigest()
+    expected = f"sha512={digest}"
+    provided = (header or "").strip()
+    return bool(provided) and hmac.compare_digest(expected, provided)
 
 
 def render_secret_ok(ctx: AppContext, provided: str) -> bool:
@@ -119,9 +266,15 @@ async def start_highlight_render(
     settings = ctx.settings
     site = (settings.remotion_render_url or "").strip()
     secret = settings.remotion_render_secret
-    if not site or secret is None:
+    use_lambda = lambda_ready(settings)
+    if not use_lambda and (not site or secret is None):
         raise ServiceUnavailableError(
             "Le rendu n'est pas encore branché. Configurez le site Remotion.",
+            code="render_unconfigured",
+        )
+    if use_lambda and secret is None:
+        raise ServiceUnavailableError(
+            "Le secret du webhook Remotion n'est pas configuré.",
             code="render_unconfigured",
         )
     if ctx.storage is None:
@@ -220,19 +373,26 @@ async def start_highlight_render(
         source_url = await ctx.storage.presigned_download_url(
             storage_key, expires_seconds=3600, filename="source.mp4"
         )
-        upload_url = await ctx.storage.presigned_upload_url(
-            output_key, content_type=OUTPUT_CONTENT_TYPE, expires_seconds=3600
-        )
-        payload = {
-            "composition": COMPOSITION_ID,
-            "clip_id": str(clip_id),
-            "version_id": str(version_id),
-            "input_props": {**input_props, "src": source_url},
-            "upload_url": upload_url,
-            "content_type": OUTPUT_CONTENT_TYPE,
-            "callback_url": callback,
-        }
-        await post_render_job(site, secret.get_secret_value(), payload)
+        props = {**input_props, "src": source_url}
+        if use_lambda:
+            payload = lambda_start_payload(
+                settings, props=props, clip_id=clip_id, version_id=version_id
+            )
+            await asyncio.to_thread(invoke_lambda, settings, payload)
+        else:
+            upload_url = await ctx.storage.presigned_upload_url(
+                output_key, content_type=OUTPUT_CONTENT_TYPE, expires_seconds=3600
+            )
+            payload = {
+                "composition": COMPOSITION_ID,
+                "clip_id": str(clip_id),
+                "version_id": str(version_id),
+                "input_props": props,
+                "upload_url": upload_url,
+                "content_type": OUTPUT_CONTENT_TYPE,
+                "callback_url": callback,
+            }
+            await post_render_job(site, secret.get_secret_value(), payload)
     except Exception as exc:
         log.warning("clip_render_rejected", clip_id=str(clip_id), error=str(exc)[:300])
         await _fail(ctx, clip_id, version_id, "Le site de rendu n'a pas accepté le clip.")
@@ -254,6 +414,52 @@ async def _fail(ctx: AppContext, clip_id: uuid.UUID, version_id: uuid.UUID, mess
             version.status = ClipVersionStatus.FAILED
             version.error_code = "render_rejected"
             version.error_message = message[:1000]
+
+
+async def apply_lambda_webhook(ctx: AppContext, body: bytes, signature: str) -> None:
+    """Remotion Lambda finished. Copy the MP4, then mark the clip ready or failed."""
+    secret = ctx.settings.remotion_render_secret
+    if secret is None or not webhook_signature_ok(secret.get_secret_value(), body, signature):
+        from app.core.errors import AuthenticationError
+
+        raise AuthenticationError("Signature de rendu invalide.", code="invalid_render_secret")
+    payload = json.loads(body.decode() or "{}")
+    custom = payload.get("customData") or {}
+    clip_id = uuid.UUID(str(custom.get("clipId")))
+    version_id = uuid.UUID(str(custom.get("versionId")))
+    if payload.get("type") != "success":
+        errors = payload.get("errors") or []
+        message = "Rendu échoué."
+        if errors and isinstance(errors[0], dict):
+            message = str(errors[0].get("message") or message)
+        await complete_render(
+            ctx,
+            clip_id=clip_id,
+            version_id=version_id,
+            status="failed",
+            size_bytes=None,
+            error=message,
+        )
+        return
+    output_url = str(payload.get("outputFile") or payload.get("outputUrl") or "")
+    async with ctx.db.system_tx() as session:
+        version = await session.get(ClipVersion, version_id)
+        if version is None or version.clip_id != clip_id:
+            raise NotFoundError("Rendu introuvable.", code="render_not_found")
+        output_key = str((version.render_settings or {}).get("storage_key") or "")
+    if not output_key or not output_url:
+        raise ServiceUnavailableError(
+            "La vidéo rendue n'a pas d'adresse.", code="render_output_missing"
+        )
+    size = await copy_lambda_output(ctx, output_url, output_key)
+    await complete_render(
+        ctx,
+        clip_id=clip_id,
+        version_id=version_id,
+        status="ready",
+        size_bytes=size,
+        error=None,
+    )
 
 
 async def complete_render(

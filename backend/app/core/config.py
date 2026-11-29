@@ -127,11 +127,19 @@ class Settings(BaseSettings):
     # Length of each recorded HD segment on the ingest instance (seconds).
     segment_duration_sec: int = 300
 
-    # --- Remotion render site ------------------------------------------------
-    # Dedicated renderer (not this API). Export posts a job; the site uploads
-    # the MP4 to a presigned URL and calls back.
+    # --- Remotion -----------------------------------------------------------
+    # Lambda render in eu-north-1. The function name is bound to Remotion 4.0.314.
+    # The secret signs the webhook Remotion sends when the MP4 is ready.
     remotion_render_url: str | None = None
     remotion_render_secret: SecretStr | None = None
+    remotion_serve_url: str | None = (
+        "https://remotionlambda-eunorth1-r576im5dr8.s3.eu-north-1.amazonaws.com"
+        "/sites/viral-highlight/index.html"
+    )
+    remotion_function_name: str | None = (
+        "remotion-render-4-0-314-mem3009mb-disk10240mb-900sec"
+    )
+    remotion_aws_region: str = "eu-north-1"
 
     # --- Operations ---------------------------------------------------------
     cron_secret: SecretStr | None = None

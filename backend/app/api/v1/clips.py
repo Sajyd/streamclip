@@ -49,6 +49,16 @@ async def clip_download_url(
     return UrlResponse(url=await clips_service.download_url(ctx, principal, clip_id))
 
 
+@router.post("/clips/lambda-webhook", response_model=Message)
+async def lambda_webhook(request: Request, ctx: Ctx) -> Message:
+    """Remotion Lambda reports success, error, or timeout. The body is signed."""
+    raw = await request.body()
+    await clip_render.apply_lambda_webhook(
+        ctx, raw, request.headers.get("x-remotion-signature", "")
+    )
+    return Message(message="ok")
+
+
 @router.post("/clips/render-callback", response_model=Message)
 async def render_callback(
     body: RenderCallbackRequest, request: Request, ctx: Ctx

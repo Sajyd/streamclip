@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
+import json
 from uuid import UUID
 
 import httpx
@@ -82,6 +85,8 @@ async def test_export_starts_remotion_and_callback_makes_the_clip_downloadable(
     account, highlight_id = await _seed_highlight(client, ctx)
     ctx.settings.remotion_render_url = "https://render.test"
     ctx.settings.remotion_render_secret = SecretStr(RENDER_SECRET)
+    ctx.settings.remotion_function_name = None
+    ctx.settings.remotion_serve_url = None
     seen: dict[str, object] = {}
 
     async def fake_post(url: str, secret: str, payload: dict) -> None:
@@ -174,6 +179,67 @@ async def test_export_starts_remotion_and_callback_makes_the_clip_downloadable(
 
 
 @pytest.mark.asyncio
+async def test_lambda_render_webhook_copies_the_mp4(
+    client: httpx.AsyncClient,
+    ctx: AppContext,
+    storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(release, "INGEST_KEYS_AVAILABLE", True)
+    account, highlight_id = await _seed_highlight(client, ctx)
+    ctx.settings.remotion_function_name = clip_render.FUNCTION_NAME
+    ctx.settings.remotion_serve_url = clip_render.SERVE_URL
+    ctx.settings.remotion_render_secret = SecretStr(RENDER_SECRET)
+    seen: dict[str, object] = {}
+
+    def fake_invoke(_settings: object, payload: dict) -> dict:
+        seen["payload"] = payload
+        return {"type": "success", "renderId": "abc", "bucketName": "remotionlambda-eunorth1-r576im5dr8"}
+
+    async def fake_copy(_ctx: AppContext, url: str, output_key: str) -> int:
+        seen["url"] = url
+        body = b"mp4-bytes"
+        await storage.put_object(output_key, body, content_type="video/mp4")
+        return len(body)
+
+    monkeypatch.setattr(clip_render, "invoke_lambda", fake_invoke)
+    monkeypatch.setattr(clip_render, "copy_lambda_output", fake_copy)
+
+    started = await client.post(
+        f"{API}/highlights/{highlight_id}/render",
+        headers=account.headers,
+        json={"gameplay_fit": "height"},
+    )
+    assert started.status_code == 200, started.text
+    payload = seen["payload"]
+    assert isinstance(payload, dict)
+    assert payload["type"] == "start"
+    assert payload["version"] == "4.0.314"
+    assert payload["serveUrl"] == clip_render.SERVE_URL
+    custom = payload["webhook"]["customData"]
+
+    webhook = {
+        "type": "success",
+        "outputFile": "https://s3.eu-north-1.amazonaws.com/remotionlambda-eunorth1-r576im5dr8/renders/abc/out.mp4",
+        "customData": custom,
+    }
+    raw = json.dumps(webhook).encode()
+    signature = "sha512=" + hmac.new(RENDER_SECRET.encode(), raw, hashlib.sha512).hexdigest()
+    denied = await client.post(f"{API}/clips/lambda-webhook", content=raw)
+    assert denied.status_code == 401
+
+    done = await client.post(
+        f"{API}/clips/lambda-webhook",
+        content=raw,
+        headers={"x-remotion-signature": signature, "content-type": "application/json"},
+    )
+    assert done.status_code == 200, done.text
+    clips = await client.get(f"{API}/clips", headers=account.headers)
+    assert clips.json()["items"][0]["status"] == "ready"
+    assert clips.json()["items"][0]["download_available"] is True
+
+
+@pytest.mark.asyncio
 async def test_export_without_a_render_site_does_not_create_a_clip(
     client: httpx.AsyncClient, ctx: AppContext, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -181,6 +247,8 @@ async def test_export_without_a_render_site_does_not_create_a_clip(
     account, highlight_id = await _seed_highlight(client, ctx)
     ctx.settings.remotion_render_url = None
     ctx.settings.remotion_render_secret = None
+    ctx.settings.remotion_function_name = None
+    ctx.settings.remotion_serve_url = None
     response = await client.post(
         f"{API}/highlights/{highlight_id}/render",
         headers=account.headers,
