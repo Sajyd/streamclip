@@ -33,8 +33,8 @@ EXTRACT_TIMEOUT_S = 20
 MIN_MOMENT_MS = 30_000
 MAX_MOMENT_MS = 60_000
 TARGET_MOMENT_MS = 60_000
-DEFAULT_MODEL = "us.openai.gpt-6-luna"
-DEFAULT_BEDROCK_REGION = "us-east-1"
+DEFAULT_MODEL = "global.openai.gpt-6-luna"
+DEFAULT_BEDROCK_REGION = "eu-north-1"
 
 SYSTEM_PROMPT = """Tu analyses un extrait de live de 5 minutes (images + transcription).
 Repère les moments viraux pour Shorts/TikTok/Reels.
@@ -450,6 +450,20 @@ def _luna_content(
     return content
 
 
+def _bedrock_region(raw: str) -> str:
+    """eu-north-1a, 1b and 1c are one Bedrock endpoint."""
+    text = (raw or "").strip()
+    if text.startswith("eu-north-1"):
+        return "eu-north-1"
+    return text or DEFAULT_BEDROCK_REGION
+
+
+def _bedrock_model(model: str, region: str) -> str:
+    if region == "eu-north-1" and model.startswith("us."):
+        return "global." + model[3:]
+    return model
+
+
 def luna_analyze(
     *,
     transcript_text: str,
@@ -458,8 +472,10 @@ def luna_analyze(
     signals: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
     """Call Bedrock GPT-6 Luna. Returns (moments, model_id, diagnostics)."""
-    model = (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip()
-    region = (os.environ.get("BEDROCK_REGION") or DEFAULT_BEDROCK_REGION).strip()
+    region = _bedrock_region(os.environ.get("BEDROCK_REGION") or "")
+    model = _bedrock_model(
+        (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip(), region
+    )
     frame_times = [time_ms for _, time_ms in frames]
     diagnostics: dict[str, Any] = {
         "model": model,

@@ -21,8 +21,26 @@ from app.core.config import Settings
 
 log = structlog.get_logger(__name__)
 
-DEFAULT_MODEL = "us.openai.gpt-6-luna"
-DEFAULT_REGION = "us-east-1"
+DEFAULT_MODEL = "global.openai.gpt-6-luna"
+DEFAULT_REGION = "eu-north-1"
+# Bedrock has no per-AZ endpoint. These three zones share eu-north-1.
+STOCKHOLM_AZS = ("eu-north-1a", "eu-north-1b", "eu-north-1c")
+
+
+def bedrock_runtime_region(value: str | None) -> str:
+    """Map eu-north-1a, 1b or 1c onto the Stockholm runtime."""
+    raw = (value or "").strip()
+    if raw in STOCKHOLM_AZS or raw.startswith("eu-north-1"):
+        return "eu-north-1"
+    return raw or DEFAULT_REGION
+
+
+def bedrock_model_id(model: str | None, region: str) -> str:
+    """The US profile cannot be called from Stockholm. Use the global one."""
+    chosen = (model or DEFAULT_MODEL).strip() or DEFAULT_MODEL
+    if region == "eu-north-1" and chosen.startswith("us."):
+        return "global." + chosen[3:]
+    return chosen
 MIN_MOMENT_MS = 30_000
 MAX_MOMENT_MS = 60_000
 TARGET_MOMENT_MS = 60_000
@@ -153,8 +171,8 @@ class BedrockLuna:
     def __init__(self, settings: Settings) -> None:
         from app.aws.session import boto3_session
 
-        region = settings.bedrock_region or DEFAULT_REGION
-        self.model_id = settings.bedrock_model or DEFAULT_MODEL
+        region = bedrock_runtime_region(settings.bedrock_region)
+        self.model_id = bedrock_model_id(settings.bedrock_model, region)
         self._client = boto3_session(settings).client("bedrock-runtime", region_name=region)
 
     def analyze(

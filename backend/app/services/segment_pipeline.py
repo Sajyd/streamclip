@@ -277,7 +277,7 @@ async def analyze_uploaded_segment(
             transcript_text="",
             transcript_words=[],
             frames=0,
-            model=settings.bedrock_model or "us.openai.gpt-6-luna",
+            model=settings.bedrock_model or "global.openai.gpt-6-luna",
             provider="skipped",
         )
     with tempfile.TemporaryDirectory(prefix="streamclip-seg-") as tmp:
@@ -335,7 +335,7 @@ async def analyze_local_segment(
                 for w in transcript.words
             ]
 
-        model = settings.bedrock_model or "us.openai.gpt-6-luna"
+        model = settings.bedrock_model or "global.openai.gpt-6-luna"
         moments: list[ViralMoment] = []
         if frames:
             luna = BedrockLuna(settings)

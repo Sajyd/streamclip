@@ -194,8 +194,10 @@ class AwsSpotLauncher:
             "ASR_MODEL": (
                 settings.asr_model or "Systran/faster-whisper-large-v3-turbo"
             ).strip(),
-            "BEDROCK_REGION": (settings.bedrock_region or "us-east-1").strip(),
-            "BEDROCK_MODEL": (settings.bedrock_model or "us.openai.gpt-6-luna").strip(),
+            "BEDROCK_REGION": (settings.bedrock_region or "eu-north-1").strip(),
+            "BEDROCK_MODEL": (
+                settings.bedrock_model or "global.openai.gpt-6-luna"
+            ).strip(),
             "AUTH_HTTP_ADDRESS": auth_with_secret,
             "MODE": "watch" if mode == "watch" and channel and watch_path else "rtmp",
             "CH": channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else "",
@@ -289,8 +291,10 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             + chunks["bootstrap"]
             + "dnf install -y awscli python3 python3-pip"
             " || dnf install -y aws-cli python3 python3-pip || true\n"
-            "python3 -m pip install --upgrade pip || true\n"
-            "python3 -m pip install 'boto3>=1.34' 'streamlink>=6' || true\n"
+            "python3 -m pip install --upgrade pip --ignore-installed || true\n"
+            "python3 -m pip install --ignore-installed 'boto3>=1.34' 'streamlink>=6' || true\n"
+            "python3 -c 'import boto3' || python3 -m pip install --ignore-installed"
+            " --break-system-packages 'boto3>=1.34' || true\n"
             "if ! command -v ffmpeg >/dev/null 2>&1; then\n"
             "  FFDIR=$(mktemp -d)\n"
             '  curl -fsSL "https://johnvansickle.com/ffmpeg/releases/'
@@ -762,9 +766,10 @@ systemctl enable --now mediamtx
         return await asyncio.to_thread(_run)
 
     def _candidate_subnets(self, client, primary: str) -> list[str]:
-        """Public subnets in the configured VPC. Primary AZ first, then the others.
+        """Public subnets in eu-north-1a, eu-north-1b and eu-north-1c.
 
-        eu-north-1b often has no t4g.medium capacity; 1a and 1c do.
+        The configured subnet is tried first. The other two zones follow, so a
+        full AZ does not keep the live in that zone.
         """
         try:
             described = client.describe_subnets(SubnetIds=[primary])["Subnets"][0]
@@ -796,6 +801,7 @@ systemctl enable --now mediamtx
             "InsufficientFreeAddressesInSubnet",
             "MaxSpotInstanceCountExceeded",
             "SpotMaxPriceTooLow",
+            "Unsupported",
         }
         last_error: Exception | None = None
         for spot in (True, False):

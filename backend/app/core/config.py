@@ -121,9 +121,11 @@ class Settings(BaseSettings):
     asr_instance_type: str = "g6f.large"
 
     # --- Bedrock multimodal (OpenAI GPT-6 Luna) -----------------------------
-    # Luna is served via cross-Region inference on bedrock-runtime (US profile).
-    bedrock_region: str | None = "us-east-1"
-    bedrock_model: str = "us.openai.gpt-6-luna"
+    # One regional endpoint covers eu-north-1a, eu-north-1b and eu-north-1c.
+    # An AZ suffix in BEDROCK_REGION is accepted and mapped back to the region.
+    # On-demand Luna in Stockholm is the global inference profile.
+    bedrock_region: str | None = "eu-north-1"
+    bedrock_model: str = "global.openai.gpt-6-luna"
     # Length of each recorded HD segment on the ingest instance (seconds).
     segment_duration_sec: int = 300
 

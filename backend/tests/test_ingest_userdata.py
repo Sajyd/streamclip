@@ -32,8 +32,8 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
         asr_api_key = _Secret("gsk_" + "k" * 48)
         asr_base_url = "https://api.groq.com/openai/v1"
         asr_model = "whisper-large-v3-turbo"
-        bedrock_region = "us-east-1"
-        bedrock_model = "us.openai.gpt-6-luna"
+        bedrock_region = "eu-north-1a"
+        bedrock_model = "global.openai.gpt-6-luna"
 
     launcher._settings = _Settings()
     blob = launcher._user_data_gzip()
@@ -53,9 +53,12 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "HOOK=" in script
     assert "MODE=" in script
     assert "streamlink" in script
+    assert "--ignore-installed" in script
     assert "mkfifo" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
+    assert "BEDROCK_REGION=eu-north-1a" in script
+    assert "BEDROCK_MODEL=global.openai.gpt-6-luna" in script
     assert not hasattr(launcher, "_publish_boot_bundle")
     agent = launcher._packed_agent_source()
     onbox = launcher._packed_onbox_source()

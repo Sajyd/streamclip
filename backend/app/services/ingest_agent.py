@@ -507,7 +507,7 @@ def _analyze_stats() -> dict:
             "done": _analyze_done,
             "failed": _analyze_failed,
             "asr_configured": _asr_configured(),
-            "bedrock_model": (os.environ.get("BEDROCK_MODEL") or "us.openai.gpt-6-luna"),
+            "bedrock_model": (os.environ.get("BEDROCK_MODEL") or "global.openai.gpt-6-luna"),
         }
 
 
