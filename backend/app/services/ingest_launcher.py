@@ -306,7 +306,6 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             " /usr/local/bin/ffprobe || true\n"
             '  rm -rf "$FFDIR"\n'
             "fi\n"
-            "ffmpeg -version | head -1\n"
             "systemctl enable --now streamclip-agent || true\n"
             "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
             "if [ \"$MODE\" = watch ] && [ -n \"$CH\" ] && [ -n \"$WATCH_PATH\" ]; then\n"
