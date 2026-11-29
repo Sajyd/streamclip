@@ -120,6 +120,22 @@ export async function resolveIngestAction(
   if (!result.ok) {
     return failure(result.error);
   }
+  // Cold start: the spot is booting. The client polls until it listens, so this
+  // step stays quiet instead of toasting "retry" on every check.
+  if (result.data.status === "starting") {
+    return { status: "idle", resolve: result.data };
+  }
+  if (result.data.status !== "ready") {
+    return {
+      ...failure({
+        status: 503,
+        code: "ingest_unavailable",
+        message: result.data.message,
+        fields: {},
+      }),
+      resolve: result.data,
+    };
+  }
   return {
     ...success(result.data.message),
     resolve: result.data,

@@ -316,8 +316,18 @@ export function OnboardingWizard({
   );
 
   function captureKey(key: StreamKey) {
-    if (!key.stream_key || !key.rtmps_url) return;
-    setCreds({ server: key.rtmps_url, streamKey: key.stream_key });
+    if (!key.stream_key) return;
+    setCreds((current) => ({
+      server: key.rtmps_url || current?.server || "",
+      streamKey: key.stream_key as string,
+    }));
+  }
+
+  function captureServer(server: string) {
+    setCreds((current) => {
+      if (!current || current.server === server) return current;
+      return { ...current, server };
+    });
   }
 
   function wipeSecret() {
@@ -402,6 +412,13 @@ export function OnboardingWizard({
       }
       if (!creds) {
         toast("Affichez le secret (créer ou régénérer) pour le garder sous la main.", "error");
+        return;
+      }
+      if (modes.some((mode) => mode === "rtmp") && !creds.server) {
+        toast(
+          "Démarrez le serveur et attendez son adresse. Un serveur éteint se rallume avant la connexion OBS.",
+          "error",
+        );
         return;
       }
       const afterKey: StepId = software === "streamlabs" ? "streamlabs-setup" : "plugin-ask";
@@ -612,6 +629,7 @@ export function OnboardingWizard({
                 existingKey={ingestKey}
                 defaultLabel={software === "streamlabs" ? "Streamlabs" : "OBS"}
                 onIssued={captureKey}
+                onServer={captureServer}
                 compact
               />
             </div>

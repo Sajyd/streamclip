@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 
 import {
   issueIngestKeyAction,
@@ -186,6 +186,7 @@ export function StreamKeyManager({
   timeZone,
   defaultLabel,
   onIssued,
+  onServer,
   compact = false,
   showSource = false,
   source,
@@ -197,6 +198,8 @@ export function StreamKeyManager({
   timeZone?: string;
   defaultLabel?: string;
   onIssued?: (key: StreamKey) => void;
+  /** Called once the dedicated instance is listening, with its RTMP URL. */
+  onServer?: (url: string) => void;
   /** Shorter copy for onboarding. */
   compact?: boolean;
   /** Settings and live page: one channel per simultaneous live. */
@@ -209,11 +212,41 @@ export function StreamKeyManager({
     { ...idleState } satisfies ResolveState,
   );
   useActionToast(resolveState);
+  const resolveStatus = resolveState.resolve?.status ?? null;
   const spotUrl =
-    resolveState.resolve?.status === "ready" ? resolveState.resolve.rtmp_url : null;
-  const edgeRtmp = spotUrl ?? freshKey?.rtmps_url ?? existingKey?.rtmps_url ?? null;
+    resolveStatus === "ready" ? (resolveState.resolve?.rtmp_url ?? null) : null;
   const activeMeta = freshKey ?? existingKey;
   const clearSecret = freshKey?.stream_key ?? null;
+  const [gaveUp, setGaveUp] = useState(false);
+  const waiting = !gaveUp && (resolveStatus === "starting" || resolvePending);
+  const pollServer = useRef("false");
+  const polls = useRef(0);
+  const onServerRef = useRef(onServer);
+  onServerRef.current = onServer;
+
+  useEffect(() => {
+    if (spotUrl) onServerRef.current?.(spotUrl);
+  }, [spotUrl]);
+
+  useEffect(() => {
+    if (resolveStatus !== "starting") {
+      polls.current = 0;
+      setGaveUp(false);
+      return;
+    }
+    if (polls.current >= 48) {
+      setGaveUp(true);
+      toast("Le serveur met trop de temps à répondre. Relancez-le.", "error");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      polls.current += 1;
+      const data = new FormData();
+      data.set("new_server", pollServer.current);
+      resolveAction(data);
+    }, 5000);
+    return () => window.clearTimeout(timer);
+  }, [resolveStatus, resolveState, resolveAction]);
 
   function handleIssued(key: StreamKey) {
     setFreshKey(key);
@@ -224,8 +257,9 @@ export function StreamKeyManager({
     <div className="space-y-4">
       {!compact ? (
         <Notice tone="neutral" title="Connexion OBS / Streamlabs">
-          Chaque live a sa propre adresse. Collez le serveur de ce live dans OBS (service
-          personnalisé), puis la clé. Un second live démarre une autre instance, avec une autre IP.
+          Le serveur est éteint tant que personne n&apos;est en live. Démarrez-le ici : il
+          s&apos;allume, puis l&apos;adresse de cette instance apparaît. Collez-la dans OBS avec
+          la clé. Un second live ouvre une autre instance.
         </Notice>
       ) : null}
 
@@ -235,32 +269,49 @@ export function StreamKeyManager({
         </Notice>
       ) : null}
 
-      {edgeRtmp ? (
+      {waiting ? (
+        <Notice tone="warn" title="Démarrage du serveur">
+          {resolveState.resolve?.message ||
+            "Instance éteinte. Elle démarre — l'adresse OBS s'affiche dès qu'elle écoute."}
+        </Notice>
+      ) : null}
+
+      {spotUrl ? (
         <div className="rounded-2xl border border-white/10 bg-ink-950/70 p-4">
-          <CopyField label="Serveur OBS / Streamlabs" value={edgeRtmp} />
+          <CopyField label="Serveur OBS / Streamlabs" value={spotUrl} />
           <p className="mt-2 text-xs text-ink-400">
-            Service = Personnalisé. Cette IP ne sert qu&apos;à ce live.
+            Service = Personnalisé. Cette adresse est celle de l&apos;instance qui vient de
+            démarrer. Elle ne sert qu&apos;à ce live.
           </p>
         </div>
       ) : null}
 
       {activeMeta || canManage ? (
-        <form action={resolveAction} className="flex flex-wrap gap-2">
+        <form
+          action={resolveAction}
+          className="flex flex-wrap gap-2"
+          onSubmit={(event) => {
+            const submitter = (event.nativeEvent as SubmitEvent).submitter;
+            pollServer.current = submitter?.getAttribute("value") === "true" ? "true" : "false";
+            polls.current = 0;
+            setGaveUp(false);
+          }}
+        >
           <button
             type="submit"
             name="new_server"
             value="false"
-            disabled={resolvePending}
+            disabled={waiting}
             className={buttonClasses({ variant: "secondary" })}
           >
-            {resolvePending ? "Démarrage…" : edgeRtmp ? "Rafraîchir le serveur" : "Démarrer le serveur de ce live"}
+            {waiting ? "Démarrage…" : spotUrl ? "Rafraîchir le serveur" : "Démarrer le serveur de ce live"}
           </button>
-          {edgeRtmp ? (
+          {spotUrl ? (
             <button
               type="submit"
               name="new_server"
               value="true"
-              disabled={resolvePending}
+              disabled={waiting}
               className={buttonClasses({ variant: "secondary" })}
             >
               Autre live (nouvelle IP)
@@ -282,7 +333,7 @@ export function StreamKeyManager({
                 Elle ne sera plus réaffichée après avoir quitté cette page. L&apos;ancienne clé ne
                 fonctionne plus.
               </Notice>
-              {edgeRtmp ? <CopyField label="Serveur" value={edgeRtmp} /> : null}
+              {spotUrl ? <CopyField label="Serveur" value={spotUrl} /> : null}
               <CopyField label="Clé secrète" value={clearSecret} />
             </>
           ) : (
