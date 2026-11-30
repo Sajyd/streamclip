@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 
 from app.services import ingest_onbox_analyze as onbox
-from app.services.spike_signals import fuse_moments
+from app.services.spike_signals import enrich_moments, fuse_moments
 
 
 def test_extract_frames_seeks_every_ten_seconds(monkeypatch, tmp_path: Path) -> None:
@@ -275,3 +275,71 @@ def test_fuse_boosts_a_luna_moment_instead_of_duplicating_it() -> None:
     assert kept[0]["title"] == "Déjà trouvé"
     assert kept[0]["triggers"] == ["audio", "chat"]
     assert kept[0]["score"] > 0.4
+
+
+def test_enrich_fills_transcript_camera_and_hashtags_for_audio_moments() -> None:
+    words = [
+        {"text": "let's", "start_ms": 12_000, "end_ms": 12_400},
+        {"text": "go", "start_ms": 12_400, "end_ms": 12_800},
+        {"text": "oui", "start_ms": 90_000, "end_ms": 90_300},
+    ]
+    fused = fuse_moments(
+        [
+            {
+                "start_ms": 80_000,
+                "end_ms": 140_000,
+                "score": 0.9,
+                "title": "Luna",
+                "description": "Trouvé #luna",
+                "hashtags": ["#luna"],
+                "category": "punchline",
+                "words": [{"text": "wrong", "start_ms": 0, "end_ms": 10}],
+                "camera": {"detected": True, "x": 1600, "y": 220},
+            }
+        ],
+        [{"kind": "audio", "time_ms": 20_000}],
+        words,
+        180_000,
+    )
+    kept = enrich_moments(fused, words)
+    audio = next(item for item in kept if item["triggers"] == ["audio"])
+    luna = next(item for item in kept if item["title"] == "Luna")
+    assert audio["words"] == words[:2]
+    assert audio["camera"] == {"detected": True, "x": 1600, "y": 220}
+    assert "#highlight" in audio["hashtags"]
+    assert "#reaction" in audio["hashtags"]
+    assert "#highlight" in audio["description"]
+    assert luna["words"] == [words[2]]
+    assert luna["camera"]["detected"] is True
+
+
+def test_enrich_uses_segment_camera_when_moments_miss_it() -> None:
+    moments = fuse_moments(
+        [],
+        [{"kind": "chat", "time_ms": 50_000}],
+        [{"text": "gg", "start_ms": 40_000, "end_ms": 40_400}],
+        120_000,
+    )
+    kept = enrich_moments(
+        moments,
+        [{"text": "gg", "start_ms": 40_000, "end_ms": 40_400}],
+        camera={"detected": True, "x": 300, "y": 180},
+    )
+    assert kept[0]["camera"] == {"detected": True, "x": 300, "y": 180}
+    assert kept[0]["words"][0]["text"] == "gg"
+
+
+def test_attach_words_prefers_asr_over_luna_guess() -> None:
+    moments = [
+        {
+            "start_ms": 0,
+            "end_ms": 30_000,
+            "words": [{"text": "inventé", "start_ms": 0, "end_ms": 100}],
+        }
+    ]
+    asr = [
+        {"text": "vrai", "start_ms": 1_000, "end_ms": 1_400},
+        {"text": "mot", "start_ms": 1_400, "end_ms": 1_800},
+    ]
+    onbox._attach_words(moments, asr)
+    assert moments[0]["words"] == asr

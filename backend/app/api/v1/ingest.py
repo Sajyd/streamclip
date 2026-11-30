@@ -1161,28 +1161,37 @@ async def segment_analysis_persist(
     _require_hook_secret(request, ctx)
     from app.services.bedrock_luna import CameraBox, ViralMoment
     from app.services.segment_pipeline import WINDOW_MS, persist_segment_analysis
-    from app.services.spike_signals import fuse_moments, keep_visible_video
+    from app.services.spike_signals import enrich_moments, fuse_moments, keep_visible_video
 
     diagnostics = body.diagnostics or {}
     spikes = list(diagnostics.get("spikes") or [])
     words = list(body.transcript_words or [])
     duration_ms = int(diagnostics.get("duration_ms") or 300_000)
-    fused = keep_visible_video(
-        fuse_moments(
-            [item.model_dump() for item in body.moments],
-            spikes,
-            words,
-            duration_ms,
+    segment_camera = diagnostics.get("camera") if isinstance(diagnostics.get("camera"), dict) else None
+    fused = enrich_moments(
+        keep_visible_video(
+            fuse_moments(
+                [item.model_dump() for item in body.moments],
+                spikes,
+                words,
+                duration_ms,
+            ),
+            frames=body.frames,
+            words=words,
+            spikes=spikes,
+            duration_ms=duration_ms,
         ),
-        frames=body.frames,
-        words=words,
-        spikes=spikes,
-        duration_ms=duration_ms,
+        words,
+        camera=segment_camera,
     )
     moments: list[ViralMoment] = []
     for raw in fused:
         cam = raw.get("camera") or {}
-        triggers = [item for item in (raw.get("triggers") or []) if item in ("chat", "audio")]
+        triggers = [
+            item
+            for item in (raw.get("triggers") or [])
+            if item in ("chat", "audio", "video")
+        ]
         moments.append(
             ViralMoment(
                 start_ms=int(raw["start_ms"]),

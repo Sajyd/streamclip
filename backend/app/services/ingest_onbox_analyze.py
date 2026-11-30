@@ -45,12 +45,15 @@ Règles strictes:
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
 - Le JSON words donne start_ms/end_ms de chaque mot. Le JSON frames donne time_ms de chaque image.
 - Place le moment sur les mots de la réaction (un cri, un let's go, un rire, une explosion).
-- S'il n'y a pas de réaction claire: {"moments": []}.
+- S'il n'y a pas de réaction claire: moments: [].
 - Score de viralité entre 0 et 1.
 - Titre accrocheur + description avec hashtags.
-- Détecte si une webcam streamer est visible; si oui, donne le centre (x,y) sur un cadre 1920x1080.
+- TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
+  Cherche le petit cadre facecam (souvent coin haut-droit ou haut-gauche). Si visible,
+  camera.detected=true et (x,y)=centre sur un cadre 1920x1080. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
+  "camera": {"detected": true, "x": 1600, "y": 220},
   "moments": [
     {
       "start_ms": 0,
@@ -65,7 +68,7 @@ Règles strictes:
     }
   ]
 }
-Si aucun moment viral: {"moments": []}.
+Si aucun moment viral: {"camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
 """
 
 
@@ -254,6 +257,25 @@ def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str,
     return text, words
 
 
+def _parse_camera(raw: Any) -> dict[str, Any]:
+    cam = raw if isinstance(raw, dict) else {}
+    return {
+        "detected": bool(cam.get("detected")),
+        "x": max(0, min(1919, int(cam.get("x") or 960))),
+        "y": max(0, min(1079, int(cam.get("y") or 200))),
+    }
+
+
+def _best_camera(
+    moments: list[dict[str, Any]], segment_camera: dict[str, Any] | None
+) -> dict[str, Any]:
+    for moment in moments:
+        cam = _parse_camera(moment.get("camera"))
+        if cam["detected"]:
+            return cam
+    return _parse_camera(segment_camera)
+
+
 def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
     try:
         start = int(raw["start_ms"])
@@ -269,7 +291,6 @@ def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
         end = start + TARGET_MOMENT_MS
     if MIN_MOMENT_MS <= (end - start) < TARGET_MOMENT_MS:
         end = min(start + TARGET_MOMENT_MS, 300_000)
-    cam_raw = raw.get("camera") or {}
     words = []
     for w in raw.get("words") or []:
         try:
@@ -295,11 +316,7 @@ def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
         "hashtags": hashtags,
         "category": str(raw.get("category") or "punchline")[:32],
         "words": words,
-        "camera": {
-            "detected": bool(cam_raw.get("detected")),
-            "x": max(0, min(1919, int(cam_raw.get("x") or 960))),
-            "y": max(0, min(1079, int(cam_raw.get("y") or 200))),
-        },
+        "camera": _parse_camera(raw.get("camera")),
     }
 
 
@@ -487,6 +504,7 @@ def luna_analyze(
         "transcript_preview": _clip(transcript_text, 280),
         "word_start_ms": transcript_words[0]["start_ms"] if transcript_words else 0,
         "word_end_ms": transcript_words[-1]["end_ms"] if transcript_words else 0,
+        "camera": {"detected": False, "x": 960, "y": 200},
     }
     try:
         import boto3  # type: ignore[import-untyped]
@@ -525,6 +543,7 @@ def luna_analyze(
         raw_items = []
     diagnostics["parse_ok"] = True
     diagnostics["raw_moments"] = len(raw_items)
+    segment_camera = _parse_camera(payload.get("camera"))
     moments: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for item in raw_items:
@@ -544,6 +563,11 @@ def luna_analyze(
             continue
         moments.append(moment)
     kept = _dedupe(moments)
+    camera = _best_camera(kept, segment_camera)
+    for moment in kept:
+        if not moment["camera"]["detected"] and camera["detected"]:
+            moment["camera"] = dict(camera)
+    diagnostics["camera"] = camera
     diagnostics["dropped"] = dropped[:8]
     diagnostics["dropped_count"] = len(dropped) + (len(moments) - len(kept))
     diagnostics["kept_moments"] = len(kept)
@@ -556,7 +580,8 @@ def luna_analyze(
     _log(
         "luna_result "
         f"frames={len(frames)} kept={len(kept)} "
-        f"raw={diagnostics['raw_moments']} reason={diagnostics['empty_reason']}"
+        f"raw={diagnostics['raw_moments']} reason={diagnostics['empty_reason']} "
+        f"cam={camera['detected']}"
     )
     return kept, model, diagnostics
 
@@ -564,14 +589,17 @@ def luna_analyze(
 def _attach_words(
     moments: list[dict[str, Any]], words: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
+    """Prefer Whisper word timings over Luna's — karaoke captions need ASR clocks."""
     for moment in moments:
-        if moment.get("words"):
-            continue
-        moment["words"] = [
+        attached = [
             w
             for w in words
             if w["end_ms"] >= moment["start_ms"] and w["start_ms"] <= moment["end_ms"]
         ]
+        if attached:
+            moment["words"] = attached
+        elif not moment.get("words"):
+            moment["words"] = []
     return moments
 
 
@@ -666,6 +694,7 @@ def analyze_segment_file(
             "word_count": len(words),
             "transcript_preview": _clip(transcript_text, 280),
             "model": model,
+            "camera": {"detected": False, "x": 960, "y": 200},
         }
         if frames or transcript_text.strip():
             try:

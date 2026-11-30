@@ -1,4 +1,8 @@
-"""Turn chat and loudness peaks into highlight moments. Runs on the API, not the spot."""
+"""Turn chat and loudness peaks into highlight moments. Runs on the API, not the spot.
+
+Every detection path (Luna, audio, chat, quiet video) must leave the same complete
+payload: word timings, streamer-camera box, title/hashtags, and start/end.
+"""
 
 from __future__ import annotations
 
@@ -76,11 +80,7 @@ def fuse_moments(
         start = max(0, at - 30_000)
         end = min(duration_ms, start + 60_000)
         start = max(0, end - 60_000)
-        quote = [
-            word
-            for word in words
-            if int(word["end_ms"]) >= start and int(word["start_ms"]) <= end
-        ]
+        quote = _words_in_range(words, start, end)
         kinds = sorted(group["kinds"])
         title = " ".join(str(word["text"]) for word in quote[:8])[:80]
         if not title:
@@ -100,6 +100,82 @@ def fuse_moments(
             }
         )
     return _dedupe(moments)
+
+
+def enrich_moments(
+    moments: list[dict[str, Any]],
+    words: list[dict[str, Any]],
+    *,
+    camera: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """Fill every moment with ASR words, shared camera, and hashtags.
+
+    Detection by audio/chat/video must not drop caption timings or the streamer
+    cam box that Luna (or a prior moment) already found on the same segment.
+    """
+    shared = _best_camera(moments, camera)
+    for moment in moments:
+        start = int(moment["start_ms"])
+        end = int(moment["end_ms"])
+        asr = _words_in_range(words, start, end)
+        if asr:
+            moment["words"] = asr
+        elif not moment.get("words"):
+            moment["words"] = []
+        moment["camera"] = dict(shared)
+        _ensure_hashtags(moment)
+    return moments
+
+
+def _words_in_range(
+    words: list[dict[str, Any]], start_ms: int, end_ms: int
+) -> list[dict[str, Any]]:
+    return [
+        word
+        for word in words
+        if int(word["end_ms"]) >= start_ms and int(word["start_ms"]) <= end_ms
+    ]
+
+
+def _parse_camera(raw: dict[str, Any] | None) -> dict[str, Any]:
+    cam = raw or {}
+    return {
+        "detected": bool(cam.get("detected")),
+        "x": max(0, min(1919, int(cam.get("x") or 960))),
+        "y": max(0, min(1079, int(cam.get("y") or 200))),
+    }
+
+
+def _best_camera(
+    moments: list[dict[str, Any]], fallback: dict[str, Any] | None
+) -> dict[str, Any]:
+    """Prefer an already-detected cam on any moment, else the segment-level box."""
+    for moment in moments:
+        cam = _parse_camera(moment.get("camera") if isinstance(moment.get("camera"), dict) else {})
+        if cam["detected"]:
+            return cam
+    parsed = _parse_camera(fallback if isinstance(fallback, dict) else {})
+    if parsed["detected"]:
+        return parsed
+    return parsed
+
+
+def _ensure_hashtags(moment: dict[str, Any]) -> None:
+    tags = [str(tag) for tag in (moment.get("hashtags") or []) if str(tag).strip()][:12]
+    if not tags:
+        triggers = [str(item) for item in (moment.get("triggers") or [])]
+        tags = ["#highlight", "#live"]
+        if "audio" in triggers:
+            tags.append("#reaction")
+        if "chat" in triggers:
+            tags.append("#viral")
+        if "video" in triggers:
+            tags.append("#clip")
+    moment["hashtags"] = tags
+    desc = str(moment.get("description") or "").strip()
+    if tags and not any(tag in desc for tag in tags):
+        desc = (desc + " " + " ".join(tags)).strip()
+    moment["description"] = desc[:2000]
 
 
 def _dedupe(moments: list[dict[str, Any]]) -> list[dict[str, Any]]:

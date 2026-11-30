@@ -35,18 +35,46 @@ const H = 1920;
 const SOURCE_W = 1920;
 const SOURCE_H = 1080;
 
-/** TikTok-style captions: Komika Axis, 60px, 16px stroke. */
+/** TikTok-style captions: Komika Axis, 60px, 16px stroke; active word highlighted. */
 const CAPTION_FONT =
   '"Komika Axis", "KomikaAxis", "Komika Axis Regular", Impact, Haettenschweiler, sans-serif';
 const CAPTION_SIZE = 60;
 const CAPTION_STROKE = 16;
+const CAPTION_ACTIVE = "#FFE566";
+const CAPTION_IDLE = "#FFFFFF";
+const CAPTION_WORDS_PER_PAGE = 5;
+/** Keep the spoken word lit a bit after its end so gaps do not flash empty. */
+const CAPTION_HOLD_MS = 280;
 
 const WATERMARK_HOLD_SEC = 2.8;
 
 type WatermarkSlot = "left" | "middle" | "right";
 
-function activeWords(words: CaptionWord[], timeMs: number): CaptionWord[] {
-  return words.filter((w) => w.start_ms <= timeMs && w.end_ms >= timeMs - 400);
+/** Index of the word being spoken at timeMs, or the last one already started. */
+function spokenIndex(words: CaptionWord[], timeMs: number): number {
+  let current = -1;
+  let lastStarted = -1;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word.start_ms <= timeMs) lastStarted = i;
+    if (word.start_ms <= timeMs && timeMs < word.end_ms + CAPTION_HOLD_MS) {
+      current = i;
+    }
+  }
+  return current >= 0 ? current : lastStarted;
+}
+
+/** Show a fixed page of words; highlight the active one for karaoke captions. */
+function captionPage(words: CaptionWord[], timeMs: number): CaptionWord[] {
+  if (!words.length) return [];
+  const idx = spokenIndex(words, timeMs);
+  if (idx < 0) return [];
+  const page = Math.floor(idx / CAPTION_WORDS_PER_PAGE);
+  return words.slice(page * CAPTION_WORDS_PER_PAGE, page * CAPTION_WORDS_PER_PAGE + CAPTION_WORDS_PER_PAGE);
+}
+
+function isActiveWord(word: CaptionWord, timeMs: number): boolean {
+  return word.start_ms <= timeMs && timeMs < word.end_ms + CAPTION_HOLD_MS;
 }
 
 /** Inner size of each pane inside the 1080×1920 frame (padding 8, gap 8). */
@@ -192,13 +220,12 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
   const timeMs = relativeStartMs + (frame / fps) * 1000;
-  const captions = activeWords(words, timeMs);
-  const dual = camera.detected;
+  const captions = captionPage(words, timeMs);
+  const dual = Boolean(camera?.detected);
   const durationFrames = Math.max(1, Math.round(((relativeEndMs - relativeStartMs) / 1000) * fps));
   const watermarkSeed = title.length * 97 + Math.round(relativeStartMs);
   const startFrom = Math.round((relativeStartMs / 1000) * fps);
   const endAt = Math.round((relativeEndMs / 1000) * fps);
-  const caption = captions.map((word) => word.text).join(" ");
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#010014", overflow: "hidden" }}>
@@ -266,13 +293,14 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
 
       {showWatermark ? <StreamclipWatermark frame={frame} fps={fps} seed={watermarkSeed} /> : null}
 
-      {caption ? (
+      {captions.length > 0 ? (
         <AbsoluteFill
           style={{
             justifyContent: "center",
             alignItems: "center",
             padding: "0 48px",
             pointerEvents: "none",
+            zIndex: 10,
           }}
         >
           <div
@@ -280,16 +308,33 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               maxWidth: "100%",
               fontSize: CAPTION_SIZE,
               fontWeight: 700,
-              lineHeight: 1.15,
-              color: "#fff",
+              lineHeight: 1.2,
               textAlign: "center",
               fontFamily: CAPTION_FONT,
-              WebkitTextStroke: `${CAPTION_STROKE}px #000`,
-              paintOrder: "stroke fill",
               letterSpacing: "0.01em",
+              display: "flex",
+              flexWrap: "wrap",
+              justifyContent: "center",
+              gap: "0.28em",
             }}
           >
-            {caption}
+            {captions.map((word, index) => {
+              const active = isActiveWord(word, timeMs);
+              return (
+                <span
+                  key={`${word.start_ms}-${index}-${word.text}`}
+                  style={{
+                    color: active ? CAPTION_ACTIVE : CAPTION_IDLE,
+                    WebkitTextStroke: `${CAPTION_STROKE}px #000`,
+                    paintOrder: "stroke fill",
+                    transform: active ? "scale(1.06)" : "scale(1)",
+                    display: "inline-block",
+                  }}
+                >
+                  {word.text}
+                </span>
+              );
+            })}
           </div>
         </AbsoluteFill>
       ) : null}

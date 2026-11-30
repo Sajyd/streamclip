@@ -11,7 +11,7 @@ from __future__ import annotations
 import base64
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -77,9 +77,12 @@ Règles strictes:
 - Inclus les timings mot à mot couvrant le moment.
 - Score de viralité entre 0 et 1.
 - Titre accrocheur + description avec hashtags.
-- Détecte si une webcam streamer est visible; si oui, donne le centre (x,y) sur un cadre 1920x1080.
+- TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
+  Cherche le petit cadre facecam (souvent coin haut-droit ou haut-gauche). Si visible,
+  camera.detected=true et (x,y)=centre sur un cadre 1920x1080. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
+  "camera": {"detected": true, "x": 1600, "y": 220},
   "moments": [
     {
       "start_ms": 0,
@@ -94,7 +97,7 @@ Règles strictes:
     }
   ]
 }
-Si aucun moment viral: {"moments": []}.
+Si aucun moment viral: {"camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
 """
 
 
@@ -235,6 +238,11 @@ class BedrockLuna:
         raw_items = payload.get("moments") or []
         moments: list[ViralMoment] = []
         dropped = 0
+        segment_camera = CameraBox(
+            detected=bool((payload.get("camera") or {}).get("detected")),
+            x=max(0, min(1919, int((payload.get("camera") or {}).get("x") or 960))),
+            y=max(0, min(1079, int((payload.get("camera") or {}).get("y") or 200))),
+        )
         for item in raw_items:
             if not isinstance(item, dict):
                 dropped += 1
@@ -245,6 +253,13 @@ class BedrockLuna:
                 continue
             moments.append(moment)
         kept = _dedupe_non_overlapping(moments)
+        if segment_camera.detected:
+            kept = [
+                replace(moment, camera=segment_camera)
+                if not moment.camera.detected
+                else moment
+                for moment in kept
+            ]
         log.info(
             "bedrock_luna_result",
             model=self.model_id,
@@ -257,6 +272,7 @@ class BedrockLuna:
             raw_moments=len(raw_items) if isinstance(raw_items, list) else 0,
             kept_moments=len(kept),
             dropped=dropped,
+            camera_detected=segment_camera.detected or any(m.camera.detected for m in kept),
             preview=text[:800],
         )
         return kept

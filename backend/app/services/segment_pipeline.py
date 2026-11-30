@@ -34,7 +34,7 @@ from app.models.enums import (
 )
 from app.models.media import MediaSegment, StreamSession
 from app.services import asr as asr_service
-from app.services.bedrock_luna import BedrockLuna, ViralMoment, moments_to_json
+from app.services.bedrock_luna import BedrockLuna, CameraBox, ViralMoment, moments_to_json
 from app.services.media_ffmpeg import (
     ANALYSIS_FRAME_EVERY_SEC,
     FFmpegError,
@@ -359,14 +359,44 @@ async def analyze_local_segment(
                     storage_key, body, content_type="video/mp4", short_retention=True
                 )
 
-        # Attach word-level transcript relative to each highlight (segment-relative ms).
-        for moment in moments:
-            if not moment.words:
-                moment.words = [
-                    w
-                    for w in words
-                    if w["end_ms"] >= moment.start_ms and w["start_ms"] <= moment.end_ms
-                ]
+        # Prefer Whisper clocks for karaoke captions; fill title hashtags/camera gaps.
+        from app.services.spike_signals import enrich_moments
+
+        enriched = enrich_moments(
+            moments_to_json(moments),
+            words,
+            camera=next(
+                (
+                    {"detected": m.camera.detected, "x": m.camera.x, "y": m.camera.y}
+                    for m in moments
+                    if m.camera.detected
+                ),
+                None,
+            ),
+        )
+        moments = [
+            ViralMoment(
+                start_ms=int(raw["start_ms"]),
+                end_ms=int(raw["end_ms"]),
+                score=float(raw.get("score") or 0),
+                title=str(raw.get("title") or "Moment fort")[:200],
+                description=str(raw.get("description") or "")[:2000],
+                hashtags=[str(tag) for tag in (raw.get("hashtags") or [])][:12],
+                words=list(raw.get("words") or []),
+                camera=CameraBox(
+                    detected=bool((raw.get("camera") or {}).get("detected")),
+                    x=max(0, min(1919, int((raw.get("camera") or {}).get("x") or 960))),
+                    y=max(0, min(1079, int((raw.get("camera") or {}).get("y") or 200))),
+                ),
+                category=str(raw.get("category") or "punchline")[:32],
+                triggers=tuple(
+                    item
+                    for item in (raw.get("triggers") or [])
+                    if item in ("chat", "audio", "video")
+                )[:4],
+            )
+            for raw in enriched
+        ]
 
         result = await persist_segment_analysis(
             session,

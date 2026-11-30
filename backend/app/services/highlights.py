@@ -72,7 +72,7 @@ def _row(candidate: HighlightCandidate) -> HighlightRow:
         triggers=tuple(
             item
             for item in (breakdown.get("triggers") or [])
-            if item in ("chat", "audio")
+            if item in ("chat", "audio", "video")
         ),
     )
 
