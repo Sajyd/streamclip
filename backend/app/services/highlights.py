@@ -6,9 +6,9 @@ import uuid
 from dataclasses import dataclass, replace
 from datetime import datetime
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.context import AppContext
@@ -16,7 +16,11 @@ from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.models.analysis import HighlightCandidate
 from app.models.clips import Clip
 from app.models.enums import CandidateStatus
+from app.models.media import StreamSession
 from app.services.auth import Principal
+
+SortKey = Literal["date", "score", "live"]
+SortOrder = Literal["asc", "desc"]
 
 
 @dataclass(frozen=True)
@@ -37,12 +41,20 @@ class HighlightRow:
     words: list[dict[str, Any]]
     camera: dict[str, Any]
     created_at: datetime
+    live_title: str | None = None
     clip_id: uuid.UUID | None = None
     clip_status: str | None = None
     triggers: tuple[str, ...] = ()
 
 
-def _row(candidate: HighlightCandidate) -> HighlightRow:
+@dataclass(frozen=True)
+class HighlightPage:
+    items: list[HighlightRow]
+    next_offset: int | None
+    total: int
+
+
+def _row(candidate: HighlightCandidate, *, live_title: str | None = None) -> HighlightRow:
     breakdown = candidate.score_breakdown or {}
     verification = candidate.verification or {}
     camera = verification.get("camera") or {"detected": False, "x": 960, "y": 200}
@@ -69,6 +81,7 @@ def _row(candidate: HighlightCandidate) -> HighlightRow:
             "y": int(camera.get("y") or 200),
         },
         created_at=candidate.created_at,
+        live_title=live_title,
         triggers=tuple(
             item
             for item in (breakdown.get("triggers") or [])
@@ -107,42 +120,104 @@ async def _attach_clips(
     ]
 
 
+def _escape_like(value: str) -> str:
+    return value.lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 async def list_highlights(
     session: AsyncSession,
     organization_id: uuid.UUID,
     *,
     stream_session_id: uuid.UUID | None = None,
-    limit: int = 50,
-) -> list[HighlightRow]:
-    query = (
-        select(HighlightCandidate)
-        .where(
-            HighlightCandidate.organization_id == organization_id,
-            HighlightCandidate.status != CandidateStatus.SUPERSEDED,
-        )
-        .order_by(HighlightCandidate.score.desc(), HighlightCandidate.created_at.desc())
-        .limit(limit)
-    )
+    q: str | None = None,
+    sort: SortKey = "date",
+    order: SortOrder = "desc",
+    limit: int = 12,
+    offset: int = 0,
+) -> HighlightPage:
+    limit = max(1, min(limit, 50))
+    offset = max(0, offset)
+
+    filters = [
+        HighlightCandidate.organization_id == organization_id,
+        HighlightCandidate.status != CandidateStatus.SUPERSEDED,
+    ]
     if stream_session_id is not None:
-        query = query.where(HighlightCandidate.stream_session_id == stream_session_id)
-    rows = (await session.execute(query)).scalars().all()
-    return await _attach_clips(session, organization_id, [_row(c) for c in rows])
+        filters.append(HighlightCandidate.stream_session_id == stream_session_id)
+    if q:
+        pattern = f"%{_escape_like(q.strip())}%"
+        filters.append(
+            or_(
+                func.lower(HighlightCandidate.title).like(pattern, escape="\\"),
+                func.lower(HighlightCandidate.summary).like(pattern, escape="\\"),
+            )
+        )
+
+    descending = order != "asc"
+    if sort == "score":
+        primary = HighlightCandidate.score.desc() if descending else HighlightCandidate.score.asc()
+    elif sort == "live":
+        primary = (
+            func.coalesce(StreamSession.title, "").desc()
+            if descending
+            else func.coalesce(StreamSession.title, "").asc()
+        )
+    else:
+        primary = (
+            HighlightCandidate.created_at.desc()
+            if descending
+            else HighlightCandidate.created_at.asc()
+        )
+
+    base = (
+        select(HighlightCandidate, StreamSession.title)
+        .outerjoin(StreamSession, StreamSession.id == HighlightCandidate.stream_session_id)
+        .where(*filters)
+    )
+    total = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(HighlightCandidate)
+                .outerjoin(StreamSession, StreamSession.id == HighlightCandidate.stream_session_id)
+                .where(*filters)
+            )
+        ).scalar_one()
+    )
+    rows = (
+        await session.execute(
+            base.order_by(primary, HighlightCandidate.id.desc()).offset(offset).limit(limit + 1)
+        )
+    ).all()
+    page_rows = rows[:limit]
+    items = await _attach_clips(
+        session,
+        organization_id,
+        [_row(candidate, live_title=live_title) for candidate, live_title in page_rows],
+    )
+    next_offset = offset + limit if len(rows) > limit else None
+    return HighlightPage(items=items, next_offset=next_offset, total=total)
 
 
 async def get_highlight(
     session: AsyncSession, organization_id: uuid.UUID, highlight_id: uuid.UUID
 ) -> HighlightRow:
-    candidate = (
+    row = (
         await session.execute(
-            select(HighlightCandidate).where(
+            select(HighlightCandidate, StreamSession.title)
+            .outerjoin(StreamSession, StreamSession.id == HighlightCandidate.stream_session_id)
+            .where(
                 HighlightCandidate.id == highlight_id,
                 HighlightCandidate.organization_id == organization_id,
             )
         )
-    ).scalar_one_or_none()
-    if candidate is None:
+    ).one_or_none()
+    if row is None:
         raise NotFoundError("Highlight introuvable.", code="highlight_not_found")
-    attached = await _attach_clips(session, organization_id, [_row(candidate)])
+    candidate, live_title = row
+    attached = await _attach_clips(
+        session, organization_id, [_row(candidate, live_title=live_title)]
+    )
     return attached[0]
 
 

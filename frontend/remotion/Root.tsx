@@ -12,6 +12,17 @@ const defaultProps: ViralHighlightProps = {
   title: "",
   gameplayFit: "height",
   showWatermark: false,
+  font: "komika",
+  captionColor: "#FFFFFF",
+  highlightColor: "#FFE566",
+  captionAnimation: "scale",
+  captionPosition: "center",
+  gameplayScale: 1,
+  gameplayOffsetX: 0,
+  gameplayOffsetY: 0,
+  cameraScale: 1,
+  cameraOffsetX: 0,
+  cameraOffsetY: 0,
 };
 
 /** Entry composition for the deployed Remotion renderer. */

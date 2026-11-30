@@ -214,8 +214,11 @@ async def test_persist_and_list_highlights(client: httpx.AsyncClient, ctx: AppCo
 
     listed = await client.get(f"{API}/highlights", headers=account.headers)
     assert listed.status_code == 200
-    items = listed.json()["items"]
+    payload = listed.json()
+    items = payload["items"]
     assert len(items) == 1
+    assert payload["total"] == 1
+    assert payload["next_offset"] is None
     item = items[0]
     assert item["title"] == "Moment viral"
     assert item["score"] == pytest.approx(0.91)
@@ -225,6 +228,15 @@ async def test_persist_and_list_highlights(client: httpx.AsyncClient, ctx: AppCo
     assert item["camera"]["x"] == 1500
     assert item["words"][0]["text"] == "wow"
     assert item["media_available"] is True
+    assert item["stream_session_id"] == str(stream.id)
+
+    searched = await client.get(
+        f"{API}/highlights",
+        params={"q": "viral", "sort": "date", "order": "desc"},
+        headers=account.headers,
+    )
+    assert searched.status_code == 200
+    assert len(searched.json()["items"]) == 1
 
     detail = await client.get(f"{API}/highlights/{item['id']}", headers=account.headers)
     assert detail.status_code == 200

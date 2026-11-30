@@ -1,36 +1,58 @@
 "use client";
 
+import Link from "next/link";
 import { Player } from "@remotion/player";
 import { useActionState, useEffect, useMemo, useState } from "react";
 
 import { renderHighlightAction } from "@/app/actions/highlights";
-import { ViralHighlight, COMPOSITION, type GameplayFit } from "@/remotion/ViralHighlight";
+import { HighlightStyleControls } from "@/components/app/highlight-style-controls";
+import { ViralHighlight, COMPOSITION } from "@/remotion/ViralHighlight";
 import { idleState, type FormState } from "@/lib/form-state";
-import type { Highlight } from "@/types/api";
+import {
+  DEFAULT_HIGHLIGHT_STYLE,
+  loadHighlightStyle,
+  saveHighlightStyle,
+  styleToPlayerProps,
+} from "@/lib/highlight-style";
+import type { Highlight, HighlightStyle } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
+import { formatDateTime } from "@/lib/format";
 
 type Props = {
   highlight: Highlight;
   mediaUrlAction: (id: string) => Promise<{ url?: string; error?: string }>;
   /** Watermark on free plans only. */
   showWatermark?: boolean;
-  /** Highlights page only: height vs width framing switch. */
-  layoutControl?: boolean;
+  /** Show full style controls (detail / live pages). */
+  styleControl?: boolean;
+  /** Compact link to live (gallery cards). */
+  showLiveLink?: boolean;
+  timeZone?: string;
+  /** Persist / load style for a given live. */
+  liveId?: string | null;
+  initialStyle?: HighlightStyle;
+  onStyleChange?: (style: HighlightStyle) => void;
 };
-
-const FIT_STORAGE = "streamclip.highlightFit.v1";
 
 export function HighlightPlayer({
   highlight,
   mediaUrlAction,
   showWatermark = false,
-  layoutControl = false,
+  styleControl = false,
+  showLiveLink = true,
+  timeZone = "UTC",
+  liveId,
+  initialStyle,
+  onStyleChange,
 }: Props) {
+  const sessionId = liveId ?? highlight.stream_session_id;
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [fit, setFit] = useState<GameplayFit>("height");
+  const [style, setStyle] = useState<HighlightStyle>(
+    initialStyle ?? DEFAULT_HIGHLIGHT_STYLE,
+  );
   const [renderState, renderAction, renderPending] = useActionState(
     renderHighlightAction,
     idleState as FormState,
@@ -62,16 +84,20 @@ export function HighlightPlayer({
   }, [highlight.id]);
 
   useEffect(() => {
-    if (!layoutControl) return;
-    const stored = window.localStorage.getItem(`${FIT_STORAGE}.${highlight.id}`);
-    if (stored === "width" || stored === "height") setFit(stored);
-  }, [highlight.id, layoutControl]);
+    if (initialStyle) {
+      setStyle(initialStyle);
+      return;
+    }
+    setStyle(loadHighlightStyle(sessionId));
+  }, [highlight.id, initialStyle, sessionId]);
 
-  function toggleFit() {
-    const next: GameplayFit = fit === "height" ? "width" : "height";
-    setFit(next);
-    window.localStorage.setItem(`${FIT_STORAGE}.${highlight.id}`, next);
+  function updateStyle(next: HighlightStyle) {
+    setStyle(next);
+    saveHighlightStyle(next, sessionId);
+    onStyleChange?.(next);
   }
+
+  const styleProps = styleToPlayerProps(style);
 
   return (
     <Card className="overflow-hidden">
@@ -80,10 +106,29 @@ export function HighlightPlayer({
           <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
             Score {Math.round(highlight.score * 100)}
           </p>
-          <CardTitle className="mt-2 truncate">{highlight.title}</CardTitle>
+          <CardTitle className="mt-2 truncate">
+            <Link
+              href={`/highlights/${highlight.id}`}
+              className="hover:text-brand-200"
+            >
+              {highlight.title}
+            </Link>
+          </CardTitle>
           <CardDescription className="mt-1 line-clamp-2">{highlight.description}</CardDescription>
           {highlight.hashtags.length > 0 ? (
             <p className="mt-2 text-xs text-brand-300">{highlight.hashtags.join(" ")}</p>
+          ) : null}
+          {showLiveLink ? (
+            <p className="mt-2 text-xs text-ink-500">
+              <Link
+                href={`/live/${highlight.stream_session_id}`}
+                className="text-brand-300 hover:text-brand-200"
+              >
+                {highlight.live_title?.trim() || "Voir le live"}
+              </Link>
+              {" · "}
+              {formatDateTime(highlight.created_at, timeZone)}
+            </p>
           ) : null}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
@@ -100,7 +145,8 @@ export function HighlightPlayer({
           ) : (
             <form action={renderAction}>
               <input type="hidden" name="highlight_id" value={highlight.id} />
-              <input type="hidden" name="gameplay_fit" value={layoutControl ? fit : "height"} />
+              <input type="hidden" name="gameplay_fit" value={style.gameplay_fit} />
+              <input type="hidden" name="style_json" value={JSON.stringify(style)} />
               <button
                 type="submit"
                 disabled={renderPending || !highlight.media_available}
@@ -124,8 +170,8 @@ export function HighlightPlayer({
               words: highlight.words,
               camera: highlight.camera,
               title: highlight.title,
-              gameplayFit: layoutControl ? fit : "height",
               showWatermark,
+              ...styleProps,
             }}
             durationInFrames={durationInFrames}
             compositionWidth={COMPOSITION.width}
@@ -152,27 +198,10 @@ export function HighlightPlayer({
           </div>
         )}
       </div>
-      {layoutControl ? (
-        <div className="mt-3 flex items-center justify-end gap-2.5">
-          <span className="text-xs text-ink-300">
-            {fit === "height" ? "Cadrage hauteur" : "Cadrage largeur"}
-          </span>
-          <button
-            type="button"
-            role="switch"
-            aria-checked={fit === "width"}
-            aria-label="Cadrer le gameplay sur la largeur"
-            onClick={toggleFit}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${
-              fit === "width" ? "bg-brand-500" : "bg-ink-700"
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 left-0.5 h-5 w-5 rounded-full bg-white shadow transition-transform ${
-                fit === "width" ? "translate-x-5" : "translate-x-0"
-              }`}
-            />
-          </button>
+
+      {styleControl ? (
+        <div className="mt-5 border-t border-white/5 pt-5">
+          <HighlightStyleControls value={style} onChange={updateStyle} />
         </div>
       ) : null}
     </Card>

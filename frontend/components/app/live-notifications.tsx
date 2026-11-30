@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { markNotificationsReadAction } from "@/app/actions/account";
@@ -29,6 +30,19 @@ const TOAST_TONE: Record<Notification["severity"], ToastTone> = {
   warning: "info",
   error: "error",
 };
+
+function notificationHref(notification: Notification): string | null {
+  const data = notification.data ?? {};
+  const highlightId = typeof data.highlight_id === "string" ? data.highlight_id : null;
+  if (notification.kind === "highlight.detected" && highlightId) {
+    return `/highlights/${highlightId}`;
+  }
+  const liveId = typeof data.stream_session_id === "string" ? data.stream_session_id : null;
+  if (liveId && /^[0-9a-f-]{36}$/i.test(liveId)) {
+    return `/live/${liveId}`;
+  }
+  return null;
+}
 
 export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Props) {
   const [current, setCurrent] = useState(notifications);
@@ -96,16 +110,10 @@ export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Pr
         <p className="mt-6 text-sm text-ink-400">Aucune notification pour le moment.</p>
       ) : (
         <ul className="mt-4 max-h-56 flex-1 divide-y divide-white/5 overflow-y-auto">
-          {current.items.slice(0, 6).map((notification) => (
-            <li key={notification.id} className="flex gap-3 py-3 first:pt-1">
-              <span
-                aria-hidden
-                className={cx(
-                  "mt-1.5 size-2 shrink-0 rounded-full",
-                  notification.read_at ? "bg-ink-600" : SEVERITY_DOT[notification.severity],
-                )}
-              />
-              <div className="min-w-0">
+          {current.items.slice(0, 6).map((notification) => {
+            const href = notificationHref(notification);
+            const body = (
+              <>
                 <p
                   className={cx(
                     "text-sm",
@@ -119,10 +127,31 @@ export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Pr
                 </p>
                 <p className="mt-1 text-xs text-ink-500">
                   {formatDateTime(notification.created_at, timeZone)}
+                  {href ? " · Ouvrir" : null}
                 </p>
-              </div>
-            </li>
-          ))}
+              </>
+            );
+            return (
+              <li key={notification.id} className="flex gap-3 py-3 first:pt-1">
+                <span
+                  aria-hidden
+                  className={cx(
+                    "mt-1.5 size-2 shrink-0 rounded-full",
+                    notification.read_at ? "bg-ink-600" : SEVERITY_DOT[notification.severity],
+                  )}
+                />
+                <div className="min-w-0 flex-1">
+                  {href ? (
+                    <Link href={href} className="block rounded-lg hover:bg-white/[0.03]">
+                      {body}
+                    </Link>
+                  ) : (
+                    body
+                  )}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
     </Card>

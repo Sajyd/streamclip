@@ -51,8 +51,9 @@ export async function fetchLiveHighlights(
   signal?: AbortSignal,
 ): Promise<Highlight[]> {
   try {
-    const query = sessionId ? `?stream_session_id=${encodeURIComponent(sessionId)}` : "";
-    const res = await fetch(`/api/live/highlights${query}`, {
+    const query = new URLSearchParams({ limit: "50", sort: "date", order: "desc" });
+    if (sessionId) query.set("stream_session_id", sessionId);
+    const res = await fetch(`/api/live/highlights?${query}`, {
       cache: "no-store",
       credentials: "same-origin",
       signal,

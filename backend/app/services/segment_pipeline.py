@@ -27,6 +27,7 @@ from app.models.enums import (
     CandidateStatus,
     EventCategory,
     JobStatus,
+    NotificationSeverity,
     SegmentKind,
     SegmentStatus,
     StreamSessionStatus,
@@ -35,6 +36,7 @@ from app.models.enums import (
 from app.models.media import MediaSegment, StreamSession
 from app.services import asr as asr_service
 from app.services.bedrock_luna import BedrockLuna, CameraBox, ViralMoment, moments_to_json
+from app.services.notifications import notify
 from app.services.media_ffmpeg import (
     ANALYSIS_FRAME_EVERY_SEC,
     FFmpegError,
@@ -196,9 +198,10 @@ async def persist_segment_analysis(
     for moment in moments:
         abs_start = start_ms + moment.start_ms
         abs_end = start_ms + moment.end_ms
+        highlight_id = uuid7()
         session.add(
             HighlightCandidate(
-                id=uuid7(),
+                id=highlight_id,
                 organization_id=stream.organization_id,
                 stream_session_id=stream.id,
                 status=CandidateStatus.CANDIDATE,
@@ -230,6 +233,20 @@ async def persist_segment_analysis(
                     },
                 },
             )
+        )
+        await notify(
+            session,
+            organization_id=stream.organization_id,
+            kind="highlight.detected",
+            severity=NotificationSeverity.SUCCESS,
+            title="Moment fort détecté",
+            body=moment.title[:200],
+            data={
+                "highlight_id": str(highlight_id),
+                "stream_session_id": str(stream.id),
+                "score": float(moment.score),
+            },
+            dedupe_key=f"highlight.detected:{highlight_id}",
         )
 
     # Quota / processed_ms is charged by the segment-analysis persist hook after this.

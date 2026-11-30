@@ -12,6 +12,7 @@ import type {
   Clip,
   DataExport,
   Highlight,
+  HighlightList,
   IngestSource,
   LivePlayback,
   Me,
@@ -168,8 +169,51 @@ export async function getClips(token: string, next: string): Promise<Clip[]> {
   return unwrap(await api<{ items: Clip[] }>("/clips", { token }), next).items;
 }
 
-export async function getHighlights(token: string, next: string): Promise<Highlight[]> {
-  return unwrap(await api<{ items: Highlight[] }>("/highlights", { token }), next).items;
+export type HighlightsQuery = {
+  stream_session_id?: string;
+  q?: string;
+  sort?: "date" | "score" | "live";
+  order?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+};
+
+export async function getHighlights(
+  token: string,
+  next: string,
+  query: HighlightsQuery = {},
+): Promise<HighlightList> {
+  const params = new URLSearchParams();
+  if (query.stream_session_id) params.set("stream_session_id", query.stream_session_id);
+  if (query.q) params.set("q", query.q);
+  if (query.sort) params.set("sort", query.sort);
+  if (query.order) params.set("order", query.order);
+  if (query.limit != null) params.set("limit", String(query.limit));
+  if (query.offset != null) params.set("offset", String(query.offset));
+  const suffix = params.size ? `?${params}` : "";
+  return unwrap(await api<HighlightList>(`/highlights${suffix}`, { token }), next);
+}
+
+export async function getHighlight(
+  token: string,
+  next: string,
+  highlightId: string,
+): Promise<Highlight | null> {
+  const result = await api<Highlight>(`/highlights/${highlightId}`, { token });
+  if (result.ok) return result.data;
+  if (result.error.status === 404) return null;
+  return unwrap(result, next);
+}
+
+export async function getIngestSession(
+  token: string,
+  next: string,
+  sessionId: string,
+): Promise<StreamSession | null> {
+  const result = await api<StreamSession>(`/ingest/sessions/${sessionId}`, { token });
+  if (result.ok) return result.data;
+  if (result.error.status === 404) return null;
+  return unwrap(result, next);
 }
 
 export async function getSocialAccounts(token: string, next: string): Promise<SocialAccountList> {

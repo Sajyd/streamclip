@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
 from urllib.parse import parse_qs
@@ -642,6 +643,18 @@ async def list_ingest_sessions(principal: CurrentPrincipal, ctx: Ctx) -> StreamS
             )
         items = await ingest_service.list_recent_sessions(session, principal.organization_id)
     return StreamSessionList(items=[_session_out(item) for item in items])
+
+
+@router.get("/ingest/sessions/{session_id}", response_model=StreamSessionOut)
+async def get_ingest_session(
+    session_id: uuid.UUID, principal: CurrentPrincipal, ctx: Ctx
+) -> StreamSessionOut:
+    _require_ingest_keys()
+    async with ctx.db.system_tx() as session:
+        stream = await ingest_service.get_session_for_org(
+            session, principal.organization_id, session_id
+        )
+    return _session_out(stream)
 
 
 @router.get("/ingest/playback", response_model=LivePlaybackOut)

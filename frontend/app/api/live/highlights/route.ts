@@ -2,20 +2,35 @@ import { NextResponse } from "next/server";
 
 import { api } from "@/lib/api";
 import { accessTokenForMutation } from "@/lib/session";
-import type { Highlight } from "@/types/api";
+import type { HighlightList } from "@/types/api";
 
-/** Client poll endpoint — avoids Server Actions so navbar Links stay responsive. */
+/** Client poll / browse endpoint — avoids Server Actions so Links stay responsive. */
 export async function GET(request: Request) {
   const token = await accessTokenForMutation();
   if (!token) {
-    return NextResponse.json({ items: [] as Highlight[] }, { status: 401 });
+    return NextResponse.json(
+      { items: [], next_offset: null, total: 0 } satisfies HighlightList,
+      { status: 401 },
+    );
   }
   const { searchParams } = new URL(request.url);
-  const sessionId = searchParams.get("stream_session_id");
-  const query = sessionId ? `?stream_session_id=${encodeURIComponent(sessionId)}` : "";
-  const result = await api<{ items: Highlight[] }>(`/highlights${query}`, { token });
+  const allowed = [
+    "stream_session_id",
+    "q",
+    "sort",
+    "order",
+    "limit",
+    "offset",
+  ] as const;
+  const query = new URLSearchParams();
+  for (const key of allowed) {
+    const value = searchParams.get(key);
+    if (value) query.set(key, value);
+  }
+  const suffix = query.size ? `?${query}` : "";
+  const result = await api<HighlightList>(`/highlights${suffix}`, { token });
   if (!result.ok) {
-    return NextResponse.json({ items: [] as Highlight[] });
+    return NextResponse.json({ items: [], next_offset: null, total: 0 } satisfies HighlightList);
   }
   return NextResponse.json(result.data, {
     headers: { "Cache-Control": "no-store" },

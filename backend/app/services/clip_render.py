@@ -265,6 +265,7 @@ async def start_highlight_render(
     highlight_id: uuid.UUID,
     *,
     gameplay_fit: str | None = None,
+    style_props: dict[str, Any] | None = None,
 ) -> RenderStart:
     settings = ctx.settings
     site = (settings.remotion_render_url or "").strip()
@@ -319,6 +320,8 @@ async def start_highlight_render(
         relative_end = int(
             breakdown.get("relative_end_ms") or (candidate.end_ms - candidate.start_ms)
         )
+        style = dict(style_props or {})
+        style.setdefault("gameplayFit", fit)
         input_props = {
             "relativeStartMs": relative_start,
             "relativeEndMs": max(relative_start + 1000, relative_end),
@@ -329,8 +332,19 @@ async def start_highlight_render(
                 "y": int(camera.get("y") or 200),
             },
             "title": candidate.title,
-            "gameplayFit": fit,
+            "gameplayFit": style.get("gameplayFit") or fit,
             "showWatermark": show_watermark,
+            "font": style.get("font") or "komika",
+            "captionColor": style.get("captionColor") or "#FFFFFF",
+            "highlightColor": style.get("highlightColor") or "#FFE566",
+            "captionAnimation": style.get("captionAnimation") or "scale",
+            "captionPosition": style.get("captionPosition") or "center",
+            "gameplayScale": float(style.get("gameplayScale") or 1.0),
+            "gameplayOffsetX": float(style.get("gameplayOffsetX") or 0.0),
+            "gameplayOffsetY": float(style.get("gameplayOffsetY") or 0.0),
+            "cameraScale": float(style.get("cameraScale") or 1.0),
+            "cameraOffsetX": float(style.get("cameraOffsetX") or 0.0),
+            "cameraOffsetY": float(style.get("cameraOffsetY") or 0.0),
         }
         clip = Clip(
             id=clip_id,

@@ -29,11 +29,11 @@ const PATH = "/dashboard";
 async function Dashboard() {
   const { token, me } = await requireSession(PATH);
   const { user, capabilities } = me;
-  const [overview, notifications, ingestSessions, highlights, playback] = await Promise.all([
+  const [overview, notifications, ingestSessions, highlightsPage, playback] = await Promise.all([
     getBillingOverview(token, PATH),
     getNotifications(token, PATH),
     capabilities.ingest_keys ? getIngestSessions(token, PATH) : Promise.resolve([]),
-    getHighlights(token, PATH),
+    getHighlights(token, PATH, { sort: "date", order: "desc", limit: 50 }),
     capabilities.ingest_keys
       ? getLivePlayback(token, PATH)
       : Promise.resolve({
@@ -48,6 +48,7 @@ async function Dashboard() {
           preview_token: null,
         }),
   ]);
+  const highlights = highlightsPage.items;
   const timeZone = user.timezone;
 
   return (

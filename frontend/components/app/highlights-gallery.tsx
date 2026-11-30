@@ -9,15 +9,15 @@ type Props = {
   mediaUrlAction: (id: string) => Promise<{ url?: string; error?: string }>;
   /** Free plan → Remotion watermark. */
   showWatermark?: boolean;
-  /** Highlights page only: per-clip height or width framing. */
-  layoutControl?: boolean;
+  timeZone?: string;
 };
 
+/** Compact gallery (dashboard « récents »). Full browse lives in HighlightsBrowser. */
 export function HighlightsGallery({
   highlights,
   mediaUrlAction,
   showWatermark = false,
-  layoutControl = false,
+  timeZone = "UTC",
 }: Props) {
   if (highlights.length === 0) {
     return (
@@ -39,7 +39,8 @@ export function HighlightsGallery({
           highlight={h}
           mediaUrlAction={mediaUrlAction}
           showWatermark={showWatermark}
-          layoutControl={layoutControl}
+          timeZone={timeZone}
+          showLiveLink
         />
       ))}
     </div>

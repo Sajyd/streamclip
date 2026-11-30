@@ -1,15 +1,15 @@
-import type { Highlight } from "@/types/api";
+import type { Highlight, HighlightList } from "@/types/api";
 
 /** Browser fetch poll. Null means the request failed; an empty list is a real result. */
 export async function fetchHighlights(signal?: AbortSignal): Promise<Highlight[] | null> {
   try {
-    const res = await fetch("/api/live/highlights", {
+    const res = await fetch("/api/live/highlights?limit=50&sort=date&order=desc", {
       cache: "no-store",
       credentials: "same-origin",
       signal,
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { items?: Highlight[] };
+    const data = (await res.json()) as HighlightList;
     return data.items ?? [];
   } catch {
     return null;

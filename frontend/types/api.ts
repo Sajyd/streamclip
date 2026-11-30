@@ -71,9 +71,31 @@ export type Highlight = {
   camera: { detected: boolean; x: number; y: number };
   media_available: boolean;
   created_at: string;
+  live_title?: string | null;
   clip_id?: string | null;
   clip_status?: string | null;
   triggers?: string[];
+};
+
+export type HighlightList = {
+  items: Highlight[];
+  next_offset: number | null;
+  total: number;
+};
+
+export type HighlightStyle = {
+  font: "komika" | "impact" | "montserrat" | "bebas" | "system";
+  caption_color: string;
+  highlight_color: string;
+  caption_animation: "none" | "scale" | "bounce" | "fade";
+  caption_position: "center" | "top" | "bottom";
+  gameplay_fit: "height" | "width";
+  gameplay_scale: number;
+  gameplay_offset_x: number;
+  gameplay_offset_y: number;
+  camera_scale: number;
+  camera_offset_x: number;
+  camera_offset_y: number;
 };
 
 export type SocialAccount = {

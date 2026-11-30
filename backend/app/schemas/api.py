@@ -240,6 +240,7 @@ class HighlightOut(ApiModel):
     camera: dict[str, Any] = {}
     media_available: bool = False
     created_at: datetime
+    live_title: str | None = None
     clip_id: uuid.UUID | None = None
     clip_status: str | None = None
     triggers: list[str] = []
@@ -247,10 +248,28 @@ class HighlightOut(ApiModel):
 
 class HighlightList(ApiModel):
     items: list[HighlightOut]
+    next_offset: int | None = None
+    total: int = 0
+
+
+class HighlightStyle(ApiModel):
+    font: Literal["komika", "impact", "montserrat", "bebas", "system"] = "komika"
+    caption_color: Annotated[str, Field(max_length=16)] = "#FFFFFF"
+    highlight_color: Annotated[str, Field(max_length=16)] = "#FFE566"
+    caption_animation: Literal["none", "scale", "bounce", "fade"] = "scale"
+    caption_position: Literal["center", "top", "bottom"] = "center"
+    gameplay_fit: Literal["height", "width"] = "height"
+    gameplay_scale: Annotated[float, Field(ge=0.6, le=1.8)] = 1.0
+    gameplay_offset_x: Annotated[float, Field(ge=-40, le=40)] = 0.0
+    gameplay_offset_y: Annotated[float, Field(ge=-40, le=40)] = 0.0
+    camera_scale: Annotated[float, Field(ge=0.6, le=1.8)] = 1.0
+    camera_offset_x: Annotated[float, Field(ge=-40, le=40)] = 0.0
+    camera_offset_y: Annotated[float, Field(ge=-40, le=40)] = 0.0
 
 
 class HighlightRenderRequest(ApiModel):
     gameplay_fit: Literal["height", "width"] = "height"
+    style: HighlightStyle | None = None
 
 
 class HighlightRenderOut(ApiModel):

@@ -134,21 +134,19 @@ export function LiveMonitor({
       )}
     >
       {toast ? (
-        <div
+        <Link
+          href={`/highlights/${toast.id}`}
           role="status"
-          className="fixed right-4 bottom-4 z-50 max-w-sm rounded-2xl border border-brand-500/40 bg-ink-900/95 px-4 py-3 shadow-xl backdrop-blur"
+          className="fixed right-4 bottom-4 z-50 max-w-sm rounded-2xl border border-brand-500/40 bg-ink-900/95 px-4 py-3 shadow-xl backdrop-blur transition hover:border-brand-400"
         >
           <p className="text-xs font-medium tracking-[0.14em] text-brand-300 uppercase">
             Moment fort détecté
           </p>
           <p className="mt-1 text-sm font-medium text-white">{toast.title}</p>
           <p className="mt-0.5 text-xs text-ink-400">
-            Score {Math.round(toast.score * 100)} ·{" "}
-            <Link href="/highlights" className="text-brand-300 hover:text-brand-200">
-              Voir les highlights
-            </Link>
+            Score {Math.round(toast.score * 100)} · Ouvrir le highlight
           </p>
-        </div>
+        </Link>
       ) : null}
 
       <div className="space-y-3">
@@ -160,6 +158,16 @@ export function LiveMonitor({
           </CardDescription>
         </div>
         <LivePlayer src={src} status={playback.status} message={friendlyMessage} />
+        {playback.session_id ? (
+          <p className="text-xs text-ink-500">
+            <Link
+              href={`/live/${playback.session_id}`}
+              className="text-brand-300 hover:text-brand-200"
+            >
+              Ouvrir la page du live (personnalisation)
+            </Link>
+          </p>
+        ) : null}
       </div>
 
       {showList ? (
@@ -183,18 +191,20 @@ export function LiveMonitor({
           ) : (
             <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
               {sessionHighlights.map((h) => (
-                <li
-                  key={h.id}
-                  className="rounded-xl border border-white/5 bg-ink-950/50 px-3 py-2.5"
-                >
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="text-sm font-medium text-white">{h.title}</p>
-                    <Badge tone="brand">score {Math.round(h.score * 100)}</Badge>
-                  </div>
-                  <p className="mt-1 text-xs text-ink-500">
-                    {Math.round(h.start_ms / 1000)}s → {Math.round(h.end_ms / 1000)}s ·{" "}
-                    {formatDateTime(h.created_at, timeZone)}
-                  </p>
+                <li key={h.id}>
+                  <Link
+                    href={`/highlights/${h.id}`}
+                    className="block rounded-xl border border-white/5 bg-ink-950/50 px-3 py-2.5 transition hover:border-brand-500/40 hover:bg-ink-900/80"
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-medium text-white">{h.title}</p>
+                      <Badge tone="brand">score {Math.round(h.score * 100)}</Badge>
+                    </div>
+                    <p className="mt-1 text-xs text-ink-500">
+                      {Math.round(h.start_ms / 1000)}s → {Math.round(h.end_ms / 1000)}s ·{" "}
+                      {formatDateTime(h.created_at, timeZone)}
+                    </p>
+                  </Link>
                 </li>
               ))}
             </ul>

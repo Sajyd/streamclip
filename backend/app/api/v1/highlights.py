@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 import uuid
+from typing import Any, Literal
 
 from fastapi import APIRouter, Query
 
@@ -12,12 +14,15 @@ from app.schemas.api import (
     HighlightOut,
     HighlightRenderOut,
     HighlightRenderRequest,
+    HighlightStyle,
     UrlResponse,
 )
 from app.services import clip_render
 from app.services import highlights as highlights_service
 
 router = APIRouter(tags=["highlights"])
+
+_HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
 def _out(row: highlights_service.HighlightRow) -> HighlightOut:
@@ -38,10 +43,46 @@ def _out(row: highlights_service.HighlightRow) -> HighlightOut:
         camera=row.camera,
         media_available=bool(row.storage_key),
         created_at=row.created_at,
+        live_title=row.live_title,
         clip_id=row.clip_id,
         clip_status=row.clip_status,
         triggers=list(row.triggers),
     )
+
+
+def _style_props(style: HighlightStyle | None, gameplay_fit: str) -> dict[str, Any]:
+    if style is None:
+        return {
+            "gameplayFit": "width" if gameplay_fit == "width" else "height",
+            "font": "komika",
+            "captionColor": "#FFFFFF",
+            "highlightColor": "#FFE566",
+            "captionAnimation": "scale",
+            "captionPosition": "center",
+            "gameplayScale": 1.0,
+            "gameplayOffsetX": 0.0,
+            "gameplayOffsetY": 0.0,
+            "cameraScale": 1.0,
+            "cameraOffsetX": 0.0,
+            "cameraOffsetY": 0.0,
+        }
+    caption = style.caption_color if _HEX.match(style.caption_color) else "#FFFFFF"
+    active = style.highlight_color if _HEX.match(style.highlight_color) else "#FFE566"
+    fit = style.gameplay_fit if style.gameplay_fit in ("height", "width") else gameplay_fit
+    return {
+        "gameplayFit": "width" if fit == "width" else "height",
+        "font": style.font,
+        "captionColor": caption,
+        "highlightColor": active,
+        "captionAnimation": style.caption_animation,
+        "captionPosition": style.caption_position,
+        "gameplayScale": float(style.gameplay_scale),
+        "gameplayOffsetX": float(style.gameplay_offset_x),
+        "gameplayOffsetY": float(style.gameplay_offset_y),
+        "cameraScale": float(style.camera_scale),
+        "cameraOffsetX": float(style.camera_offset_x),
+        "cameraOffsetY": float(style.camera_offset_y),
+    }
 
 
 @router.get("/highlights", response_model=HighlightList)
@@ -49,14 +90,28 @@ async def list_highlights(
     principal: CurrentPrincipal,
     ctx: Ctx,
     stream_session_id: uuid.UUID | None = Query(default=None),
+    q: str | None = Query(default=None, max_length=120),
+    sort: Literal["date", "score", "live"] = Query(default="date"),
+    order: Literal["asc", "desc"] = Query(default="desc"),
+    limit: int = Query(default=12, ge=1, le=50),
+    offset: int = Query(default=0, ge=0),
 ) -> HighlightList:
     async with ctx.db.tenant_tx(principal.tenant) as session:
-        items = await highlights_service.list_highlights(
+        page = await highlights_service.list_highlights(
             session,
             principal.organization_id,
             stream_session_id=stream_session_id,
+            q=q,
+            sort=sort,
+            order=order,
+            limit=limit,
+            offset=offset,
         )
-    return HighlightList(items=[_out(item) for item in items])
+    return HighlightList(
+        items=[_out(item) for item in page.items],
+        next_offset=page.next_offset,
+        total=page.total,
+    )
 
 
 @router.get("/highlights/{highlight_id}", response_model=HighlightOut)
@@ -85,8 +140,13 @@ async def render_highlight(
     ctx: Ctx,
 ) -> HighlightRenderOut:
     """Start a vertical export on the deployed Remotion site."""
+    style_props = _style_props(body.style, body.gameplay_fit)
     started = await clip_render.start_highlight_render(
-        ctx, principal, highlight_id, gameplay_fit=body.gameplay_fit
+        ctx,
+        principal,
+        highlight_id,
+        gameplay_fit=style_props["gameplayFit"],
+        style_props=style_props,
     )
     message = (
         "Rendu lancé. Le clip apparaîtra dans Clips."

@@ -21,14 +21,17 @@ async function LiveContent() {
     );
   }
   const canManage = me.organization.role === "owner" || me.organization.role === "admin";
-  const [playback, highlights, source] = await Promise.all([
-    getLivePlayback(token, PATH),
-    getHighlights(token, PATH),
+  const playback = await getLivePlayback(token, PATH);
+  const [highlightsPage, source] = await Promise.all([
+    getHighlights(token, PATH, {
+      ...(playback.session_id ? { stream_session_id: playback.session_id } : {}),
+      sort: "date",
+      order: "desc",
+      limit: 50,
+    }),
     canManage ? getIngestSource(token, PATH) : Promise.resolve(null),
   ]);
-  const scoped = playback.session_id
-    ? highlights.filter((h) => h.stream_session_id === playback.session_id)
-    : highlights;
+  const scoped = highlightsPage.items;
 
   return (
     <div className="space-y-6">

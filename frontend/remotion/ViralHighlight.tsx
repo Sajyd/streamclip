@@ -16,6 +16,9 @@ export type CameraFocus = {
 };
 
 export type GameplayFit = "height" | "width";
+export type CaptionFont = "komika" | "impact" | "montserrat" | "bebas" | "system";
+export type CaptionAnimation = "none" | "scale" | "bounce" | "fade";
+export type CaptionPosition = "center" | "top" | "bottom";
 
 export type ViralHighlightProps = {
   src: string;
@@ -28,6 +31,17 @@ export type ViralHighlightProps = {
   gameplayFit?: GameplayFit;
   /** Free accounts only — paid plans render without watermark. */
   showWatermark?: boolean;
+  font?: CaptionFont;
+  captionColor?: string;
+  highlightColor?: string;
+  captionAnimation?: CaptionAnimation;
+  captionPosition?: CaptionPosition;
+  gameplayScale?: number;
+  gameplayOffsetX?: number;
+  gameplayOffsetY?: number;
+  cameraScale?: number;
+  cameraOffsetX?: number;
+  cameraOffsetY?: number;
 };
 
 const W = 1080;
@@ -35,13 +49,16 @@ const H = 1920;
 const SOURCE_W = 1920;
 const SOURCE_H = 1080;
 
-/** TikTok-style captions: Komika Axis, 60px, 16px stroke; active word highlighted. */
-const CAPTION_FONT =
-  '"Komika Axis", "KomikaAxis", "Komika Axis Regular", Impact, Haettenschweiler, sans-serif';
+const FONT_STACK: Record<CaptionFont, string> = {
+  komika: '"Komika Axis", "KomikaAxis", "Komika Axis Regular", Impact, Haettenschweiler, sans-serif',
+  impact: 'Impact, Haettenschweiler, "Arial Black", sans-serif',
+  montserrat: '"Montserrat", "Segoe UI", Helvetica, Arial, sans-serif',
+  bebas: '"Bebas Neue", "Arial Narrow", Impact, sans-serif',
+  system: 'system-ui, -apple-system, "Segoe UI", sans-serif',
+};
+
 const CAPTION_SIZE = 60;
 const CAPTION_STROKE = 16;
-const CAPTION_ACTIVE = "#FFE566";
-const CAPTION_IDLE = "#FFFFFF";
 const CAPTION_WORDS_PER_PAGE = 5;
 /** Keep the spoken word lit a bit after its end so gaps do not flash empty. */
 const CAPTION_HOLD_MS = 280;
@@ -82,24 +99,31 @@ function paneBox(dual: boolean, which: "game" | "cam"): { w: number; h: number }
   if (!dual) return { w: W, h: H };
   const innerH = H - 16 - 8;
   const innerW = W - 16;
-  const h = innerH * (which === "game" ? 1.15 : 0.85) / 2;
+  const h = (innerH * (which === "game" ? 1.15 : 0.85)) / 2;
   return { w: innerW, h };
 }
 
 /** Crop around the detected facecam so that window fills the lower pane. */
 const CAM_CROP_W = 480;
 
-function cameraFrame(camera: CameraFocus): CSSProperties {
+function cameraFrame(
+  camera: CameraFocus,
+  scale = 1,
+  offsetX = 0,
+  offsetY = 0,
+): CSSProperties {
   const pane = paneBox(true, "cam");
   const aspect = pane.w / pane.h;
-  let cropW = CAM_CROP_W;
+  let cropW = CAM_CROP_W / Math.max(0.6, Math.min(1.8, scale));
   let cropH = cropW / aspect;
   if (cropH > SOURCE_H) {
     cropH = SOURCE_H;
     cropW = cropH * aspect;
   }
-  const left = Math.max(0, Math.min(SOURCE_W - cropW, camera.x - cropW / 2));
-  const top = Math.max(0, Math.min(SOURCE_H - cropH, camera.y - cropH / 2));
+  const shiftX = (offsetX / 100) * SOURCE_W;
+  const shiftY = (offsetY / 100) * SOURCE_H;
+  const left = Math.max(0, Math.min(SOURCE_W - cropW, camera.x - cropW / 2 + shiftX));
+  const top = Math.max(0, Math.min(SOURCE_H - cropH, camera.y - cropH / 2 + shiftY));
   return {
     position: "absolute",
     width: `${(SOURCE_W / cropW) * 100}%`,
@@ -112,20 +136,57 @@ function cameraFrame(camera: CameraFocus): CSSProperties {
   };
 }
 
-function gameplayStyle(fit: GameplayFit, dual: boolean): CSSProperties {
+function gameplayStyle(
+  fit: GameplayFit,
+  dual: boolean,
+  scale = 1,
+  offsetX = 0,
+  offsetY = 0,
+): CSSProperties {
   const pane = paneBox(dual, "game");
-  const scale = fit === "height" ? pane.h / SOURCE_H : pane.w / SOURCE_W;
+  const base = fit === "height" ? pane.h / SOURCE_H : pane.w / SOURCE_W;
+  const finalScale = base * Math.max(0.6, Math.min(1.8, scale));
   return {
     position: "absolute",
     left: "50%",
     top: "50%",
-    width: SOURCE_W * scale,
-    height: SOURCE_H * scale,
-    transform: "translate(-50%, -50%)",
+    width: SOURCE_W * finalScale,
+    height: SOURCE_H * finalScale,
+    transform: `translate(calc(-50% + ${offsetX}%), calc(-50% + ${offsetY}%))`,
     objectFit: "contain",
     maxWidth: "none",
     maxHeight: "none",
   };
+}
+
+function captionLayout(position: CaptionPosition): CSSProperties {
+  if (position === "top") {
+    return { justifyContent: "flex-start", alignItems: "center", paddingTop: 120 };
+  }
+  if (position === "bottom") {
+    return { justifyContent: "flex-end", alignItems: "center", paddingBottom: 160 };
+  }
+  return { justifyContent: "center", alignItems: "center" };
+}
+
+function activeWordStyle(
+  animation: CaptionAnimation,
+  frame: number,
+  fps: number,
+  active: boolean,
+): CSSProperties {
+  if (!active || animation === "none") {
+    return { transform: "scale(1)", opacity: active ? 1 : 0.92 };
+  }
+  if (animation === "fade") {
+    const pulse = 0.75 + 0.25 * Math.abs(Math.sin((frame / fps) * Math.PI * 2));
+    return { transform: "scale(1)", opacity: pulse };
+  }
+  if (animation === "bounce") {
+    const bounce = 1 + 0.12 * Math.abs(Math.sin((frame / fps) * Math.PI * 4));
+    return { transform: `scale(${bounce})`, opacity: 1 };
+  }
+  return { transform: "scale(1.06)", opacity: 1 };
 }
 
 /** Deterministic pseudo-random in [0, 1) from integer seed. */
@@ -216,6 +277,17 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
   title,
   gameplayFit = "height",
   showWatermark = false,
+  font = "komika",
+  captionColor = "#FFFFFF",
+  highlightColor = "#FFE566",
+  captionAnimation = "scale",
+  captionPosition = "center",
+  gameplayScale = 1,
+  gameplayOffsetX = 0,
+  gameplayOffsetY = 0,
+  cameraScale = 1,
+  cameraOffsetX = 0,
+  cameraOffsetY = 0,
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
@@ -266,7 +338,13 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               src={src}
               startFrom={startFrom}
               endAt={endAt}
-              style={gameplayStyle(gameplayFit, dual)}
+              style={gameplayStyle(
+                gameplayFit,
+                dual,
+                gameplayScale,
+                gameplayOffsetX,
+                gameplayOffsetY,
+              )}
             />
           </div>
           {dual ? (
@@ -284,7 +362,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 startFrom={startFrom}
                 endAt={endAt}
                 muted
-                style={cameraFrame(camera)}
+                style={cameraFrame(camera, cameraScale, cameraOffsetX, cameraOffsetY)}
               />
             </div>
           ) : null}
@@ -296,9 +374,9 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
       {captions.length > 0 ? (
         <AbsoluteFill
           style={{
-            justifyContent: "center",
-            alignItems: "center",
-            padding: "0 48px",
+            ...captionLayout(captionPosition),
+            paddingLeft: 48,
+            paddingRight: 48,
             pointerEvents: "none",
             zIndex: 10,
           }}
@@ -310,7 +388,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               fontWeight: 700,
               lineHeight: 1.2,
               textAlign: "center",
-              fontFamily: CAPTION_FONT,
+              fontFamily: FONT_STACK[font] ?? FONT_STACK.komika,
               letterSpacing: "0.01em",
               display: "flex",
               flexWrap: "wrap",
@@ -324,11 +402,11 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 <span
                   key={`${word.start_ms}-${index}-${word.text}`}
                   style={{
-                    color: active ? CAPTION_ACTIVE : CAPTION_IDLE,
+                    color: active ? highlightColor : captionColor,
                     WebkitTextStroke: `${CAPTION_STROKE}px #000`,
                     paintOrder: "stroke fill",
-                    transform: active ? "scale(1.06)" : "scale(1)",
                     display: "inline-block",
+                    ...activeWordStyle(captionAnimation, frame, fps, active),
                   }}
                 >
                   {word.text}
