@@ -9,9 +9,14 @@ import { fetchIngestSessions } from "@/lib/live-poll";
 import type { StreamSession } from "@/types/api";
 
 const LIVE_STATUSES = new Set(["pending", "live"]);
+const RECONNECTING_STATUSES = new Set(["interrupted"]);
 
 function findLive(sessions: StreamSession[]) {
   return sessions.find((session) => LIVE_STATUSES.has(session.status));
+}
+
+function findReconnecting(sessions: StreamSession[]) {
+  return sessions.find((session) => RECONNECTING_STATUSES.has(session.status));
 }
 
 export function LiveDetector({
@@ -29,6 +34,8 @@ export function LiveDetector({
   const [sessions, setSessions] = useState(initialSessions);
   const announced = useRef(false);
   const live = findLive(sessions);
+  const reconnecting = !live ? findReconnecting(sessions) : undefined;
+  const active = live ?? reconnecting;
 
   useEffect(() => {
     setSessions(initialSessions);
@@ -61,9 +68,9 @@ export function LiveDetector({
   }, [pollMs]);
 
   useEffect(() => {
-    if (!live || announced.current) return;
+    if (!active || announced.current) return;
     announced.current = true;
-    toast("Live détecté.", "success");
+    toast(live ? "Live détecté." : "Reconnexion du live…", "success");
     if (!persistDetection) {
       onDetected?.();
       return;
@@ -71,7 +78,7 @@ export function LiveDetector({
     void saveOnboardingAction({ live_detected: true, step: "live" }).then(() => {
       onDetected?.();
     });
-  }, [live, onDetected, persistDetection]);
+  }, [active, live, onDetected, persistDetection]);
 
   if (live) {
     return (
@@ -88,6 +95,25 @@ export function LiveDetector({
           </p>
         </div>
         <Badge tone="ok">En direct</Badge>
+      </div>
+    );
+  }
+
+  if (reconnecting) {
+    return (
+      <div className="flex items-center gap-3 rounded-2xl border border-warn-400/40 bg-warn-400/10 px-4 py-3.5">
+        <span className="relative flex size-3">
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-warn-400 opacity-60" />
+          <span className="relative inline-flex size-3 rounded-full bg-warn-400" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-sm font-semibold text-warn-400">Reconnexion du flux</p>
+          <p className="text-sm text-ink-200">
+            Le signal RTMP a fluctué. STREAMCLIP vérifie que le flux est toujours reçu — laissez OBS
+            tourner.
+          </p>
+        </div>
+        <Badge tone="warn">Reconnexion</Badge>
       </div>
     );
   }

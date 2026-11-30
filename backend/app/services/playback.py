@@ -31,7 +31,13 @@ from app.services.preview_network import edge_preview_host, schedule_repair
 
 log = structlog.get_logger(__name__)
 
-_LIVE = {StreamSessionStatus.PENDING, StreamSessionStatus.LIVE}
+# Interrupted = publisher flap grace. Keep it in the active set so the dashboard
+# shows "reconnecting" instead of "waiting for live" while OBS may still be up.
+_LIVE = {
+    StreamSessionStatus.PENDING,
+    StreamSessionStatus.LIVE,
+    StreamSessionStatus.INTERRUPTED,
+}
 _TOKEN_TTL_SEC = 300
 _AGENT_PORT = 8080
 

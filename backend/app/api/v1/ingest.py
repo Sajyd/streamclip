@@ -853,6 +853,8 @@ async def relay_target(
                 message=str(exc.message) if hasattr(exc, "message") else "Accès refusé.",
             )
         try:
+            # Edge only polls this while the MediaMTX path is still ready —
+            # proof OBS is publishing. Resume flaps and refresh liveness.
             stream, opened = await ingest_service.ensure_session_for_publisher(
                 session,
                 key=key,
@@ -860,6 +862,7 @@ async def relay_target(
                 remote_ip=None,
                 ingest_node_id=result.node_id,
                 slot=live_slot,
+                publisher_connected=True,
             )
         except PermissionDeniedError as exc:
             return IngestRelayTargetOut(
@@ -1003,6 +1006,7 @@ async def mediamtx_event(
                     remote_ip=body.ip,
                     ingest_node_id=node.id if node is not None else None,
                     slot=slot_from_path(body.path),
+                    publisher_connected=event in ("publisher_ready", "start", "segment"),
                 )
             except PermissionDeniedError as exc:
                 if getattr(exc, "code", None) == "admin_stopped":
@@ -1045,24 +1049,25 @@ async def mediamtx_event(
             # Keep the spot warm during the grace window (finalize / stale
             # closer schedules termination if the publisher never returns).
         elif event == "segment" and body.storage_key and body.sequence is not None:
-            # Bill this window now, capped at the plan. The spot must not cut or
-            # analyze another window once nothing remains.
+            # Buffer reached the spot. Do not bill here — usage must match the
+            # analyzed duration from segment-analysis. Still gate on quota so
+            # the recorder stops cutting once nothing remains.
             from app.services import entitlements
 
             ent = await entitlements.get_entitlement(session, key.organization_id)
             if ent.quota.exhausted or ent.quota.remaining_ms <= 0:
                 hook_message = "quota_exhausted"
                 hook_stop = True
+                if stream.status in (
+                    StreamSessionStatus.PENDING,
+                    StreamSessionStatus.LIVE,
+                    StreamSessionStatus.INTERRUPTED,
+                    StreamSessionStatus.FINALIZING,
+                ):
+                    await ingest_service.close_session(
+                        session, stream, reason=StreamEndReason.QUOTA_EXHAUSTED
+                    )
             else:
-                bill = min(body.processed_ms or 300_000, ent.quota.remaining_ms)
-                snapshot = await ingest_service.record_processed_tick(
-                    session,
-                    stream,
-                    processed_ms=bill,
-                    media_end_ms=(stream.processed_ms or 0) + bill,
-                    idempotency_key=f"session:{stream.id}:segment:{body.sequence}",
-                )
-                hook_stop = snapshot.exhausted
                 if stream.status in (
                     StreamSessionStatus.PENDING,
                     StreamSessionStatus.LIVE,
@@ -1090,6 +1095,8 @@ async def mediamtx_event(
             )
         elif event in ("publisher_ready", "start"):
             await ingest_service.resume_session(session, stream)
+            stream.last_media_at = datetime.now(UTC)
+            await session.flush()
             await ingest_nodes.cancel_idle_termination(
                 session,
                 organization_id=key.organization_id,
@@ -1150,13 +1157,22 @@ async def segment_gate(
             stream_key_id=key.id,
         ):
             return SegmentGateOut(stop=True, record_seconds=0)
-        # The spot polls this while OBS is still up. A plan bought after the
-        # quota close must resume the same live, not wait for a new publish.
-        await ingest_service.reopen_quota_paused_session(
-            session,
-            organization_id=key.organization_id,
-            stream_key_id=key.id,
-        )
+        # The spot polls this while a buffer is still being cut — OBS (or the
+        # edge relay) is feeding the instance. Resume quota / flap closes so
+        # the dashboard does not stay on "waiting for live".
+        from app.services.ingest_slots import slot_from_path
+
+        try:
+            await ingest_service.ensure_session_for_publisher(
+                session,
+                key=key,
+                protocol=IngestProtocol.RTMP,
+                remote_ip=None,
+                slot=slot_from_path(path),
+                publisher_connected=True,
+            )
+        except PermissionDeniedError:
+            return SegmentGateOut(stop=True, record_seconds=0)
         await ingest_nodes.cancel_idle_termination(
             session, organization_id=key.organization_id
         )
@@ -1246,18 +1262,28 @@ async def segment_analysis_persist(
                 moments=0,
                 stream_session_id=stream.id,
             )
-        if (
-            stream.status is StreamSessionStatus.COMPLETED
-            and stream.end_reason is StreamEndReason.QUOTA_EXHAUSTED
-        ):
-            resumed = await ingest_service.reopen_quota_paused_session(
-                session,
-                organization_id=stream.organization_id,
-                stream_key_id=stream.stream_key_id,
-                ingest_node_id=stream.ingest_node_id,
-            )
-            if resumed is not None:
-                stream = resumed
+        if stream.status is StreamSessionStatus.COMPLETED:
+            if stream.end_reason is StreamEndReason.QUOTA_EXHAUSTED:
+                resumed = await ingest_service.reopen_quota_paused_session(
+                    session,
+                    organization_id=stream.organization_id,
+                    stream_key_id=stream.stream_key_id,
+                    ingest_node_id=stream.ingest_node_id,
+                )
+                if resumed is not None:
+                    stream = resumed
+            elif stream.end_reason in (
+                StreamEndReason.SIGNAL_LOST,
+                StreamEndReason.PUBLISHER_ENDED,
+            ):
+                resumed = await ingest_service.reopen_publisher_held_session(
+                    session,
+                    organization_id=stream.organization_id,
+                    stream_key_id=stream.stream_key_id,
+                    ingest_node_id=stream.ingest_node_id,
+                )
+                if resumed is not None:
+                    stream = resumed
         await ingest_service.resume_session(session, stream)
         analysis_log = _segment_analysis_details(body, moments)
         await persist_segment_analysis(

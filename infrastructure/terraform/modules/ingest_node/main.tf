@@ -251,8 +251,19 @@ locals {
     FF_PID=$!
     LAST=0
     STALL=0
+    HEARTBEAT=0
     while kill -0 "$FF_PID" 2>/dev/null; do
       sleep 2
+      HEARTBEAT=$((HEARTBEAT + 2))
+      # Auth only fires on the first OBS connect. Keep telling the API the
+      # publisher is still here so a stale closer / flap finalize can reopen
+      # the live without waiting for OBS to reconnect.
+      if [ "$HEARTBEAT" -ge 30 ]; then
+        HEARTBEAT=0
+        curl -fsS -G -H "X-Streamclip-Ingest-Secret: $HOOK" \
+          --data-urlencode "path=$PATH_NAME" --max-time 8 \
+          "$RELAY_URL" >/dev/null 2>&1 || true
+      fi
       CUR=$(sed -n 's/^total_size=//p' "$PROGRESS" 2>/dev/null | tail -1)
       case "$CUR" in
         ''|*[!0-9]*) CUR=0 ;;

@@ -44,10 +44,22 @@ OPEN_SESSION_STATUSES = frozenset(
 # (and no publisher_disconnect hook), treat the live as gone — covers abrupt
 # OBS quits where MediaMTX never delivered runOnNotReady.
 # Stall ticks from the segment loop are not media and must not extend this.
+# Relay-target heartbeats (OBS still on the edge) refresh last_media_at so a
+# slow spot boot does not false-close the live.
 STALE_MEDIA_AFTER = timedelta(minutes=12)
 # After an admin stop, ignore relay/agent republish long enough for the kick
 # to land. A new OBS publish (edge auth, no dedicated node) is still accepted.
 ADMIN_STOP_HOLD = timedelta(seconds=90)
+# Soft-closed while OBS was still publishing (stale closer / flap finalize).
+# Relay / segment-gate / publisher_ready may resume the same session id so the
+# spot keeps writing into the same S3 prefix.
+REOPEN_PUBLISHER_HELD_WITHIN = timedelta(minutes=45)
+REOPENABLE_PUBLISHER_END_REASONS = frozenset(
+    {
+        StreamEndReason.SIGNAL_LOST,
+        StreamEndReason.PUBLISHER_ENDED,
+    }
+)
 
 _SECRET_PREFIX = "sc_live_"  # noqa: S105 - public prefix, not a credential
 _PUBLIC_ID_BYTES = 9  # 12 char urlsafe
@@ -370,12 +382,17 @@ async def ensure_session_for_publisher(
     remote_ip: str | None,
     ingest_node_id: uuid.UUID | None = None,
     slot: int = 0,
+    publisher_connected: bool = False,
 ) -> tuple[StreamSession, bool]:
     """Return the open session for this key, creating one when the publisher is still connected.
 
     A quota close or a missed disconnect can end the session while OBS stays
     on the edge. The dashboard only treats an open session as "en direct", so
     the next relay poll or publisher_ready must open a new one.
+
+    When ``publisher_connected`` is true (edge relay-target / dedicated ready),
+    OBS is still publishing — resume an interrupted live and refresh
+    ``last_media_at`` so the stale closer does not mark the dashboard waiting.
     """
     existing = (
         await session.execute(
@@ -397,9 +414,14 @@ async def ensure_session_for_publisher(
     if existing is not None:
         if ingest_node_id is not None and existing.ingest_node_id is None:
             existing.ingest_node_id = ingest_node_id
+        if publisher_connected:
+            if existing.status is StreamSessionStatus.INTERRUPTED:
+                await resume_session(session, existing)
+            else:
+                existing.last_media_at = datetime.now(UTC)
             await session.flush()
-        # Do not resume here. Relay polls and stall ticks are not OBS.
-        # publisher_ready / a real segment call resume_session explicitly.
+        elif ingest_node_id is not None:
+            await session.flush()
         return existing, False
 
     if await admin_stop_hold(
@@ -418,6 +440,15 @@ async def ensure_session_for_publisher(
     )
     if reopened is not None:
         # Same session the spot is already segmenting — do not start a second live.
+        return reopened, False
+
+    reopened = await reopen_publisher_held_session(
+        session,
+        organization_id=key.organization_id,
+        stream_key_id=key.id,
+        ingest_node_id=ingest_node_id,
+    )
+    if reopened is not None:
         return reopened, False
 
     created = await open_session_for_publish(
@@ -508,6 +539,66 @@ async def reopen_quota_paused_session(
         target_type="stream_session",
         target_id=stream.id,
         details={"via": "quota_restored"},
+    )
+    return stream
+
+
+async def reopen_publisher_held_session(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    stream_key_id: uuid.UUID | None = None,
+    ingest_node_id: uuid.UUID | None = None,
+) -> StreamSession | None:
+    """Resume a live soft-closed while OBS was still on the edge.
+
+    Auth only fires on the first RTMP connect. After a stale closer or flap
+    finalize, the edge relay / segment-gate must bring the same session back
+    without waiting for OBS to reconnect.
+    """
+    try:
+        entitlement = await entitlements.get_entitlement(session, organization_id)
+    except LookupError:
+        return None
+    if entitlement.quota.exhausted or entitlement.quota.remaining_ms <= 0:
+        return None
+    cutoff = datetime.now(UTC) - REOPEN_PUBLISHER_HELD_WITHIN
+    statement = (
+        select(StreamSession)
+        .where(
+            StreamSession.organization_id == organization_id,
+            StreamSession.status == StreamSessionStatus.COMPLETED,
+            StreamSession.end_reason.in_(tuple(REOPENABLE_PUBLISHER_END_REASONS)),
+            StreamSession.ended_at.is_not(None),
+            StreamSession.ended_at >= cutoff,
+        )
+        .order_by(StreamSession.ended_at.desc())
+        .limit(1)
+    )
+    if stream_key_id is not None:
+        statement = statement.where(StreamSession.stream_key_id == stream_key_id)
+    stream = (await session.execute(statement)).scalar_one_or_none()
+    if stream is None:
+        return None
+    via = stream.end_reason.value if stream.end_reason else "publisher_held"
+    now = datetime.now(UTC)
+    stream.status = StreamSessionStatus.LIVE
+    stream.end_reason = None
+    stream.ended_at = None
+    stream.error_code = None
+    stream.error_message = None
+    stream.last_media_at = now
+    if ingest_node_id is not None and stream.ingest_node_id is None:
+        stream.ingest_node_id = ingest_node_id
+    await session.flush()
+    audit(
+        session,
+        "ingest.publisher_resumed",
+        actor_type=ActorType.SYSTEM,
+        organization_id=organization_id,
+        target_type="stream_session",
+        target_id=stream.id,
+        details={"via": via},
     )
     return stream
 

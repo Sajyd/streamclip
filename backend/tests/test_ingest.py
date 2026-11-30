@@ -656,7 +656,7 @@ async def test_segment_gate_resumes_the_same_live_after_quota_returns(
 
 
 async def test_stall_tick_does_not_revive_disconnected_live(client: httpx.AsyncClient) -> None:
-    """A recorder stall after OBS quits must not put the dashboard back on air."""
+    """A recorder stall after OBS quits must not flip interrupted back to live."""
     account = await register(client, email="ingest-stall@example.com")
     issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
     public_id, _, secret = issued["stream_key"].partition("/")
@@ -691,7 +691,139 @@ async def test_stall_tick_does_not_revive_disconnected_live(client: httpx.AsyncC
     assert sessions[0]["status"] == "interrupted"
     playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
     assert playback.status_code == 200
-    assert playback.json()["status"] == "offline"
+    # Grace window: show reconnecting, not "waiting for live" / offline.
+    assert playback.json()["status"] == "reconnecting"
+
+
+async def test_relay_heartbeat_resumes_interrupted_and_reopens_signal_lost(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """Edge keeps polling while OBS is up — resume flaps and reopen stale closes."""
+    account = await register(client, email="ingest-relay-hb@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}/sc_hb"
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={
+                "action": "publish",
+                "path": path,
+                "protocol": "rtmp",
+                "password": secret,
+            },
+            headers=hook,
+        )
+    ).status_code == 200
+    original_id = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()[
+        "items"
+    ][0]["id"]
+
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/event",
+            json={"event": "publisher_disconnect", "path": path},
+            headers=hook,
+        )
+    ).status_code == 200
+    assert (
+        await client.get(f"{API}/ingest/sessions", headers=account.headers)
+    ).json()["items"][0]["status"] == "interrupted"
+
+    resumed = await client.get(
+        f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+    )
+    assert resumed.status_code == 200, resumed.text
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "live"
+    assert sessions[0]["id"] == original_id
+
+    async with ctx.db.system_tx() as session:
+        await session.execute(
+            text(
+                "UPDATE stream_sessions"
+                " SET status = 'completed', end_reason = 'signal_lost', ended_at = now(),"
+                "     last_media_at = now() - interval '13 minutes'"
+                " WHERE id = :id"
+            ),
+            {"id": original_id},
+        )
+
+    reopened = await client.get(
+        f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+    )
+    assert reopened.status_code == 200, reopened.text
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    live = [item for item in sessions if item["status"] == "live"]
+    assert len(live) == 1
+    assert live[0]["id"] == original_id
+
+
+async def test_segment_upload_does_not_bill_until_analysis(
+    client: httpx.AsyncClient,
+) -> None:
+    """Quota usage must match analyzed duration, not wall-clock of the recorder."""
+    account = await register(client, email="ingest-bill-analysis@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}"
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={
+                "action": "publish",
+                "path": path,
+                "protocol": "rtmp",
+                "password": secret,
+            },
+            headers=hook,
+        )
+    ).status_code == 200
+    session_id = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()[
+        "items"
+    ][0]["id"]
+
+    ack = await client.post(
+        f"{API}/ingest/hooks/event",
+        json={
+            "event": "segment",
+            "path": path,
+            "protocol": "rtmp",
+            "storage_key": f"tmp/lives/{session_id}/seg_0000.mp4",
+            "sequence": 0,
+            "size_bytes": 2_000_000,
+            "processed_ms": 300_000,
+        },
+        headers=hook,
+    )
+    assert ack.status_code == 200, ack.text
+    assert ack.json()["message"] != "quota_exhausted"
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["processed_ms"] == 0
+    assert sessions[0]["status"] == "live"
+
+    analyzed = await client.post(
+        f"{API}/ingest/hooks/segment-analysis",
+        json={
+            "stream_session_id": session_id,
+            "sequence": 0,
+            "storage_key": f"tmp/lives/{session_id}/seg_0000.mp4",
+            "size_bytes": 2_000_000,
+            "moments": [],
+            "transcript_text": "",
+            "transcript_words": [],
+            "frames": 0,
+            "model": "test",
+            "provider": "onbox",
+            "diagnostics": {"duration_ms": 180_000},
+        },
+        headers=hook,
+    )
+    assert analyzed.status_code == 200, analyzed.text
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["processed_ms"] == 180_000
 
 
 async def test_admin_stop_disconnects_and_blocks_relay_reopen(

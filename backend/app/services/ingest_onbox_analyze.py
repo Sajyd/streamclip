@@ -92,6 +92,54 @@ def _ffmpeg() -> str:
     raise RuntimeError("ffmpeg not found")
 
 
+def _ffprobe() -> str | None:
+    for candidate in (
+        shutil.which("ffprobe"),
+        "/usr/local/bin/ffprobe",
+        "/usr/bin/ffprobe",
+    ):
+        if candidate and Path(candidate).is_file():
+            return candidate
+    return None
+
+
+def probe_duration_ms(video: Path) -> int | None:
+    """Actual media duration for quota — not wall-clock of the recorder."""
+    if not video.is_file():
+        return None
+    probe = _ffprobe()
+    if probe is None:
+        return None
+    try:
+        completed = subprocess.run(
+            [
+                probe,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+                str(video),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if completed.returncode != 0:
+        return None
+    try:
+        seconds = float((completed.stdout or "").strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds <= 0:
+        return None
+    return max(1, int(seconds * 1000))
+
+
 def _run_ffmpeg(cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
@@ -684,7 +732,10 @@ def analyze_segment_file(
         wav = wav_path.read_bytes() if extract_audio_wav(video_path, wav_path) else b""
         if wav:
             transcript_text, words = transcribe(wav, storage_key)
-        spikes, duration_ms = _segment_signals(wav, chat_times_ms)
+        spikes, audio_duration_ms = _segment_signals(wav, chat_times_ms)
+        probed_ms = probe_duration_ms(video_path)
+        # Prefer the real media length so billed usage matches analysis time.
+        duration_ms = probed_ms or audio_duration_ms
         moments: list[dict[str, Any]] = []
         model = (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip()
         provider = "bedrock"
@@ -719,6 +770,8 @@ def analyze_segment_file(
             _log(f"skip_no_media seq={sequence} size={size_bytes}")
 
         diagnostics["duration_ms"] = duration_ms
+        if probed_ms is not None:
+            diagnostics["probed_duration_ms"] = probed_ms
         diagnostics["spikes"] = [
             {"kind": item["kind"], "time_ms": item["time_ms"]} for item in spikes[:12]
         ]
