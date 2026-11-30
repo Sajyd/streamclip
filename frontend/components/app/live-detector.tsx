@@ -109,8 +109,8 @@ export function LiveDetector({
         <div className="min-w-0 flex-1">
           <p className="text-sm font-semibold text-warn-400">Reconnexion du flux</p>
           <p className="text-sm text-ink-200">
-            Le signal RTMP a fluctué. STREAMCLIP vérifie que le flux est toujours reçu — laissez OBS
-            tourner.
+            Le signal RTMP a fluctué. Quelques tentatives automatiques, puis le live repasse en
+            attente si le flux ne revient pas.
           </p>
         </div>
         <Badge tone="warn">Reconnexion</Badge>

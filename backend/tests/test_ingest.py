@@ -695,6 +695,79 @@ async def test_stall_tick_does_not_revive_disconnected_live(client: httpx.AsyncC
     assert playback.json()["status"] == "reconnecting"
 
 
+async def test_reconnect_gives_up_after_max_attempts(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """After too many flaps the live is disconnected and heartbeats stay offline."""
+    from app.services.ingest import MAX_RECONNECT_ATTEMPTS
+
+    account = await register(client, email="ingest-reconnect-cap@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}/sc_cap"
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={
+                "action": "publish",
+                "path": path,
+                "protocol": "rtmp",
+                "password": secret,
+            },
+            headers=hook,
+        )
+    ).status_code == 200
+
+    for _ in range(MAX_RECONNECT_ATTEMPTS):
+        assert (
+            await client.post(
+                f"{API}/ingest/hooks/event",
+                json={"event": "publisher_disconnect", "path": path},
+                headers=hook,
+            )
+        ).status_code == 200
+        assert (
+            await client.get(f"{API}/ingest/sessions", headers=account.headers)
+        ).json()["items"][0]["status"] == "interrupted"
+        assert (
+            await client.get(
+                f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+            )
+        ).status_code == 200
+        assert (
+            await client.get(f"{API}/ingest/sessions", headers=account.headers)
+        ).json()["items"][0]["status"] == "live"
+
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/event",
+            json={"event": "publisher_disconnect", "path": path},
+            headers=hook,
+        )
+    ).status_code == 200
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "completed"
+    async with ctx.db.system_tx() as session:
+        row = (
+            await session.execute(
+                text("SELECT error_code FROM stream_sessions WHERE id = :id"),
+                {"id": sessions[0]["id"]},
+            )
+        ).one()
+        assert row[0] == "reconnect_exhausted"
+
+    blocked = await client.get(
+        f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+    )
+    assert blocked.status_code == 200, blocked.text
+    assert blocked.json()["status"] == "unavailable"
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "completed"
+    playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
+    assert playback.json()["status"] == "offline"
+
+
 async def test_relay_heartbeat_resumes_interrupted_and_reopens_signal_lost(
     client: httpx.AsyncClient, ctx: AppContext
 ) -> None:

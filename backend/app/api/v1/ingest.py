@@ -1075,6 +1075,7 @@ async def mediamtx_event(
                     StreamSessionStatus.FINALIZING,
                 ):
                     await ingest_service.resume_session(session, stream)
+                    ingest_service.clear_reconnect_attempts(stream)
                     stream.last_media_at = datetime.now(UTC)
                     await session.flush()
                     await ingest_nodes.cancel_idle_termination(
@@ -1285,6 +1286,7 @@ async def segment_analysis_persist(
                 if resumed is not None:
                     stream = resumed
         await ingest_service.resume_session(session, stream)
+        ingest_service.clear_reconnect_attempts(stream)
         analysis_log = _segment_analysis_details(body, moments)
         await persist_segment_analysis(
             session,

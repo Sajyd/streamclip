@@ -60,6 +60,11 @@ REOPENABLE_PUBLISHER_END_REASONS = frozenset(
         StreamEndReason.PUBLISHER_ENDED,
     }
 )
+# Soft reconnects (interrupt→resume or signal_lost reopen). Beyond this the
+# live is marked disconnected and the dashboard returns to waiting.
+MAX_RECONNECT_ATTEMPTS = 5
+_RECONNECT_ERROR = "reconnect"
+_RECONNECT_EXHAUSTED = "reconnect_exhausted"
 
 _SECRET_PREFIX = "sc_live_"  # noqa: S105 - public prefix, not a credential
 _PUBLIC_ID_BYTES = 9  # 12 char urlsafe
@@ -431,6 +436,14 @@ async def ensure_session_for_publisher(
             "Ce live a été arrêté par un administrateur.",
             code="admin_stopped",
         )
+    if publisher_connected and await reconnect_exhaust_hold(
+        session, organization_id=key.organization_id, stream_key_id=key.id
+    ):
+        # Retries spent — stay disconnected until OBS publishes again (auth).
+        raise PermissionDeniedError(
+            "Reconnexion épuisée. Relancez la diffusion dans OBS.",
+            code="reconnect_exhausted",
+        )
 
     reopened = await reopen_quota_paused_session(
         session,
@@ -488,6 +501,32 @@ async def admin_stop_hold(
     return datetime.now(UTC) - ended < ADMIN_STOP_HOLD
 
 
+async def reconnect_exhaust_hold(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    stream_key_id: uuid.UUID,
+) -> bool:
+    """True while edge/spot heartbeats must not invent a new live after retry budget."""
+    latest = (
+        await session.execute(
+            select(StreamSession)
+            .where(
+                StreamSession.organization_id == organization_id,
+                StreamSession.stream_key_id == stream_key_id,
+            )
+            .order_by(StreamSession.created_at.desc())
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if latest is None or not reconnect_exhausted(latest):
+        return False
+    if latest.status in OPEN_SESSION_STATUSES or latest.ended_at is None:
+        return False
+    ended = latest.ended_at if latest.ended_at.tzinfo else latest.ended_at.replace(tzinfo=UTC)
+    return datetime.now(UTC) - ended < REOPEN_PUBLISHER_HELD_WITHIN
+
+
 async def reopen_quota_paused_session(
     session: AsyncSession,
     *,
@@ -543,6 +582,31 @@ async def reopen_quota_paused_session(
     return stream
 
 
+def reconnect_attempts(stream: StreamSession) -> int:
+    if stream.error_code not in {_RECONNECT_ERROR, _RECONNECT_EXHAUSTED}:
+        return 0
+    try:
+        return max(0, int(stream.error_message or "0"))
+    except ValueError:
+        return 0
+
+
+def _set_reconnect_attempts(stream: StreamSession, attempts: int) -> None:
+    stream.error_code = _RECONNECT_ERROR
+    stream.error_message = str(max(0, attempts))
+
+
+def clear_reconnect_attempts(stream: StreamSession) -> None:
+    """Call when a real media buffer proves the live is healthy again."""
+    if stream.error_code in {_RECONNECT_ERROR, _RECONNECT_EXHAUSTED}:
+        stream.error_code = None
+        stream.error_message = None
+
+
+def reconnect_exhausted(stream: StreamSession) -> bool:
+    return stream.error_code == _RECONNECT_EXHAUSTED
+
+
 async def reopen_publisher_held_session(
     session: AsyncSession,
     *,
@@ -554,7 +618,7 @@ async def reopen_publisher_held_session(
 
     Auth only fires on the first RTMP connect. After a stale closer or flap
     finalize, the edge relay / segment-gate must bring the same session back
-    without waiting for OBS to reconnect.
+    without waiting for OBS to reconnect — until reconnect attempts are spent.
     """
     try:
         entitlement = await entitlements.get_entitlement(session, organization_id)
@@ -580,13 +644,20 @@ async def reopen_publisher_held_session(
     stream = (await session.execute(statement)).scalar_one_or_none()
     if stream is None:
         return None
+    if reconnect_exhausted(stream):
+        return None
+    attempts = reconnect_attempts(stream) + 1
+    if attempts > MAX_RECONNECT_ATTEMPTS:
+        stream.error_code = _RECONNECT_EXHAUSTED
+        stream.error_message = str(attempts)
+        await session.flush()
+        return None
     via = stream.end_reason.value if stream.end_reason else "publisher_held"
     now = datetime.now(UTC)
     stream.status = StreamSessionStatus.LIVE
     stream.end_reason = None
     stream.ended_at = None
-    stream.error_code = None
-    stream.error_message = None
+    _set_reconnect_attempts(stream, attempts)
     stream.last_media_at = now
     if ingest_node_id is not None and stream.ingest_node_id is None:
         stream.ingest_node_id = ingest_node_id
@@ -598,7 +669,7 @@ async def reopen_publisher_held_session(
         organization_id=organization_id,
         target_type="stream_session",
         target_id=stream.id,
-        details={"via": via},
+        details={"via": via, "reconnect_attempt": attempts},
     )
     return stream
 
@@ -613,16 +684,25 @@ async def interrupt_session(
 
     MediaMTX can fire runOnNotReady on encoder stalls / RTMP flaps while OBS
     is still live and the dedicated agent stays up. Keep the session open so
-    the next publisher_ready / segment can resume billing & analysis.
+    the next publisher_ready / segment can resume billing & analysis — until
+    reconnect attempts are exhausted, then mark disconnected.
     """
     if stream.status not in OPEN_SESSION_STATUSES:
         return stream
+    attempts = reconnect_attempts(stream) + 1
+    if attempts > MAX_RECONNECT_ATTEMPTS:
+        return await close_session(
+            session,
+            stream,
+            reason=reason,
+            error_code=_RECONNECT_EXHAUSTED,
+            error_message=str(attempts),
+        )
     now = datetime.now(UTC)
     stream.status = StreamSessionStatus.INTERRUPTED
     stream.end_reason = None
     stream.ended_at = None
-    stream.error_code = None
-    stream.error_message = None
+    _set_reconnect_attempts(stream, attempts)
     connections = (
         await session.execute(
             select(StreamConnection).where(
@@ -642,10 +722,13 @@ async def interrupt_session(
 async def resume_session(session: AsyncSession, stream: StreamSession) -> StreamSession:
     """Re-open an interrupted live when the publisher or a segment returns."""
     if stream.status is StreamSessionStatus.INTERRUPTED:
+        if reconnect_exhausted(stream):
+            return stream
         stream.status = StreamSessionStatus.LIVE
         stream.end_reason = None
         stream.ended_at = None
         stream.last_media_at = datetime.now(UTC)
+        # Keep the attempt counter until a real media buffer arrives.
         await session.flush()
     return stream
 
