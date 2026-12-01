@@ -92,26 +92,20 @@ def _ffmpeg() -> str:
     raise RuntimeError("ffmpeg not found")
 
 
-def _ffprobe() -> str | None:
-    for candidate in (
-        shutil.which("ffprobe"),
-        "/usr/local/bin/ffprobe",
-        "/usr/bin/ffprobe",
-    ):
-        if candidate and Path(candidate).is_file():
-            return candidate
-    return None
-
-
 def probe_duration_ms(video: Path) -> int | None:
     """Actual media duration for quota — not wall-clock of the recorder."""
-    if not video.is_file():
-        return None
-    probe = _ffprobe()
-    if probe is None:
+    probe = next(
+        (
+            p
+            for p in (shutil.which("ffprobe"), "/usr/local/bin/ffprobe", "/usr/bin/ffprobe")
+            if p and Path(p).is_file()
+        ),
+        None,
+    )
+    if not probe or not video.is_file():
         return None
     try:
-        completed = subprocess.run(
+        out = subprocess.run(
             [
                 probe,
                 "-v",
@@ -127,17 +121,12 @@ def probe_duration_ms(video: Path) -> int | None:
             check=False,
             timeout=10,
         )
-    except (OSError, subprocess.TimeoutExpired):
+        sec = float((out.stdout or "").strip())
+        if out.returncode == 0 and math.isfinite(sec) and sec > 0:
+            return max(1, int(sec * 1000))
+    except (OSError, subprocess.TimeoutExpired, ValueError):
         return None
-    if completed.returncode != 0:
-        return None
-    try:
-        seconds = float((completed.stdout or "").strip())
-    except ValueError:
-        return None
-    if not math.isfinite(seconds) or seconds <= 0:
-        return None
-    return max(1, int(seconds * 1000))
+    return None
 
 
 def _run_ffmpeg(cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess[str] | None:
@@ -770,8 +759,6 @@ def analyze_segment_file(
             _log(f"skip_no_media seq={sequence} size={size_bytes}")
 
         diagnostics["duration_ms"] = duration_ms
-        if probed_ms is not None:
-            diagnostics["probed_duration_ms"] = probed_ms
         diagnostics["spikes"] = [
             {"kind": item["kind"], "time_ms": item["time_ms"]} for item in spikes[:12]
         ]

@@ -7,7 +7,7 @@ import gzip
 
 from botocore.handlers import base64_encode_user_data
 
-from app.services.ingest_launcher import AwsSpotLauncher
+from app.services.ingest_launcher import USER_DATA_GZIP_LIMIT, AwsSpotLauncher
 
 
 class _Secret:
@@ -40,7 +40,8 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     script = gzip.decompress(blob).decode()
 
     assert blob[:2] == b"\x1f\x8b"
-    assert len(blob) <= 16384
+    assert len(blob) <= USER_DATA_GZIP_LIMIT
+    assert USER_DATA_GZIP_LIMIT <= 16384
     # boto3 encodes UserData. The value EC2 receives must stay <= 25600 bytes.
     params = {"UserData": blob}
     base64_encode_user_data(params)

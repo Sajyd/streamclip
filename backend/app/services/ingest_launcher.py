@@ -23,6 +23,16 @@ from app.core.config import Settings
 
 log = structlog.get_logger(__name__)
 
+# Soft budget under the hard 16384-byte EC2 decoded user-data cap.
+USER_DATA_GZIP_LIMIT = 16000
+
+# Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
+_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live clips. Moments 30-60s, no overlap, ms offsets, reactions only.
+Score 0-1, title+hashtags, always root camera on 1920x1080. JSON only:
+{"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline","words":[{"text":"m","start_ms":0,"end_ms":1}],"camera":{"detected":false,"x":960,"y":200}}]}
+"""
+'''
+
 
 class _DocstringStripper(ast.NodeTransformer):
     def _strip(self, node: ast.AST) -> ast.AST:
@@ -69,14 +79,16 @@ def _strip_docstrings(src: str) -> str:
 
 
 def _strip_shell_comments(src: str) -> str:
-    """Drop # comments. Keep shebangs so the embedded scripts stay executable."""
-    kept = []
-    for line in src.splitlines(keepends=True):
+    """Drop # comments and blank lines. Keep shebangs for embedded scripts."""
+    kept: list[str] = []
+    for line in src.splitlines():
         stripped = line.lstrip()
+        if not stripped:
+            continue
         if stripped.startswith("#") and not stripped.startswith("#!"):
             continue
-        kept.append(line)
-    return "".join(kept)
+        kept.append(line.rstrip())
+    return "\n".join(kept) + ("\n" if kept else "")
 
 
 @dataclass(frozen=True, slots=True)
@@ -214,7 +226,7 @@ class AwsSpotLauncher:
         """Agent source embedded in user-data.
 
         The dashboard stylesheet is replaced with a short page so the gzipped
-        payload stays under the 16 KiB EC2 limit. Behavior of /health and
+        payload stays under the soft 16 KiB budget. Behavior of /health and
         /status is unchanged; the page shows the same JSON.
         """
         text = Path(__file__).with_name("ingest_agent.py").read_text()
@@ -233,12 +245,20 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
 """
         packed = text[:start] + stub + text[end:]
         packed = _strip_docstrings(packed)
+        packed = packed.replace(
+            "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; "
+            "script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+            "default-src 'none'",
+        )
         if "def _supervise_loops" not in packed or "class Handler" not in packed:
             raise RuntimeError("packed agent is missing the HTTP handler")
         return packed
 
     def _packed_onbox_source(self) -> str:
         text = Path(__file__).with_name("ingest_onbox_analyze.py").read_text()
+        start = text.index("SYSTEM_PROMPT = ")
+        end = text.index("\n\n\ndef _log")
+        text = text[:start] + _PACKED_SYSTEM_PROMPT + text[end + 1 :]  # keep one blank
         return _strip_docstrings(text)
 
     def _user_data_script(
@@ -274,8 +294,8 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "#!/bin/bash\n"
             "set -eo pipefail\n"
             "umask 077\n"
-            "mkdir -p /etc/mediamtx /var/lib/streamclip/segments"
-            " /var/run/streamclip /usr/local/bin /etc/streamclip\n"
+            "mkdir -p /etc/mediamtx /var/lib/streamclip/segments /var/run/streamclip"
+            " /usr/local/bin /etc/streamclip\n"
             "cat > /etc/streamclip/agent.env <<'E'\n"
             + chunks["agent.env"]
             + "E\n"
@@ -289,54 +309,47 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "chmod 700 /usr/local/bin/a.py"
             " /usr/local/bin/onbox.py\n"
             + chunks["bootstrap"]
-            + "dnf install -y awscli python3 python3-pip"
-            " || dnf install -y aws-cli python3 python3-pip || true\n"
-            "python3 -m pip install --upgrade pip --ignore-installed || true\n"
-            "python3 -m pip install --ignore-installed 'boto3>=1.34' 'streamlink>=6' || true\n"
-            "python3 -c 'import boto3' || python3 -m pip install --ignore-installed"
-            " --break-system-packages 'boto3>=1.34' || true\n"
-            "if ! command -v ffmpeg >/dev/null 2>&1; then\n"
-            "  FFDIR=$(mktemp -d)\n"
-            '  curl -fsSL "https://johnvansickle.com/ffmpeg/releases/'
-            'ffmpeg-release-arm64-static.tar.xz" -o "$FFDIR/ffmpeg.tar.xz"\n'
-            '  tar -xJf "$FFDIR/ffmpeg.tar.xz" -C "$FFDIR"\n'
-            "  install -m 755 \"$FFDIR\"/ffmpeg-*-arm64-static/ffmpeg"
-            " /usr/local/bin/ffmpeg\n"
-            "  install -m 755 \"$FFDIR\"/ffmpeg-*-arm64-static/ffprobe"
-            " /usr/local/bin/ffprobe || true\n"
-            '  rm -rf "$FFDIR"\n'
-            "fi\n"
+            + "dnf install -y awscli python3 python3-pip || true\n"
+            "python3 -m pip install --ignore-installed 'boto3>=1.34' || true\n"
+            '[ "$MODE" = watch ] && python3 -m pip install --ignore-installed'
+            " 'streamlink>=6' || true\n"
+            "command -v ffmpeg >/dev/null || {"
+            " F=$(mktemp -d);"
+            " curl -fsSL https://johnvansickle.com/ffmpeg/releases/"
+            "ffmpeg-release-arm64-static.tar.xz -o $F/t.xz;"
+            " tar -xJf $F/t.xz -C $F;"
+            " install -m755 $F/ffmpeg-*-arm64-static/ffmpeg /usr/local/bin/ffmpeg;"
+            " install -m755 $F/ffmpeg-*-arm64-static/ffprobe /usr/local/bin/ffprobe || true;"
+            " rm -rf $F; }\n"
             "systemctl enable --now streamclip-agent || true\n"
             "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
-            "if [ \"$MODE\" = watch ] && [ -n \"$CH\" ] && [ -n \"$WATCH_PATH\" ]; then\n"
-            "  /usr/local/bin/on \"$WATCH_PATH\" || true\n"
+            'if [ "$MODE" = watch ] && [ -n "$CH" ] && [ -n "$WATCH_PATH" ]; then\n'
+            '  /usr/local/bin/on "$WATCH_PATH" || true\n'
             "fi\n"
         )
 
     def _user_data_gzip(
         self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
     ) -> bytes:
-        """Gzip for cloud-init. Decoded user-data must be <= 16384 bytes."""
+        """Gzip for cloud-init. Soft budget USER_DATA_GZIP_LIMIT (< 16384 hard cap)."""
         raw = self._user_data_script(
             mode=mode, channel=channel, watch_path=watch_path
         ).encode("utf-8")
         packed = gzip.compress(raw, compresslevel=9, mtime=0)
-        if len(packed) > 16384:
+        if len(packed) > USER_DATA_GZIP_LIMIT:
             raise RuntimeError(
-                f"EC2 user-data is {len(packed)} bytes gzipped (limit 16384)"
+                f"EC2 user-data is {len(packed)} bytes gzipped "
+                f"(limit {USER_DATA_GZIP_LIMIT})"
             )
         return packed
 
     def _bootstrap_script(self, region: str) -> str:
         """MediaMTX, segment loop, and systemd units. Runs inside user-data."""
         region_q = region.replace("'", "'\\''")
-        return f"""# Secrets stay in agent.env (root-only). Do not echo that file.
-MTX_VER=1.12.3
+        return f"""MTX_VER=1.12.3
 curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/v${{MTX_VER}}/mediamtx_v${{MTX_VER}}_linux_arm64.tar.gz" \\
   | tar -xz -C /usr/local/bin mediamtx
 chmod +x /usr/local/bin/mediamtx
-
-# Continuous 5-min windows: record → S3 → :8080/analyze → immediately next window.
 cat > /usr/local/bin/seg <<'AGENT'
 #!/bin/bash
 set -uo pipefail
@@ -349,8 +362,6 @@ SESSIONFILE="/var/run/streamclip/seg_${{SAFE}}.session"
 LOG="/var/log/streamclip-segment.log"
 WINDOW_S=300
 MIN_BYTES=1000000
-# Only treat an existing PID as ours if it is this segment-loop for this path.
-# A stale/wrong PIDFILE must not silent-exit (agent would think recording started).
 if [ -f "$PIDFILE" ]; then
   OLD_PID=$(cat "$PIDFILE" 2>/dev/null || true)
   if [ -n "$OLD_PID" ] && kill -0 "$OLD_PID" 2>/dev/null; then
@@ -368,10 +379,8 @@ printf '%s\\n' "$PATH_NAME" > "/var/run/streamclip/seg_${{SAFE}}.path" || true
 SEQ=0
 [ -f "$SEQFILE" ] && SEQ=$(cat "$SEQFILE" 2>/dev/null || echo 0)
 trap 'rm -f "$PIDFILE"' EXIT
-# shellcheck disable=SC1091
 [ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
 while true; do
-  # Do not cut another window once the plan hour is used.
   GATE_URL="${{EVENT_URL%/event}}/segment-gate"
   GATE=""
   for _try in 1 2 3; do
@@ -383,24 +392,15 @@ while true; do
   STOP=$(printf '%s' "$GATE" | sed -n 's/.*"stop"[[:space:]]*:[[:space:]]*\\(true\\|false\\).*/\\1/p')
   RECORD_S=$(printf '%s' "$GATE" | sed -n 's/.*"record_seconds"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')
   if [ "$STOP" != "false" ] || [ -z "$RECORD_S" ] || [ "$RECORD_S" -le 0 ]; then
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) quota_stop path=$PATH_NAME" >>"$LOG" || true
     sleep 30
     continue
   fi
-  # Unique S3 folder per live (= stream session id written on publisher_ready).
   LIVE_ID=$(cat "$SESSIONFILE" 2>/dev/null | tr -d '[:space:]' || true)
   [ -n "$LIVE_ID" ] || LIVE_ID="$SAFE"
   PART="/var/lib/streamclip/segments/${{SAFE}}_$(printf %04d "$SEQ").partial.mp4"
   OUT="/var/lib/streamclip/segments/${{SAFE}}_$(printf %04d "$SEQ").mp4"
   ANALYZE="/var/lib/streamclip/segments/analyze_${{SAFE}}_$(printf %04d "$SEQ").mp4"
   rm -f "$PART" "$OUT" "$ANALYZE" "$PART.fifo"
-  # Stream-copy the local RTMP. Do not ignore DTS (igndts stretches one video
-  # frame across a congestion hole — picture frozen, audio still moving).
-  # Keep the input queue modest: 4096 decoded-size packets plus a parallel
-  # frame extract was enough to stall RTMP on 2 GiB.
-  # OBS can stay connected to the edge while this reader drops or hangs
-  # (librtmp often ignores -rw_timeout). Watch the file: if it stops growing,
-  # kill ffmpeg and open a new read. Never exit the loop.
   SLPID=0
   INPUT="rtmp://127.0.0.1:1935/${{PATH_NAME}}"
   STARTED_AT=$(date +%s)
@@ -410,52 +410,26 @@ while true; do
     SLPID=$!
     INPUT="$PART.fifo"
   fi
-  ffmpeg -hide_banner -loglevel warning -y \\
-      -threads 1 \\
-      -thread_queue_size 1024 \\
-      -analyzeduration 2000000 -probesize 5000000 \\
-      -rw_timeout 20000000 \\
-      -fflags +genpts+discardcorrupt \\
-      -err_detect ignore_err \\
-      -i "$INPUT" \\
-      -t "$RECORD_S" \\
-      -map "0:v:0" -map "0:a:0?" \\
-      -c copy \\
-      -avoid_negative_ts make_zero \\
-      -max_muxing_queue_size 1024 \\
-      -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
+  ffmpeg -hide_banner -loglevel warning -y -threads 1 -thread_queue_size 1024 \\
+      -analyzeduration 2000000 -probesize 5000000 -rw_timeout 20000000 \\
+      -fflags +genpts+discardcorrupt -err_detect ignore_err -i "$INPUT" -t "$RECORD_S" \\
+      -map "0:v:0" -map "0:a:0?" -c copy -avoid_negative_ts make_zero \\
+      -max_muxing_queue_size 1024 -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
       "$PART" >>"$LOG" 2>&1 &
   FF_PID=$!
-  LAST_SIZE=0
-  STALL=0
-  STARTED=$SECONDS
-  LIMIT_S=$((RECORD_S + 45))
+  LAST_SIZE=0; STALL=0; STARTED=$SECONDS; LIMIT_S=$((RECORD_S + 45))
   while kill -0 "$FF_PID" 2>/dev/null; do
     sleep 2
     SIZE_NOW=0
-    if [ -f "$PART" ]; then
-      SIZE_NOW=$(stat -c%s "$PART" 2>/dev/null || echo 0)
-    fi
-    if [ "$SIZE_NOW" -gt "$LAST_SIZE" ]; then
-      LAST_SIZE=$SIZE_NOW
-      STALL=0
-    else
-      STALL=$((STALL + 2))
-    fi
+    [ -f "$PART" ] && SIZE_NOW=$(stat -c%s "$PART" 2>/dev/null || echo 0)
+    if [ "$SIZE_NOW" -gt "$LAST_SIZE" ]; then LAST_SIZE=$SIZE_NOW; STALL=0; else STALL=$((STALL + 2)); fi
     ELAPSED=$((SECONDS - STARTED))
-    if [ "$LAST_SIZE" -eq 0 ]; then
-      MAX_STALL=20
-    else
-      MAX_STALL=15
-    fi
+    MAX_STALL=15; [ "$LAST_SIZE" -eq 0 ] && MAX_STALL=20
     if [ "$STALL" -ge "$MAX_STALL" ] || [ "$ELAPSED" -ge "$LIMIT_S" ]; then
-      if [ "$STALL" -ge "$MAX_STALL" ]; then
-        echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) record_reconnect path=$PATH_NAME seq=$SEQ size=$LAST_SIZE stall=$STALL" >>"$LOG" || true
-        curl -fsS --max-time 8 -X POST -H "Content-Type: application/json" \\
+      [ "$STALL" -ge "$MAX_STALL" ] && curl -fsS --max-time 8 -X POST -H "Content-Type: application/json" \\
           -H "X-Streamclip-Ingest-Secret: $HOOK" \\
           -d "{{\\"event\\":\\"tick\\",\\"path\\":\\"${{PATH_NAME}}\\",\\"protocol\\":\\"rtmp\\",\\"processed_ms\\":1}}" \\
           "$EVENT_URL" >/dev/null 2>&1 || true
-      fi
       kill -TERM "$FF_PID" 2>/dev/null || true
       [ "$SLPID" = 0 ] || kill -TERM "$SLPID" 2>/dev/null || true
       sleep 1
@@ -465,7 +439,6 @@ while true; do
     fi
   done
   wait "$FF_PID" 2>/dev/null || true
-  # Keep a partial window: a stall at the end must not throw away the minutes already captured.
   if [ -f "$PART" ]; then
     if timeout 60 ffmpeg -y -loglevel error -fflags +genpts -i "$PART" \\
         -map "0:v:0" -map "0:a:0?" -c copy \\
@@ -478,80 +451,42 @@ while true; do
     OUT=""
   fi
   SIZE=0
-  if [ -n "$OUT" ] && [ -f "$OUT" ]; then
-    SIZE=$(stat -c%s "$OUT" 2>/dev/null || stat -f%z "$OUT" 2>/dev/null || echo 0)
-  fi
+  [ -n "$OUT" ] && [ -f "$OUT" ] && SIZE=$(stat -c%s "$OUT" 2>/dev/null || stat -f%z "$OUT" 2>/dev/null || echo 0)
   if [ "$SIZE" -ge "$MIN_BYTES" ]; then
     KEY="tmp/lives/${{LIVE_ID}}/seg_$(printf %04d "$SEQ").mp4"
-    exec 200>"$LOCKFILE"
-    flock -x 200
+    exec 200>"$LOCKFILE"; flock -x 200
     UPLOADED=1
     if [ -n "${{S3_BUCKET:-}}" ]; then
       UPLOADED=0
-      for _n in 1 2 3 4 5; do
-        if aws s3 cp "$OUT" "s3://${{S3_BUCKET}}/${{KEY}}" --region "${{AWS_REGION:-eu-north-1}}" --only-show-errors; then
-          UPLOADED=1
-          break
-        fi
+      for _n in 1 2 3; do
+        aws s3 cp "$OUT" "s3://${{S3_BUCKET}}/${{KEY}}" --region "${{AWS_REGION:-eu-north-1}}" --only-show-errors && UPLOADED=1 && break
         sleep 2
       done
     fi
-    if [ "$UPLOADED" != 1 ]; then
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) upload_fail path=$PATH_NAME seq=$SEQ key=$KEY" >>"$LOG" || true
-    fi
-    # Ack only after the object is actually on S3. Analysis still runs from the local file.
-    ELAPSED_S=$(($(date +%s)-STARTED_AT))
-    [ $ELAPSED_S -lt 1 ]&&ELAPSED_S=1
-    [ $ELAPSED_S -gt $RECORD_S ]&&ELAPSED_S=$RECORD_S
+    ELAPSED_S=$(($(date +%s)-STARTED_AT)); [ $ELAPSED_S -lt 1 ]&&ELAPSED_S=1; [ $ELAPSED_S -gt $RECORD_S ]&&ELAPSED_S=$RECORD_S
     ACK=""
-    if [ "$UPLOADED" = 1 ]; then
-    ACK=$(curl -fsS --max-time 20 -X POST -H "Content-Type: application/json" \\
+    [ "$UPLOADED" = 1 ] && ACK=$(curl -fsS --max-time 20 -X POST -H "Content-Type: application/json" \\
       -H "X-Streamclip-Ingest-Secret: $HOOK" \\
       -d "{{\\"event\\":\\"segment\\",\\"path\\":\\"${{PATH_NAME}}\\",\\"protocol\\":\\"rtmp\\",\\"storage_key\\":\\"${{KEY}}\\",\\"sequence\\":${{SEQ}},\\"size_bytes\\":${{SIZE}},\\"processed_ms\\":$((ELAPSED_S * 1000))}}" \\
       "$EVENT_URL" || true)
-    fi
     if printf '%s' "$ACK" | grep -q 'quota_exhausted'; then
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) quota_drop path=$PATH_NAME seq=$SEQ" >>"$LOG" || true
-      rm -f "$OUT" "$PART" "$ANALYZE"
-      flock -u 200
-      exec 200>&-
-      continue
+      rm -f "$OUT" "$PART" "$ANALYZE"; flock -u 200; exec 200>&-; continue
     fi
     mv -f "$OUT" "$ANALYZE"
-    # Hand local file to :8080 — frames / ASR / Luna on this EC2, then DB via API.
-    QUEUED=0
-    for _n in 1 2 3 4 5; do
-      if curl -fsS --max-time 10 -X POST -H "Content-Type: application/json" \\
+    for _n in 1 2 3; do
+      curl -fsS --max-time 10 -X POST -H "Content-Type: application/json" \\
         -d "{{\\"video_path\\":\\"${{ANALYZE}}\\",\\"stream_session_id\\":\\"${{LIVE_ID}}\\",\\"sequence\\":${{SEQ}},\\"storage_key\\":\\"${{KEY}}\\",\\"size_bytes\\":${{SIZE}},\\"started_at\\":$STARTED_AT}}" \\
-        "http://127.0.0.1:8080/analyze"; then
-        QUEUED=1
-        break
-      fi
+        "http://127.0.0.1:8080/analyze" && break
       sleep 2
     done
-    if [ "$QUEUED" != 1 ]; then
-      echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) analyze_queue_fail path=$PATH_NAME seq=$SEQ" >>"$LOG" || true
-    fi
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) record_ok path=$PATH_NAME seq=$SEQ size=$SIZE key=$KEY" >>"$LOG" || true
-    SEQ=$((SEQ + 1))
-    echo "$SEQ" > "$SEQFILE" || true
-    flock -u 200
-    exec 200>&-
-    rm -f "$PART"
-    # $ANALYZE is deleted by the :8080 agent after Luna finishes.
+    SEQ=$((SEQ + 1)); echo "$SEQ" > "$SEQFILE" || true
+    flock -u 200; exec 200>&-; rm -f "$PART"
   else
-    echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) record_reject_tiny path=$PATH_NAME seq=$SEQ size=$SIZE" >>"$LOG" || true
-    rm -f "$OUT" "$PART" "$ANALYZE"
-    # Read died or the publisher is between relays. Retry; do not exit.
-    sleep 2
-    continue
+    rm -f "$OUT" "$PART" "$ANALYZE"; sleep 2; continue
   fi
 done
 AGENT
 chmod +x /usr/local/bin/seg
-
-# Agent binaries are fetched above (encrypted). Nothing secret is embedded here.
-
 cat > /usr/local/bin/on <<'ONREADY'
 #!/bin/bash
 PATH_NAME="$1"
@@ -584,10 +519,6 @@ chmod +x /usr/local/bin/on
 cat > /usr/local/bin/off <<'OFFREADY'
 #!/bin/bash
 PATH_NAME="$1"
-# shellcheck disable=SC1091
-# Do not stop the segment loop. A publisher flap (edge relay reconnect, encoder
-# stall) used to kill the recorder while OBS stayed connected, and nothing
-# opened a new read. The loop reconnects to local RTMP on its own.
 [ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
 curl -fsS -X POST -H "Content-Type: application/json" \\
   -H "X-Streamclip-Ingest-Secret: $HOOK" \\
@@ -595,34 +526,21 @@ curl -fsS -X POST -H "Content-Type: application/json" \\
   "$EVENT_URL" || true
 OFFREADY
 chmod +x /usr/local/bin/off
-
-# Quote heredoc so $MTX_PATH is written literally for MediaMTX to expand at runtime.
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'
 logLevel: info
-# 1080p60 + HLS + segment ffmpeg reader. 8192 is a power of 2 and still
-# absorbs a stall, without pinning most of a 4 GiB box on queued packets.
 writeQueueSize: 8192
-# OBS / encoder stalls longer than 15s used to drop the publisher and fire
-# runOnNotReady while the agent stayed up — keep the RTMP path alive.
 readTimeout: 60s
 writeTimeout: 60s
 rtmp: yes
 rtmpAddress: :1935
-srt: yes
-srtAddress: :8890
-webrtc: no
-# Local-only HLS for dashboard/admin preview (proxied by the agent on :8080).
 hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAlwaysRemux: yes
-hlsSegmentCount: 12
-hlsSegmentDuration: 2s
 rtsp: yes
 rtspAddress: :8554
 authMethod: http
 authHTTPAddress: AUTH_HTTP_ADDRESS_PLACEHOLDER
 pathDefaults:
-  # Timed 5-min capture is owned by streamclip-segment-loop (exact cadence).
   record: no
   runOnReady: /usr/local/bin/on $MTX_PATH
   runOnNotReady: /usr/local/bin/off $MTX_PATH
@@ -630,29 +548,22 @@ paths:
   all_others:
 YAML
 python3 - <<'PY'
-import os
-import shlex
+import os, shlex
 from pathlib import Path
-env = dict()
+env = {{}}
 for line in Path("/etc/streamclip/agent.env").read_text().splitlines():
-    if not line or line.startswith("#") or "=" not in line:
-        continue
-    key, _, raw = line.partition("=")
-    env[key] = shlex.split(raw, posix=True)[0] if raw else ""
-path = Path("/etc/mediamtx/mediamtx.yml")
-text = path.read_text().replace(
-    "AUTH_HTTP_ADDRESS_PLACEHOLDER", env.get("AUTH_HTTP_ADDRESS", "")
-)
-path.write_text(text)
-os.chmod(path, 0o600)
+    if not line or line.startswith("#") or "=" not in line: continue
+    k, _, raw = line.partition("=")
+    env[k] = shlex.split(raw, posix=True)[0] if raw else ""
+p = Path("/etc/mediamtx/mediamtx.yml")
+p.write_text(p.read_text().replace("AUTH_HTTP_ADDRESS_PLACEHOLDER", env.get("AUTH_HTTP_ADDRESS", "")))
+os.chmod(p, 0o600)
 os.chmod("/etc/streamclip/agent.env", 0o600)
 PY
-
 cat > /etc/systemd/system/streamclip-agent.service <<'UNIT'
 [Unit]
-Description=STREAMCLIP dedicated analysis agent (:8080)
+Description=agent
 After=network-online.target
-Wants=network-online.target
 [Service]
 Type=simple
 EnvironmentFile=-/etc/streamclip/agent.env
@@ -663,12 +574,10 @@ RestartSec=2
 [Install]
 WantedBy=multi-user.target
 UNIT
-
 cat > /etc/systemd/system/mediamtx.service <<'UNIT'
 [Unit]
-Description=STREAMCLIP MediaMTX ingest
+Description=mtx
 After=network-online.target
-Wants=network-online.target
 [Service]
 Type=simple
 ExecStart=/usr/local/bin/mediamtx /etc/mediamtx/mediamtx.yml
