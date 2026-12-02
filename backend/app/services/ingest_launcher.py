@@ -543,6 +543,11 @@ curl -fsS -X POST -H "Content-Type: application/json" \\
   -H "X-Streamclip-Ingest-Secret: $HOOK" \\
   -d "{{\\"event\\":\\"publisher_disconnect\\",\\"path\\":\\"$PATH_NAME\\",\\"protocol\\":\\"rtmp\\"}}" \\
   "$EVENT_URL" || true
+# Stop the local recorder. Leaving it running polls segment-gate forever and
+# used to keep the dashboard on "En direct" after OBS quit.
+curl -fsS -X POST -H "Content-Type: application/json" \\
+  -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
+  "http://127.0.0.1:8080/stop" || true
 OFFREADY
 chmod +x /usr/local/bin/off
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'

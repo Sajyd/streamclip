@@ -43,11 +43,15 @@ OPEN_SESSION_STATUSES = frozenset(
 # Segments land about every 5 min. After ~2 missed segments with no real media
 # (and no publisher_disconnect hook), treat the live as gone — covers abrupt
 # OBS quits where MediaMTX never delivered runOnNotReady.
-# Stall ticks from the segment loop are not media and must not extend this.
-# Relay-target heartbeats refresh last_media_at only while the spot is ready
-# and the edge is actually pushing. Quota, reconnect exhaustion, and a spot
-# that is not ready close the session and tell the edge to kick OBS.
+# Stall ticks, segment-gate polls, and finished analysis are not a publisher
+# and must not extend this. Relay-target refreshes last_media_at only while
+# the edge is actually pushing. Quota, reconnect exhaustion, and a spot that
+# is not ready close the session and tell the edge to kick OBS.
 STALE_MEDIA_AFTER = timedelta(minutes=12)
+# ffprobe on a fragmented MP4 often reports a few milliseconds. That used to
+# bill nothing visible while Luna still saved every highlight in the file.
+_UNTRUSTED_DURATION_MS = 15_000
+_SUBSTANTIAL_SEGMENT_BYTES = 1_000_000
 # After an admin stop, ignore relay/agent republish long enough for the kick
 # to land. A new OBS publish (edge auth, no dedicated node) is still accepted.
 ADMIN_STOP_HOLD = timedelta(seconds=90)
@@ -378,6 +382,97 @@ async def open_session_for_publish(
     )
     await session.flush()
     return stream
+
+
+def analysis_bill_ms(
+    *,
+    reported_ms: int,
+    size_bytes: int,
+    frames: int,
+    remaining_ms: int,
+    window_ms: int,
+) -> int:
+    """Media time to charge for one analyzed segment, capped by the plan.
+
+    A probe under 15s on a real buffer is not trusted: those files are the
+    5-minute cuts whose duration atom is missing. Billing that probe left the
+    meter stuck while every highlight in the file was still saved.
+    """
+    if reported_ms >= _UNTRUSTED_DURATION_MS:
+        heard = min(reported_ms, window_ms)
+    elif size_bytes >= _SUBSTANTIAL_SEGMENT_BYTES or frames > 0:
+        heard = window_ms
+    else:
+        heard = 0
+    if heard <= 0 or remaining_ms <= 0:
+        return 0
+    return min(heard, remaining_ms)
+
+
+async def recording_session_for_gate(
+    session: AsyncSession,
+    *,
+    key: StreamKey,
+    slot: int = 0,
+) -> StreamSession | None:
+    """Session the spot may keep cutting. A gate poll is not proof of a publisher.
+
+    Does not refresh ``last_media_at`` and does not resume an interrupted live.
+    The segment loop calls this before every ffmpeg attempt, including after
+    OBS has quit, and treating that poll as "en direct" left the dashboard up.
+
+    A quota-paused session is reopened when the plan has time again, so the
+    same live continues after an upgrade. A signal-lost close is not reopened
+    here — only a real publisher (edge relay or publisher_ready) may do that.
+    """
+    rows = (
+        await session.execute(
+            select(StreamSession)
+            .where(
+                StreamSession.organization_id == key.organization_id,
+                StreamSession.stream_key_id == key.id,
+                StreamSession.status.in_(tuple(OPEN_SESSION_STATUSES)),
+            )
+            .order_by(StreamSession.created_at.desc())
+        )
+    ).scalars().all()
+
+    def _slot(stream: StreamSession) -> int:
+        title = stream.title or ""
+        if not title.startswith("slot:"):
+            return 0
+        try:
+            return int(title.split(":", 1)[1])
+        except ValueError:
+            return 0
+
+    existing = next((row for row in rows if _slot(row) == slot), None)
+    if existing is not None:
+        if existing.status in (StreamSessionStatus.LIVE, StreamSessionStatus.PENDING):
+            return existing
+        return None
+    if await admin_stop_hold(
+        session, organization_id=key.organization_id, stream_key_id=key.id
+    ):
+        return None
+    return await reopen_quota_paused_session(
+        session,
+        organization_id=key.organization_id,
+        stream_key_id=key.id,
+    )
+
+
+def usage_charge_key(stream_id: uuid.UUID, storage_key: str) -> str:
+    """One charge per stored segment file, not per sequence counter.
+
+    The recorder can reuse a sequence number after a restart. Keying only on
+    that number skipped the charge and still stored new highlights.
+    """
+    raw = f"session:{stream_id}:media:{storage_key}"
+    if len(raw) <= 200:
+        return raw
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+    return f"session:{stream_id}:media:{digest}"
 
 
 async def ensure_session_for_publisher(
@@ -836,20 +931,21 @@ async def record_processed_tick(
     processed_ms: int,
     media_end_ms: int | None = None,
     idempotency_key: str | None = None,
+    touch_liveness: bool = True,
 ) -> entitlements.QuotaSnapshot:
-    """Charge analyzed media time and stop once the plan threshold is reached."""
+    """Charge analyzed media time and stop once the plan threshold is reached.
+
+    ``touch_liveness`` is for a publisher that is still sending media. Finished
+    analysis arrives minutes later and must not keep a dead live on the dashboard.
+    """
     entitlement = await entitlements.get_entitlement(session, stream.organization_id)
+    before = entitlement.quota.consumed_ms
     bill = min(processed_ms, entitlement.quota.remaining_ms)
     if bill <= 0 or entitlement.quota.exhausted:
         if entitlement.quota.exhausted and stream.status in OPEN_SESSION_STATUSES:
             await close_session(session, stream, reason=StreamEndReason.QUOTA_EXHAUSTED)
         return entitlement.quota
     previous = stream.processed_ms
-    stream.processed_ms = previous + bill
-    if media_end_ms is not None:
-        stream.media_duration_ms = max(stream.media_duration_ms, media_end_ms)
-    stream.last_media_at = datetime.now(UTC)
-    await session.flush()
     snapshot = await entitlements.record_usage(
         session,
         organization_id=stream.organization_id,
@@ -860,6 +956,18 @@ async def record_processed_tick(
         media_start_ms=previous,
         media_end_ms=previous + bill,
     )
+    applied = snapshot.consumed_ms - before
+    if applied <= 0:
+        if snapshot.exhausted and stream.status in OPEN_SESSION_STATUSES:
+            await close_session(session, stream, reason=StreamEndReason.QUOTA_EXHAUSTED)
+        return snapshot
+    stream.processed_ms = previous + applied
+    stream.media_duration_ms = max(stream.media_duration_ms, previous + applied)
+    if media_end_ms is not None:
+        stream.media_duration_ms = max(stream.media_duration_ms, media_end_ms)
+    if touch_liveness:
+        stream.last_media_at = datetime.now(UTC)
+    await session.flush()
     # Open analysis windows for each completed ~5 min slice of processed media.
     from app.services import analysis as analysis_service
 

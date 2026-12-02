@@ -252,7 +252,17 @@ def _assemble_playback(
 
 
 async def playback_for_org(ctx: AppContext, organization_id: uuid.UUID) -> PlaybackInfo:
+    from app.services import ingest as ingest_service
+
+    kicks: list[ingest_nodes.PublisherKick] = []
     async with ctx.db.system_tx() as session:
+        stale = await ingest_service.close_stale_sessions(
+            session, organization_id=organization_id
+        )
+        if stale:
+            kicks = await ingest_nodes.schedule_idle_termination(
+                session, organization_id=organization_id
+            )
         stream, key = await _active_session(session, organization_id)
         node = None
         if stream is not None and stream.ingest_node_id:
@@ -263,6 +273,7 @@ async def playback_for_org(ctx: AppContext, organization_id: uuid.UUID) -> Playb
             node = await ingest_nodes.preferred_ready_node(session, organization_id)
         publish_path = await _publish_path(session, stream) if stream is not None else None
 
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
     dedicated = node.public_hostname if node and node.status.value == "ready" else None
     return _assemble_playback(
         stream=stream,

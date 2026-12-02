@@ -1079,6 +1079,159 @@ async def test_admin_stop_disconnects_and_blocks_relay_reopen(
     assert sessions[0]["id"] != live_id
 
 
+def _moment(start_ms: int, title: str) -> dict:
+    return {
+        "start_ms": start_ms,
+        "end_ms": start_ms + 20_000,
+        "score": 0.9,
+        "title": title,
+        "description": "Extrait",
+        "category": "punchline",
+        "words": [{"text": "moment", "start_ms": start_ms, "end_ms": start_ms + 400}],
+        "camera": {"detected": False, "x": 960, "y": 200},
+    }
+
+
+async def test_segment_gate_does_not_keep_a_down_live_up(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """The recorder polls the gate after OBS quits. That must not look live."""
+    account = await register(client, email="ingest-gate-down@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}"
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={"action": "publish", "path": path, "protocol": "rtmp", "password": secret},
+            headers=hook,
+        )
+    ).status_code == 200
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/event",
+            json={"event": "publisher_disconnect", "path": path},
+            headers=hook,
+        )
+    ).status_code == 200
+
+    gate = await client.get(f"{API}/ingest/hooks/segment-gate", params={"path": path}, headers=hook)
+    assert gate.status_code == 200, gate.text
+    assert gate.json()["stop"] is True
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "interrupted"
+    playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
+    assert playback.json()["status"] == "reconnecting"
+
+    async with ctx.db.system_tx() as session:
+        await session.execute(
+            text(
+                "UPDATE stream_sessions"
+                " SET status = 'live', last_media_at = now() - interval '13 minutes',"
+                "     started_at = now() - interval '20 minutes'"
+                " WHERE organization_id = :org"
+            ),
+            {"org": account.organization_id},
+        )
+    again = await client.get(f"{API}/ingest/hooks/segment-gate", params={"path": path}, headers=hook)
+    assert again.json()["stop"] is False
+    playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
+    assert playback.json()["status"] == "offline"
+
+
+async def test_analysis_bills_a_short_probe_and_stops_at_the_cap(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """A 1s probe on a real file must move the meter and then refuse more highlights."""
+    account = await register(client, email="ingest-cap-highlights@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}"
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={"action": "publish", "path": path, "protocol": "rtmp", "password": secret},
+            headers=hook,
+        )
+    ).status_code == 200
+    session_id = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()[
+        "items"
+    ][0]["id"]
+    async with ctx.db.system_tx() as session:
+        await session.execute(
+            text(
+                "UPDATE usage_periods"
+                " SET consumed_ms = included_ms - 120000"
+                " WHERE organization_id = :org"
+            ),
+            {"org": account.organization_id},
+        )
+
+    def payload(storage_key: str, sequence: int) -> dict:
+        return {
+            "stream_session_id": session_id,
+            "sequence": sequence,
+            "storage_key": storage_key,
+            "size_bytes": 8_000_000,
+            "frames": 40,
+            "model": "test",
+            "provider": "onbox",
+            "transcript_text": "moment fort",
+            "transcript_words": [{"text": "moment", "start_ms": 10_000, "end_ms": 10_400}],
+            "moments": [_moment(10_000, "Dans le quota"), _moment(200_000, "Après le quota")],
+            "diagnostics": {"duration_ms": 1_000},
+        }
+
+    first = await client.post(
+        f"{API}/ingest/hooks/segment-analysis",
+        json=payload(f"tmp/lives/{session_id}/seg_0000.mp4", 0),
+        headers=hook,
+    )
+    assert first.status_code == 200, first.text
+    assert first.json()["message"] == "quota_exhausted"
+    assert first.json()["moments"] == 1
+    overview = (await client.get(f"{API}/billing/overview", headers=account.headers)).json()
+    assert overview["quota"]["exhausted"] is True
+    assert overview["quota"]["remaining_seconds"] == 0
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "completed"
+    assert sessions[0]["end_reason"] == "quota_exhausted"
+    highlights = (
+        await client.get(
+            f"{API}/highlights",
+            params={"stream_session_id": session_id},
+            headers=account.headers,
+        )
+    ).json()["items"]
+    assert [item["title"] for item in highlights] == ["Dans le quota"]
+
+    replay = await client.post(
+        f"{API}/ingest/hooks/segment-analysis",
+        json=payload(f"tmp/lives/{session_id}/seg_0000.mp4", 0),
+        headers=hook,
+    )
+    assert replay.json()["moments"] == 0
+    nxt = await client.post(
+        f"{API}/ingest/hooks/segment-analysis",
+        json=payload(f"tmp/lives/{session_id}/seg_0001.mp4", 0),
+        headers=hook,
+    )
+    assert nxt.json()["message"] == "quota_exhausted"
+    assert nxt.json()["moments"] == 0
+    again = (
+        await client.get(
+            f"{API}/highlights",
+            params={"stream_session_id": session_id},
+            headers=account.headers,
+        )
+    ).json()["items"]
+    assert len(again) == 1
+    overview = (await client.get(f"{API}/billing/overview", headers=account.headers)).json()
+    assert overview["quota"]["consumed_seconds"] == overview["quota"]["included_seconds"]
+
+
 async def test_meta_advertises_ingest_keys(client: httpx.AsyncClient) -> None:
     caps = (await client.get(f"{API}/meta")).json()["capabilities"]
     assert caps["ingest_keys"] is True

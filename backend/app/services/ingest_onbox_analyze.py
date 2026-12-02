@@ -120,6 +120,24 @@ def probe_duration_ms(video: Path) -> int | None:
     return None
 
 
+def _media_duration_ms(probed: int | None, audio_ms: int) -> int:
+    """Duration written into the analysis payload.
+
+    ffprobe on a fragmented MP4 often returns about a second. The decoded
+    audio length is the real cut; a missing probe must not bill that second.
+    """
+    window_ms = 300_000
+    if probed and probed >= 15_000:
+        return min(probed, window_ms)
+    if audio_ms >= 15_000:
+        return min(audio_ms, window_ms)
+    if probed and probed > 0:
+        return min(probed, window_ms)
+    if audio_ms > 0:
+        return min(audio_ms, window_ms)
+    return window_ms
+
+
 def _run_ffmpeg(cmd: list[str], *, timeout: int) -> subprocess.CompletedProcess[str] | None:
     try:
         return subprocess.run(
@@ -689,9 +707,10 @@ def analyze_segment_file(
             if not transcript_text and not words:
                 asr_error = _ASR_ERROR or "empty_transcript"
         probed_ms = probe_duration_ms(video_path)
-        audio_duration_ms = (len(_pcm(wav)) // 2) * 1000 // 16000 if wav else 300_000
-        # Prefer the real media length so billed usage matches analysis time.
-        duration_ms = probed_ms or audio_duration_ms
+        audio_duration_ms = (len(_pcm(wav)) // 2) * 1000 // 16000 if wav else 0
+        # A fragmented MP4 often probes as ~0s. Prefer the audio length then,
+        # otherwise the quota meter stays put while highlights are still cut.
+        duration_ms = _media_duration_ms(probed_ms, audio_duration_ms)
         moments: list[dict[str, Any]] = []
         model = (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip()
         provider = "bedrock"

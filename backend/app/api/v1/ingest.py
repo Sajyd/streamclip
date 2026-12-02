@@ -1148,13 +1148,13 @@ async def mediamtx_event(
                         )
                     )
             else:
+                # A finished buffer is media only while the publisher is still
+                # up. Resuming an interrupted live here marked the dashboard
+                # "en direct" after OBS had already quit.
                 if stream.status in (
                     StreamSessionStatus.PENDING,
                     StreamSessionStatus.LIVE,
-                    StreamSessionStatus.INTERRUPTED,
-                    StreamSessionStatus.FINALIZING,
                 ):
-                    await ingest_service.resume_session(session, stream)
                     ingest_service.clear_reconnect_attempts(stream)
                     stream.last_media_at = datetime.now(UTC)
                     await session.flush()
@@ -1232,48 +1232,62 @@ async def segment_gate(
     ctx: Ctx,
     path: Annotated[str, Query(min_length=1, max_length=255)],
 ) -> SegmentGateOut:
-    """Spot asks this before every ffmpeg window. Past the plan, it must not cut."""
+    """Spot asks this before every ffmpeg window. Past the plan, it must not cut.
+
+    The poll itself is not a publisher heartbeat. Refreshing the live here kept
+    "En direct" on the dashboard after OBS was gone, because the recorder keeps
+    asking even when ffmpeg has nothing to read.
+    """
     _require_hook_secret(request, ctx)
     public_id = _public_id_from_path(path)
     if public_id is None:
         return SegmentGateOut(stop=True, record_seconds=0)
+    kicks: list[ingest_nodes.PublisherKick] = []
     async with ctx.db.system_tx() as session:
         key = await ingest_service.find_key_by_public_id(session, public_id)
         if key is None:
-            return SegmentGateOut(stop=True, record_seconds=0)
-        from app.services import entitlements
+            result = SegmentGateOut(stop=True, record_seconds=0)
+        else:
+            from app.services import entitlements
+            from app.services.ingest_slots import slot_from_path
 
-        ent = await entitlements.get_entitlement(session, key.organization_id)
-        remaining = ent.quota.remaining_ms
-        if ent.quota.exhausted or remaining <= 0:
-            return SegmentGateOut(stop=True, record_seconds=0)
-        if await ingest_service.admin_stop_hold(
-            session,
-            organization_id=key.organization_id,
-            stream_key_id=key.id,
-        ):
-            return SegmentGateOut(stop=True, record_seconds=0)
-        # The spot polls this while a buffer is still being cut — OBS (or the
-        # edge relay) is feeding the instance. Resume quota / flap closes so
-        # the dashboard does not stay on "waiting for live".
-        from app.services.ingest_slots import slot_from_path
-
-        try:
-            await ingest_service.ensure_session_for_publisher(
+            ent = await entitlements.get_entitlement(session, key.organization_id)
+            remaining = ent.quota.remaining_ms
+            if ent.quota.exhausted or remaining <= 0:
+                await ingest_service.close_open_sessions(
+                    session,
+                    organization_id=key.organization_id,
+                    stream_key_id=key.id,
+                    reason=StreamEndReason.QUOTA_EXHAUSTED,
+                )
+                kicks.extend(
+                    await ingest_nodes.schedule_idle_termination(
+                        session, organization_id=key.organization_id
+                    )
+                )
+                result = SegmentGateOut(stop=True, record_seconds=0)
+            elif await ingest_service.admin_stop_hold(
                 session,
-                key=key,
-                protocol=IngestProtocol.RTMP,
-                remote_ip=None,
-                slot=slot_from_path(path),
-                publisher_connected=True,
-            )
-        except PermissionDeniedError:
-            return SegmentGateOut(stop=True, record_seconds=0)
-        await ingest_nodes.cancel_idle_termination(
-            session, organization_id=key.organization_id
-        )
-        await asr_spot.reconcile(session, ctx.settings)
-        return SegmentGateOut(stop=False, record_seconds=min(300, remaining // 1000))
+                organization_id=key.organization_id,
+                stream_key_id=key.id,
+            ):
+                result = SegmentGateOut(stop=True, record_seconds=0)
+            else:
+                stream = await ingest_service.recording_session_for_gate(
+                    session, key=key, slot=slot_from_path(path)
+                )
+                if stream is None:
+                    result = SegmentGateOut(stop=True, record_seconds=0)
+                else:
+                    await ingest_nodes.cancel_idle_termination(
+                        session, organization_id=key.organization_id
+                    )
+                    await asr_spot.reconcile(session, ctx.settings)
+                    result = SegmentGateOut(
+                        stop=False, record_seconds=min(300, remaining // 1000)
+                    )
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
+    return result
 
 
 @router.post("/ingest/hooks/segment-analysis", response_model=SegmentAnalysisHookOut)
@@ -1292,7 +1306,20 @@ async def segment_analysis_persist(
     diagnostics = body.diagnostics or {}
     spikes = list(diagnostics.get("spikes") or [])
     words = list(body.transcript_words or [])
-    duration_ms = int(diagnostics.get("duration_ms") or 300_000)
+    raw_duration = diagnostics.get("duration_ms")
+    try:
+        reported_ms = int(raw_duration) if raw_duration is not None else 0
+    except (TypeError, ValueError):
+        reported_ms = 0
+    # Moment times are relative to the segment. A broken probe (a few ms on a
+    # multi-megabyte file) must not clip or under-bill that segment.
+    duration_ms = ingest_service.analysis_bill_ms(
+        reported_ms=reported_ms,
+        size_bytes=body.size_bytes,
+        frames=body.frames,
+        remaining_ms=WINDOW_MS,
+        window_ms=WINDOW_MS,
+    ) or WINDOW_MS
     segment_camera = diagnostics.get("camera") if isinstance(diagnostics.get("camera"), dict) else None
     fused = enrich_moments(
         keep_visible_video(
@@ -1346,53 +1373,77 @@ async def segment_analysis_persist(
         from app.models.billing import UsageRecord
         from app.services import entitlements
 
-        charge_key = f"session:{stream.id}:segment:{body.sequence}"
+        # One charge per file. A reused sequence number used to skip the meter
+        # and still insert a fresh batch of highlights.
+        charge_key = ingest_service.usage_charge_key(stream.id, body.storage_key)
         already_billed = (
             await session.execute(
                 sa_select(UsageRecord.id).where(UsageRecord.idempotency_key == charge_key)
             )
         ).scalar_one_or_none()
+        if already_billed is not None:
+            return SegmentAnalysisHookOut(
+                message="ok",
+                moments=0,
+                stream_session_id=stream.id,
+            )
         ent = await entitlements.get_entitlement(session, stream.organization_id)
-        if already_billed is None and (ent.quota.exhausted or ent.quota.remaining_ms <= 0):
+        # Analysis finishing is not the publisher coming back. Reopening the
+        # session here kept a dead live on "En direct" for every new highlight.
+        if ent.quota.exhausted or ent.quota.remaining_ms <= 0:
+            if stream.status in ingest_service.OPEN_SESSION_STATUSES:
+                await ingest_service.close_session(
+                    session, stream, reason=StreamEndReason.QUOTA_EXHAUSTED
+                )
             return SegmentAnalysisHookOut(
                 message="quota_exhausted",
                 moments=0,
                 stream_session_id=stream.id,
             )
-        if stream.status is StreamSessionStatus.COMPLETED:
-            if stream.end_reason is StreamEndReason.QUOTA_EXHAUSTED:
-                resumed = await ingest_service.reopen_quota_paused_session(
-                    session,
-                    organization_id=stream.organization_id,
-                    stream_key_id=stream.stream_key_id,
-                    ingest_node_id=stream.ingest_node_id,
-                )
-                if resumed is not None:
-                    stream = resumed
-            elif stream.end_reason in (
-                StreamEndReason.SIGNAL_LOST,
-                StreamEndReason.PUBLISHER_ENDED,
-            ):
-                resumed = await ingest_service.reopen_publisher_held_session(
-                    session,
-                    organization_id=stream.organization_id,
-                    stream_key_id=stream.stream_key_id,
-                    ingest_node_id=stream.ingest_node_id,
-                )
-                if resumed is not None:
-                    stream = resumed
-        await ingest_service.resume_session(session, stream)
-        ingest_service.clear_reconnect_attempts(stream)
+        bill = ingest_service.analysis_bill_ms(
+            reported_ms=reported_ms,
+            size_bytes=body.size_bytes,
+            frames=body.frames,
+            remaining_ms=ent.quota.remaining_ms,
+            window_ms=WINDOW_MS,
+        )
+        if bill <= 0:
+            return SegmentAnalysisHookOut(
+                message="ok",
+                moments=0,
+                stream_session_id=stream.id,
+            )
         from app.services.onboarding import highlight_min_score_for
 
         min_score = await highlight_min_score_for(session, stream.organization_id)
         before = len(moments)
         moments = [item for item in moments if float(item.score) + 1e-6 >= min_score]
         dropped_score = before - len(moments)
+        kept = [item for item in moments if item.start_ms < bill]
+        dropped_quota = len(moments) - len(kept)
+        moments = kept
+        before_consumed = ent.quota.consumed_ms
+        snapshot = await ingest_service.record_processed_tick(
+            session,
+            stream,
+            processed_ms=bill,
+            media_end_ms=(stream.processed_ms or 0) + bill,
+            idempotency_key=charge_key,
+            touch_liveness=False,
+        )
+        if snapshot.consumed_ms <= before_consumed:
+            return SegmentAnalysisHookOut(
+                message="quota_exhausted" if snapshot.exhausted else "ok",
+                moments=0,
+                stream_session_id=stream.id,
+            )
         analysis_log = _segment_analysis_details(body, moments)
         analysis_log["highlight_min_score"] = min_score
+        analysis_log["billed_ms"] = snapshot.consumed_ms - before_consumed
         if dropped_score:
             analysis_log["dropped_below_min_score"] = dropped_score
+        if dropped_quota:
+            analysis_log["dropped_past_quota"] = dropped_quota
         await persist_segment_analysis(
             session,
             stream=stream,
@@ -1407,21 +1458,12 @@ async def segment_analysis_persist(
             provider=body.provider or "onbox",
             diagnostics=analysis_log,
         )
-        if already_billed is None:
-            heard = int((body.diagnostics or {}).get("duration_ms") or WINDOW_MS)
-            bill = min(heard, WINDOW_MS, ent.quota.remaining_ms)
-            await ingest_service.record_processed_tick(
+        if stream.status in (StreamSessionStatus.LIVE, StreamSessionStatus.PENDING):
+            await ingest_nodes.cancel_idle_termination(
                 session,
-                stream,
-                processed_ms=bill,
-                media_end_ms=(stream.processed_ms or 0) + bill,
-                idempotency_key=charge_key,
+                organization_id=stream.organization_id,
+                node_id=stream.ingest_node_id,
             )
-        await ingest_nodes.cancel_idle_termination(
-            session,
-            organization_id=stream.organization_id,
-            node_id=stream.ingest_node_id,
-        )
         _pipeline_audit(
             session,
             "ingest.segment_analysis",
@@ -1431,8 +1473,9 @@ async def segment_analysis_persist(
             details=analysis_log,
         )
         log.info("ingest.segment_analysis", stream_id=str(stream.id), **analysis_log)
+        outcome = "quota_exhausted" if snapshot.exhausted else "ok"
     return SegmentAnalysisHookOut(
-        message="ok",
+        message=outcome,
         moments=len(moments),
         stream_session_id=body.stream_session_id,
     )
