@@ -37,8 +37,11 @@ ASR_IDLE_SECONDS = 20 * 60
 ASR_START_ATTEMPTS = 3
 # A burst of 3 failures pauses briefly, then the next live segment tries again.
 ASR_RETRY_COOLDOWN_SECONDS = 90
+# Smaller, widely stocked GPUs. Used only after g6f.large misses every subnet.
+ASR_FALLBACK_INSTANCE_TYPES = ("g4dn.xlarge", "g4dn.2xlarge")
 _AMI_CACHE: str | None = None
 _LAST_LAUNCH_ERROR = ""
+_LAST_INSTANCE_TYPE = ""
 
 
 def _hook(settings: Settings) -> str:
@@ -340,14 +343,27 @@ def _terminate(client, instance_ids: list[str]) -> None:
     log.info("asr_spot_terminated", instance_ids=ids)
 
 
+def _instance_types(settings: Settings) -> list[str]:
+    """Configured GPU first, then the smaller types, without duplicates."""
+    primary = (settings.asr_instance_type or "g6f.large").strip() or "g6f.large"
+    ordered = [primary, *ASR_FALLBACK_INSTANCE_TYPES]
+    seen: set[str] = set()
+    types: list[str] = []
+    for name in ordered:
+        if name and name not in seen:
+            seen.add(name)
+            types.append(name)
+    return types
+
+
 def _launch(client, settings: Settings) -> str | None:
-    """Spot only, across the public subnets. Returns the new instance id."""
-    global _LAST_LAUNCH_ERROR
-    from botocore.exceptions import ClientError
+    """Spot only. g6f.large across the subnets, then the smaller GPUs."""
+    global _LAST_LAUNCH_ERROR, _LAST_INSTANCE_TYPE
 
     from app.services.ingest_launcher import AwsSpotLauncher
 
     _LAST_LAUNCH_ERROR = ""
+    _LAST_INSTANCE_TYPE = ""
 
     security_group_id = settings.ingest_ec2_security_group_id or ""
     _open_asr_port(client, security_group_id)
@@ -355,7 +371,7 @@ def _launch(client, settings: Settings) -> str | None:
     launcher = AwsSpotLauncher(settings)
     subnets = launcher._candidate_subnets(client, settings.ingest_ec2_subnet_id or "")
     user_data = user_data_gzip(settings)
-    instance_type = (settings.asr_instance_type or "g6f.large").strip()
+    types = _instance_types(settings)
     capacity = {
         "InsufficientInstanceCapacity",
         "InsufficientFreeAddressesInSubnet",
@@ -363,6 +379,45 @@ def _launch(client, settings: Settings) -> str | None:
         "SpotMaxPriceTooLow",
         "Unsupported",
     }
+    last_error = ""
+    for instance_type in types:
+        launched = _launch_type(
+            client,
+            instance_type=instance_type,
+            subnets=subnets,
+            ami=ami,
+            user_data=user_data,
+            security_group_id=security_group_id,
+            settings=settings,
+            capacity=capacity,
+        )
+        if launched == "fatal":
+            return None
+        if isinstance(launched, str) and launched:
+            return launched
+        last_error = _LAST_LAUNCH_ERROR or last_error
+        if instance_type != types[-1]:
+            log.warning("asr_spot_fallback", instance_type=instance_type, error=last_error)
+    _LAST_LAUNCH_ERROR = last_error or "no_subnet"
+    log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR)
+    return None
+
+
+def _launch_type(
+    client,
+    *,
+    instance_type: str,
+    subnets: list[str],
+    ami: str,
+    user_data: bytes,
+    security_group_id: str,
+    settings: Settings,
+    capacity: set[str],
+) -> str | None:
+    """Try one GPU type in every subnet. 'fatal' stops the whole launch."""
+    global _LAST_LAUNCH_ERROR, _LAST_INSTANCE_TYPE
+    from botocore.exceptions import ClientError
+
     last_error = ""
     for subnet_id in subnets:
         params: dict[str, Any] = {
@@ -411,11 +466,17 @@ def _launch(client, settings: Settings) -> str | None:
             _LAST_LAUNCH_ERROR = code
             if code not in capacity:
                 log.error("asr_spot_launch_failed", code=code, subnet_id=subnet_id)
-                return None
-            log.warning("asr_spot_capacity", code=code, subnet_id=subnet_id)
+                return "fatal"
+            log.warning(
+                "asr_spot_capacity",
+                code=code,
+                subnet_id=subnet_id,
+                instance_type=instance_type,
+            )
             continue
         instance_id = response["Instances"][0]["InstanceId"]
         _LAST_LAUNCH_ERROR = ""
+        _LAST_INSTANCE_TYPE = instance_type
         log.info(
             "asr_spot_launched",
             instance_id=instance_id,
@@ -424,7 +485,6 @@ def _launch(client, settings: Settings) -> str | None:
         )
         return instance_id
     _LAST_LAUNCH_ERROR = last_error or "no_subnet"
-    log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR)
     return None
 
 
@@ -830,5 +890,7 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
         details["error"] = _LAST_LAUNCH_ERROR[:120]
     node.details = details
     if instance_id:
+        if _LAST_INSTANCE_TYPE:
+            node.instance_type = _LAST_INSTANCE_TYPE
         _remember(node, None, instance_id)
     await session.flush()

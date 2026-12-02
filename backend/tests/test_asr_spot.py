@@ -111,6 +111,48 @@ def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     assert isinstance(params["UserData"], bytes)
 
 
+def test_launch_falls_back_to_smaller_gpus_when_g6f_has_no_capacity() -> None:
+    asr_spot._AMI_CACHE = None
+
+    class _NoG6f(_Client):
+        def run_instances(self, **kwargs):
+            if kwargs["InstanceType"] == "g6f.large":
+                raise ClientError(
+                    {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
+                    "RunInstances",
+                )
+            if kwargs["InstanceType"] != "g4dn.xlarge":
+                raise ClientError(
+                    {"Error": {"Code": "Unsupported", "Message": "no"}},
+                    "RunInstances",
+                )
+            self.calls.append(kwargs)
+            return {"Instances": [{"InstanceId": "i-small"}]}
+
+    client = _NoG6f()
+    assert asr_spot._launch(client, _Settings()) == "i-small"
+    assert [call["InstanceType"] for call in client.calls] == ["g4dn.xlarge"]
+    spot = client.calls[0]["InstanceMarketOptions"]
+    assert spot["MarketType"] == "spot"
+    assert "InstanceMarketOptions" in client.calls[0]
+
+
+def test_launch_stops_on_a_hard_error_without_trying_smaller_types() -> None:
+    asr_spot._AMI_CACHE = None
+
+    class _Denied(_Client):
+        def run_instances(self, **kwargs):
+            self.calls.append(kwargs)
+            raise ClientError(
+                {"Error": {"Code": "UnauthorizedOperation", "Message": "no"}},
+                "RunInstances",
+            )
+
+    client = _Denied()
+    assert asr_spot._launch(client, _Settings()) is None
+    assert [call["InstanceType"] for call in client.calls] == ["g6f.large"]
+
+
 def test_three_launch_failures_wait_then_try_again() -> None:
     now = datetime(2026, 6, 1, tzinfo=UTC)
     details = {"start_attempts": 3, "error": "InsufficientInstanceCapacity"}
