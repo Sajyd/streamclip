@@ -737,7 +737,7 @@ class IngestResolveOut(ApiModel):
 class IngestRelayTargetOut(ApiModel):
     """Edge → dedicated push target (polled by the shared ingest node)."""
 
-    status: str  # ready | starting | unavailable
+    status: str  # ready | disconnect
     rtmp_push_url: str | None = None
     message: str
 

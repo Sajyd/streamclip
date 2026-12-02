@@ -1,6 +1,7 @@
 #!/bin/bash
-# Hot-patch shared edge: keep polling relay-target until per-org spot is ready
-# (no 3-minute give-up during EC2 userdata / MediaMTX boot).
+# Hot-patch shared edge: kick OBS when relay-target is not ready.
+# Quota, reconnect exhaustion, and a spot that is not up must not leave OBS
+# showing "connected". An empty API response (blip) does not kick.
 # Usage: INSTANCE_ID=i-xxx REGION=eu-north-1 ./scripts/ssm-patch-edge-relay.sh
 set -euo pipefail
 INSTANCE_ID="${INSTANCE_ID:?set INSTANCE_ID}"
@@ -16,7 +17,8 @@ set -euo pipefail
 
 cat > /usr/local/bin/streamclip-edge-relay <<'RELAY'
 #!/bin/bash
-# Poll until the per-org spot is ready. runOnNotReady kills us on OBS disconnect.
+# Push to the per-org spot only when relay-target is ready.
+# Otherwise kick the OBS publisher so it cannot stay "connected".
 PATH_NAME="$1"
 SAFE=$(echo "$PATH_NAME" | tr '/:' '__')
 mkdir -p /var/run/streamclip
@@ -26,6 +28,38 @@ if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
 fi
 echo $$ > "$PIDFILE"
 trap 'rm -f "$PIDFILE"' EXIT
+
+kick_publisher() {
+  python3 - "$1" <<'PY'
+import json, sys, urllib.request
+name = sys.argv[1]
+
+def get(url):
+    try:
+        with urllib.request.urlopen(url, timeout=3) as resp:
+            return json.load(resp)
+    except Exception:
+        return {}
+
+def post(url):
+    req = urllib.request.Request(url, data=b"{}", method="POST")
+    req.add_header("Content-Type", "application/json")
+    try:
+        urllib.request.urlopen(req, timeout=3).read()
+        return True
+    except Exception:
+        return False
+
+kicked = 0
+conns = get("http://127.0.0.1:9997/v3/rtmpconns/list")
+for item in conns.get("items") or []:
+    if str(item.get("path") or "") == name:
+        if post("http://127.0.0.1:9997/v3/rtmpconns/kick/" + str(item.get("id") or "")):
+            kicked += 1
+print("kicked=" + str(kicked))
+PY
+}
+
 while true; do
 TARGET=""
 ATTEMPT=0
@@ -38,16 +72,18 @@ while true; do
   if [ "$STATUS" = "ready" ] && [ -n "$TARGET" ]; then
     break
   fi
-  # Quota can return when the user subscribes without restarting OBS.
-  if [ "$STATUS" = "unavailable" ] && echo "$RESP" | grep -qiE 'quota|abonnement|subscription|refus'; then
-    echo "relay waiting quota path=$PATH_NAME" >&2
-    sleep 15
+  # API blip: no status parsed. Do not drop OBS on a transient failure.
+  if [ -z "$STATUS" ]; then
+    if [ $((ATTEMPT % 20)) -eq 0 ]; then
+      echo "relay api unreachable path=$PATH_NAME attempt=$ATTEMPT" >&2
+    fi
+    sleep 3
     continue
   fi
-  if [ $((ATTEMPT % 20)) -eq 0 ]; then
-    echo "relay waiting spot path=$PATH_NAME attempt=$ATTEMPT status=$STATUS" >&2
-  fi
-  sleep 3
+  # Quota, reconnect exhausted, spot not ready, or any other refusal.
+  echo "relay disconnect path=$PATH_NAME status=$STATUS" >&2
+  kick_publisher "$PATH_NAME"
+  exit 0
 done
 curl -fsS -X POST -H Content-Type:application/json \
   -H "X-Streamclip-Ingest-Secret: $HOOK" \
@@ -71,14 +107,22 @@ HEARTBEAT=0
 while kill -0 "$FF_PID" 2>/dev/null; do
   sleep 2
   HEARTBEAT=$((HEARTBEAT + 2))
-  # Auth only fires on the first OBS connect. Keep telling the API the
-  # publisher is still here so a stale closer / flap finalize can reopen
-  # the live without waiting for OBS to reconnect.
+  # While the push is healthy, tell the API OBS is still here so a flap
+  # can resume. A refusal (quota, reconnect budget, spot not ready) kicks.
   if [ "$HEARTBEAT" -ge 30 ]; then
     HEARTBEAT=0
-    curl -fsS -G -H "X-Streamclip-Ingest-Secret: $HOOK" \
+    RESP=$(curl -fsS -G -H "X-Streamclip-Ingest-Secret: $HOOK" \
       --data-urlencode "path=$PATH_NAME" --max-time 8 \
-      "$RELAY_URL" >/dev/null 2>&1 || true
+      "$RELAY_URL" || true)
+    STATUS=$(printf '%s' "$RESP" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+    # Same rule as the wait loop: a real refusal drops OBS. An empty body
+    # (API blip) leaves the push alone.
+    if [ -n "$STATUS" ] && [ "$STATUS" != "ready" ]; then
+      echo "relay disconnect during push path=$PATH_NAME status=$STATUS" >&2
+      kill -TERM "$FF_PID" 2>/dev/null || true
+      kick_publisher "$PATH_NAME"
+      exit 0
+    fi
   fi
   CUR=$(sed -n 's/^total_size=//p' "$PROGRESS" 2>/dev/null | tail -1)
   case "$CUR" in

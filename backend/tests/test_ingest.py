@@ -761,9 +761,105 @@ async def test_reconnect_gives_up_after_max_attempts(
         f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
     )
     assert blocked.status_code == 200, blocked.text
-    assert blocked.json()["status"] == "unavailable"
+    assert blocked.json()["status"] == "disconnect"
+    assert blocked.json()["rtmp_push_url"] is None
     sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
     assert sessions[0]["status"] == "completed"
+    playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
+    assert playback.json()["status"] == "offline"
+
+
+async def test_relay_disconnects_when_quota_is_exhausted(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """Quota must drop the publisher. The edge kicks OBS instead of holding it."""
+    account = await register(client, email="ingest-relay-quota@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}/sc_quota"
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={
+                "action": "publish",
+                "path": path,
+                "protocol": "rtmp",
+                "password": secret,
+            },
+            headers=hook,
+        )
+    ).status_code == 200
+
+    async with ctx.db.system_tx() as session:
+        await session.execute(
+            text(
+                "UPDATE usage_periods"
+                " SET consumed_ms = included_ms, exhausted_at = now()"
+                " WHERE organization_id = :org"
+            ),
+            {"org": account.organization_id},
+        )
+
+    blocked = await client.get(
+        f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+    )
+    assert blocked.status_code == 200, blocked.text
+    body = blocked.json()
+    assert body["status"] == "disconnect"
+    assert body["rtmp_push_url"] is None
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "completed"
+    assert sessions[0]["end_reason"] == "quota_exhausted"
+    playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
+    assert playback.json()["status"] == "offline"
+
+
+async def test_relay_disconnects_when_spot_is_not_ready(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """A spot that is not ready must not leave OBS connected or the dashboard live."""
+    from datetime import UTC, datetime
+
+    from app.models.enums import IngestNodeStatus
+    from app.models.media import IngestNode
+
+    account = await register(client, email="ingest-relay-starting@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id = issued["public_id"]
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}/sc_starting"
+    ready = await client.get(
+        f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+    )
+    assert ready.status_code == 200, ready.text
+    assert ready.json()["status"] == "ready"
+
+    async with ctx.db.system_tx() as session:
+        from sqlalchemy import select
+
+        node = (
+            await session.execute(
+                select(IngestNode).where(IngestNode.name == f"dedicated-{account.organization_id}")
+            )
+        ).scalar_one()
+        node.status = IngestNodeStatus.STARTING
+        node.public_hostname = None
+        details = dict(node.details or {})
+        details["starting_since"] = datetime.now(UTC).isoformat()
+        node.details = details
+        await session.flush()
+
+    blocked = await client.get(
+        f"{API}/ingest/hooks/relay-target", params={"path": path}, headers=hook
+    )
+    assert blocked.status_code == 200, blocked.text
+    body = blocked.json()
+    assert body["status"] == "disconnect"
+    assert body["rtmp_push_url"] is None
+    sessions = (await client.get(f"{API}/ingest/sessions", headers=account.headers)).json()["items"]
+    assert sessions[0]["status"] == "completed"
+    assert sessions[0]["end_reason"] == "signal_lost"
     playback = await client.get(f"{API}/ingest/playback", headers=account.headers)
     assert playback.json()["status"] == "offline"
 

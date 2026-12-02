@@ -633,15 +633,17 @@ async def revoke_ingest_key(principal: CurrentPrincipal, ctx: Ctx, meta: Meta) -
 async def list_ingest_sessions(principal: CurrentPrincipal, ctx: Ctx) -> StreamSessionList:
     _require_ingest_keys()
     # system_tx: closing sessions writes status (tenant app role is read-only).
+    kicks: list[ingest_nodes.PublisherKick] = []
     async with ctx.db.system_tx() as session:
         stale = await ingest_service.close_stale_sessions(
             session, organization_id=principal.organization_id
         )
         if stale:
-            await ingest_nodes.schedule_idle_termination(
+            kicks = await ingest_nodes.schedule_idle_termination(
                 session, organization_id=principal.organization_id
             )
         items = await ingest_service.list_recent_sessions(session, principal.organization_id)
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
     return StreamSessionList(items=[_session_out(item) for item in items])
 
 
@@ -802,35 +804,45 @@ async def relay_target(
     ctx: Ctx,
     path: Annotated[str, Query(min_length=1, max_length=255)],
 ) -> IngestRelayTargetOut:
-    """Edge polls this after publisher_ready to learn where to ffmpeg-push."""
+    """Edge polls this while OBS is publishing, to learn where to ffmpeg-push.
+
+    ``ready`` means the dedicated instance is up and the edge may push.
+    ``disconnect`` means OBS must be kicked: quota, reconnect budget, or a
+    spot that is not ready. Leaving the publisher up in those states shows a
+    false "connected" in OBS while the dashboard is not receiving the live.
+    """
     _require_hook_secret(request, ctx)
+
+    def _disconnect(message: str) -> IngestRelayTargetOut:
+        return IngestRelayTargetOut(status="disconnect", rtmp_push_url=None, message=message)
+
+    kicks: list[ingest_nodes.PublisherKick] = []
+
+    def _finish(message: str) -> IngestRelayTargetOut:
+        ingest_nodes.kick_publishers(ctx.settings, kicks)
+        return _disconnect(message)
     public_id = _public_id_from_path(path)
     if public_id is None:
-        return IngestRelayTargetOut(
-            status="unavailable",
-            rtmp_push_url=None,
-            message="Chemin RTMP invalide.",
-        )
+        return _disconnect("Chemin RTMP invalide.")
     async with ctx.db.system_tx() as session:
         key = await ingest_service.find_key_by_public_id(session, public_id)
         if key is None:
-            return IngestRelayTargetOut(
-                status="unavailable",
-                rtmp_push_url=None,
-                message="Clé inconnue.",
-            )
+            return _disconnect("Clé inconnue.")
+        from app.services.ingest_slots import slot_from_path
+
+        live_slot = slot_from_path(path)
         try:
             await ingest_nodes.assert_can_go_live(session, key.organization_id)
-            from app.services.ingest_slots import slot_from_path
-
-            live_slot = slot_from_path(path)
             cap = await ingest_nodes.plan_live_cap(session, key.organization_id)
             if live_slot >= cap:
-                return IngestRelayTargetOut(
-                    status="unavailable",
-                    rtmp_push_url=None,
-                    message="Votre offre n'autorise pas un live de plus.",
+                await ingest_service.close_open_sessions(
+                    session,
+                    organization_id=key.organization_id,
+                    stream_key_id=key.id,
+                    reason=StreamEndReason.ERROR,
+                    slot=live_slot,
                 )
+                return _finish("Votre offre n'autorise pas un live de plus.")
             result = await ingest_nodes.resolve_for_organization(
                 session,
                 ctx.settings,
@@ -838,6 +850,25 @@ async def relay_target(
                 slot=live_slot,
             )
         except PermissionDeniedError as exc:
+            code = getattr(exc, "code", "") or ""
+            reason = {
+                "quota_exhausted": StreamEndReason.QUOTA_EXHAUSTED,
+                "subscription_inactive": StreamEndReason.ACCOUNT_SUSPENDED,
+                "subscription_required": StreamEndReason.ACCOUNT_SUSPENDED,
+            }.get(code, StreamEndReason.ERROR)
+            await ingest_service.close_open_sessions(
+                session,
+                organization_id=key.organization_id,
+                stream_key_id=key.id,
+                reason=reason,
+                slot=None if code == "quota_exhausted" else live_slot,
+            )
+            if code == "quota_exhausted":
+                kicks.extend(
+                    await ingest_nodes.schedule_idle_termination(
+                        session, organization_id=key.organization_id
+                    )
+                )
             _pipeline_audit(
                 session,
                 "ingest.relay_target",
@@ -845,13 +876,34 @@ async def relay_target(
                 stream_id=None,
                 request=request,
                 outcome=AuditOutcome.FAILURE,
-                details={"path": path, "error": "forbidden"},
+                details={"path": path, "error": code or "forbidden", "disconnect": True},
             )
-            return IngestRelayTargetOut(
-                status="unavailable",
-                rtmp_push_url=None,
-                message=str(exc.message) if hasattr(exc, "message") else "Accès refusé.",
+            return _finish(getattr(exc, "message", None) or "Accès refusé.")
+        if result.status != "ready" or not result.rtmp_url:
+            # Spot still booting, lost, or unreachable. Do not keep a live row:
+            # the edge kicks OBS instead of polling with a green "connected".
+            await ingest_service.close_open_sessions(
+                session,
+                organization_id=key.organization_id,
+                stream_key_id=key.id,
+                reason=StreamEndReason.SIGNAL_LOST,
+                slot=live_slot,
             )
+            _pipeline_audit(
+                session,
+                "ingest.relay_target",
+                organization_id=key.organization_id,
+                stream_id=None,
+                request=request,
+                outcome=AuditOutcome.FAILURE,
+                details={
+                    "path": path,
+                    "status": result.status,
+                    "disconnect": True,
+                    "message": result.message,
+                },
+            )
+            return _finish(result.message or "Instance pas prête.")
         try:
             # Edge only polls this while the MediaMTX path is still ready —
             # proof OBS is publishing. Resume flaps and refresh liveness.
@@ -865,11 +917,14 @@ async def relay_target(
                 publisher_connected=True,
             )
         except PermissionDeniedError as exc:
-            return IngestRelayTargetOut(
-                status="unavailable",
-                rtmp_push_url=None,
-                message=getattr(exc, "message", None) or "Live arrêté.",
+            # Reconnect budget spent, or an admin stop. The session stays
+            # closed; the edge must drop OBS so it does not look live.
+            kicks.extend(
+                await ingest_nodes.schedule_idle_termination(
+                    session, organization_id=key.organization_id
+                )
             )
+            return _finish(getattr(exc, "message", None) or "Live arrêté.")
         if opened:
             from app.tasks.queue import enqueue
 
@@ -934,11 +989,14 @@ async def relay_target(
                 rtmp_push_url=push_url,
                 message="Relay prêt.",
             )
-        return IngestRelayTargetOut(
-            status=result.status,
-            rtmp_push_url=None,
-            message=result.message,
+        await ingest_service.close_open_sessions(
+            session,
+            organization_id=key.organization_id,
+            stream_key_id=key.id,
+            reason=StreamEndReason.SIGNAL_LOST,
+            slot=live_slot,
         )
+        return _finish(result.message or "Instance pas prête.")
 
 
 @router.post("/ingest/hooks/event", response_model=IngestEventHookOut)
@@ -957,6 +1015,7 @@ async def mediamtx_event(
     stream_session_id = None
     hook_message = "ok"
     hook_stop = False
+    kicks: list[ingest_nodes.PublisherKick] = []
     async with ctx.db.system_tx() as session:
         key = await ingest_service.find_key_by_public_id(session, public_id)
         if key is None:
@@ -1037,6 +1096,12 @@ async def mediamtx_event(
             await ingest_service.interrupt_session(
                 session, stream, reason=StreamEndReason.PUBLISHER_ENDED
             )
+            if stream.status not in ingest_service.OPEN_SESSION_STATUSES:
+                kicks.extend(
+                    await ingest_nodes.schedule_idle_termination(
+                        session, organization_id=key.organization_id
+                    )
+                )
             await enqueue(
                 session,
                 "ingest.finalize_interrupted",
@@ -1067,6 +1132,11 @@ async def mediamtx_event(
                     await ingest_service.close_session(
                         session, stream, reason=StreamEndReason.QUOTA_EXHAUSTED
                     )
+                    kicks.extend(
+                        await ingest_nodes.schedule_idle_termination(
+                            session, organization_id=key.organization_id
+                        )
+                    )
             else:
                 if stream.status in (
                     StreamSessionStatus.PENDING,
@@ -1091,8 +1161,10 @@ async def mediamtx_event(
             pass
         elif event in ("lost", "signal_lost"):
             await ingest_service.close_session(session, stream, reason=StreamEndReason.SIGNAL_LOST)
-            await ingest_nodes.schedule_idle_termination(
-                session, organization_id=key.organization_id
+            kicks.extend(
+                await ingest_nodes.schedule_idle_termination(
+                    session, organization_id=key.organization_id
+                )
             )
         elif event in ("publisher_ready", "start"):
             await ingest_service.resume_session(session, stream)
@@ -1117,11 +1189,13 @@ async def mediamtx_event(
                 "processed_ms": body.processed_ms,
             },
         )
-        await ingest_nodes.terminate_due_nodes(session, ctx.settings)
+        _terminated, due = await ingest_nodes.terminate_due_nodes(session, ctx.settings)
+        kicks.extend(due)
         # Stall ticks are not a live. Every real publisher event starts Whisper
         # with the first live and refreshes the idle clock when the last one ends.
         if event not in ("processed", "tick"):
             await asr_spot.reconcile(session, ctx.settings)
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
     return IngestEventHookOut(
         message=hook_message, stop=hook_stop, stream_session_id=stream_session_id
     )

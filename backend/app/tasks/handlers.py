@@ -206,9 +206,10 @@ async def finalize_interrupted_live(ctx: AppContext, task: ClaimedTask) -> None:
         await ingest_service.close_session(
             session, stream, reason=StreamEndReason.PUBLISHER_ENDED
         )
-        await ingest_nodes.schedule_idle_termination(
+        kicks = await ingest_nodes.schedule_idle_termination(
             session, organization_id=stream.organization_id
         )
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
 
 
 @task_handler("analysis.segment")
@@ -472,18 +473,24 @@ async def cleanup(ctx: AppContext, _task: ClaimedTask) -> None:
         removed["storage_assets"] = 0
         removed["media_segments"] = 0
 
+    from app.services import ingest_nodes
+
+    kicks: list[ingest_nodes.PublisherKick] = []
     async with ctx.db.system_tx() as session:
         from app.services import ingest as ingest_service
-        from app.services import ingest_nodes
 
         stale = await ingest_service.close_stale_sessions(session)
         orgs = {stream.organization_id for stream in stale}
         for organization_id in orgs:
-            await ingest_nodes.schedule_idle_termination(
-                session, organization_id=organization_id
+            kicks.extend(
+                await ingest_nodes.schedule_idle_termination(
+                    session, organization_id=organization_id
+                )
             )
         removed["stale_sessions"] = len(stale)
-        removed["ingest_spots"] = await ingest_nodes.terminate_due_nodes(session, ctx.settings)
+        terminated, due = await ingest_nodes.terminate_due_nodes(session, ctx.settings)
+        kicks.extend(due)
+        removed["ingest_spots"] = terminated
 
         # Highlights / clips: free=7d, paid longer (plans.clip_retention_days).
         plan_rows = (
@@ -530,4 +537,5 @@ async def cleanup(ctx: AppContext, _task: ClaimedTask) -> None:
         removed["highlights_expired"] = purged_highlights
         removed["clips_retention_tagged"] = purged_clips
 
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
     log.info("maintenance_cleanup", **removed)

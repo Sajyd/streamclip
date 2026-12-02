@@ -694,30 +694,83 @@ async def resolve_for_organization(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class PublisherKick:
+    """OBS publisher to drop because its spot is going away."""
+
+    public_id: str
+    instance_id: str | None = None
+
+
+async def _publisher_kick(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    instance_id: str | None,
+) -> PublisherKick | None:
+    from app.services.ingest import get_active_key
+
+    key = await get_active_key(session, organization_id)
+    if key is None:
+        return None
+    return PublisherKick(public_id=key.public_id, instance_id=instance_id)
+
+
+def kick_publishers(settings: Settings, targets: list[PublisherKick]) -> None:
+    """Drop OBS for each spot that was just disconnected. No-op without AWS."""
+    if not targets or not settings.ingest_launcher_configured:
+        return
+    from app.services.preview_network import kick_obs_publisher
+
+    seen: set[str] = set()
+    for target in targets:
+        if target.public_id in seen:
+            continue
+        seen.add(target.public_id)
+        try:
+            kick_obs_publisher(
+                settings,
+                public_id=target.public_id,
+                dedicated_instance_id=target.instance_id,
+            )
+        except Exception as exc:
+            log.warning(
+                "ingest_obs_kick_failed",
+                public_id=target.public_id,
+                error=str(exc)[:200],
+            )
+
+
 async def schedule_idle_termination(
     session: AsyncSession,
     *,
     organization_id: uuid.UUID,
     margin: timedelta = IDLE_TERMINATE_MARGIN,
-) -> IngestNode | None:
+) -> list[PublisherKick]:
     """After RTMP silence: terminate idle spots once `margin` has elapsed.
 
-    A spot that still has an open live stays up.
+    A spot that still has an open live stays up. Newly drained spots are
+    returned so the caller can kick OBS after the transaction commits.
     """
     busy = await open_node_ids(session, organization_id)
-    marked: IngestNode | None = None
     when = (datetime.now(UTC) + margin).isoformat()
+    kicks: list[PublisherKick] = []
+    changed = False
     for node in await list_active_dedicated_nodes(session, organization_id):
         if node.id in busy or node.status is IngestNodeStatus.TERMINATED:
             continue
+        newly = node.status is not IngestNodeStatus.DRAINING
         details = _details(node)
         details["terminate_after"] = when
         node.details = details
         node.status = IngestNodeStatus.DRAINING
-        marked = node
-    if marked is not None:
+        changed = True
+        if newly:
+            kick = await _publisher_kick(session, organization_id, node.instance_id)
+            if kick is not None:
+                kicks.append(kick)
+    if changed:
         await session.flush()
-    return marked
+    return kicks
 
 
 async def cancel_idle_termination(
@@ -743,8 +796,13 @@ async def cancel_idle_termination(
         await session.flush()
 
 
-async def terminate_due_nodes(session: AsyncSession, settings: Settings) -> int:
-    """Terminate spots whose idle margin has elapsed. Returns count terminated."""
+async def terminate_due_nodes(
+    session: AsyncSession, settings: Settings
+) -> tuple[int, list[PublisherKick]]:
+    """Terminate spots whose idle margin has elapsed.
+
+    Returns the count and the OBS publishers to kick once the transaction commits.
+    """
     now = datetime.now(UTC)
     rows = (
         await session.execute(
@@ -758,6 +816,7 @@ async def terminate_due_nodes(session: AsyncSession, settings: Settings) -> int:
     ).scalars()
     launcher = get_launcher(settings)
     terminated = 0
+    kicks: list[PublisherKick] = []
     for node in rows:
         details = _details(node)
         raw = details.get("terminate_after")
@@ -771,20 +830,31 @@ async def terminate_due_nodes(session: AsyncSession, settings: Settings) -> int:
             when = when.replace(tzinfo=UTC)
         if when > now:
             continue
-        if node.instance_id:
+        instance_id = node.instance_id
+        org_raw = details.get("organization_id")
+        if instance_id:
             try:
-                await launcher.terminate(instance_id=node.instance_id)
+                await launcher.terminate(instance_id=instance_id)
             except Exception as exc:
-                log.error("ingest_spot_terminate_failed", instance_id=node.instance_id, error=str(exc))
+                log.error("ingest_spot_terminate_failed", instance_id=instance_id, error=str(exc))
         node.status = IngestNodeStatus.TERMINATED
         node.terminated_at = now
         node.public_hostname = None
         details.pop("terminate_after", None)
         node.details = details
         terminated += 1
+        if isinstance(org_raw, str):
+            try:
+                org_id = uuid.UUID(org_raw)
+            except ValueError:
+                org_id = None
+            if org_id is not None:
+                kick = await _publisher_kick(session, org_id, instance_id)
+                if kick is not None:
+                    kicks.append(kick)
     if terminated:
         await session.flush()
-    return terminated
+    return terminated, kicks
 
 
 async def mark_node_ready(

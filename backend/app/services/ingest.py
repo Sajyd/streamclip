@@ -44,8 +44,9 @@ OPEN_SESSION_STATUSES = frozenset(
 # (and no publisher_disconnect hook), treat the live as gone — covers abrupt
 # OBS quits where MediaMTX never delivered runOnNotReady.
 # Stall ticks from the segment loop are not media and must not extend this.
-# Relay-target heartbeats (OBS still on the edge) refresh last_media_at so a
-# slow spot boot does not false-close the live.
+# Relay-target heartbeats refresh last_media_at only while the spot is ready
+# and the edge is actually pushing. Quota, reconnect exhaustion, and a spot
+# that is not ready close the session and tell the edge to kick OBS.
 STALE_MEDIA_AFTER = timedelta(minutes=12)
 # After an admin stop, ignore relay/agent republish long enough for the kick
 # to land. A new OBS publish (edge auth, no dedicated node) is still accepted.
@@ -767,6 +768,39 @@ async def close_session(
         connection.disconnect_reason = reason.value
     await session.flush()
     return stream
+
+
+async def close_open_sessions(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    stream_key_id: uuid.UUID,
+    reason: StreamEndReason,
+    slot: int | None = None,
+) -> list[StreamSession]:
+    """Close open lives for this key so the dashboard does not stay on "en direct".
+
+    ``slot`` limits the close to one simultaneous live. ``None`` closes every
+    open session on the key (quota applies to the whole account).
+    """
+    rows = (
+        await session.execute(
+            select(StreamSession).where(
+                StreamSession.organization_id == organization_id,
+                StreamSession.stream_key_id == stream_key_id,
+                StreamSession.status.in_(tuple(OPEN_SESSION_STATUSES)),
+            )
+        )
+    ).scalars()
+    closed: list[StreamSession] = []
+    for stream in rows:
+        if slot is not None:
+            title = stream.title or ""
+            marked = int(title.split(":", 1)[1]) if title.startswith("slot:") else 0
+            if marked != slot:
+                continue
+        closed.append(await close_session(session, stream, reason=reason))
+    return closed
 
 
 async def close_stale_sessions(
