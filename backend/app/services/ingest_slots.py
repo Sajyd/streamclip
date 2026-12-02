@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-SLOT_CAP = 4
+SLOT_CAP = 5
 _LOGIN = re.compile(r"[a-z0-9_]{3,25}")
 
 

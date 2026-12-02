@@ -395,7 +395,7 @@ export function OnboardingWizard({
   /** Clear secret kept only in memory until onboarding ends. */
   const [creds, setCreds] = useState<Creds | null>(null);
   const [liveDetected, setLiveDetected] = useState(initial.live_detected);
-  const slotCount = Math.max(1, Math.min(4, overview.plan.max_concurrent_streams || 1));
+  const slotCount = Math.max(1, Math.min(5, overview.plan.max_concurrent_streams || 1));
   const [channels, setChannels] = useState<string[]>(() => Array.from({ length: slotCount }, () => ""));
   const [modes, setModes] = useState<Array<"rtmp" | "watch">>(() =>
     Array.from({ length: slotCount }, () => "rtmp"),

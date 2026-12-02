@@ -99,6 +99,12 @@ async def test_public_plans_match_the_commercial_offer(client: httpx.AsyncClient
     ]
     free = body["items"][0]
     assert free["max_clips_per_session"] == 3 and free["currency"] == "eur"
+    by_code = {plan["code"]: plan for plan in body["items"]}
+    assert by_code["free"]["max_concurrent_streams"] == 1
+    assert by_code["starter"]["max_concurrent_streams"] == 1
+    assert by_code["creator"]["max_concurrent_streams"] == 1
+    assert by_code["pro"]["max_concurrent_streams"] == 2
+    assert by_code["business"]["max_concurrent_streams"] == 5
 
 
 async def test_new_account_starts_on_the_free_plan(client: httpx.AsyncClient) -> None:

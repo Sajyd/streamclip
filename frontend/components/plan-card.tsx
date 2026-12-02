@@ -13,7 +13,7 @@ function planFeatures(plan: Plan): string[] {
   );
   features.push(
     plan.max_concurrent_streams > 1
-      ? `${plan.max_concurrent_streams} lives simultanés`
+      ? `${plan.max_concurrent_streams} lives à la fois`
       : "1 live à la fois",
   );
   if (plan.clip_retention_days !== null) {
