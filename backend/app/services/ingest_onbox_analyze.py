@@ -2,7 +2,8 @@
 """On-box 5-min segment analysis for the dedicated :8080 agent.
 
 Runs on the EC2 spot with stdlib + boto3 (installed at boot):
-  keyframes at fixed times → shared Whisper spot (word times) → Bedrock GPT-6 Luna →
+  keyframes at fixed times → shared Whisper spot (word times) → Amazon
+  Transcribe fallback (word times, same box) → Bedrock GPT-6 Luna →
   POST moments to the API persist hook.
 
 Deployed as /usr/local/bin/streamclip_onbox_analyze.py alongside the agent.
@@ -20,6 +21,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import uuid
 from array import array
 from pathlib import Path
 from statistics import median
@@ -255,6 +257,12 @@ def _asr_get(url: str, hook: str, timeout: int) -> dict[str, Any] | None:
 
 
 _ASR_ERROR = ""
+# Shared GPU first; short probe when Transcribe can cover the miss.
+_SPOT_LOOKUP_ATTEMPTS = 2
+_SPOT_HEALTH_POLLS = 6
+_SPOT_HEALTH_SLEEP_S = 3
+_TRANSCRIBE_POLL_S = 2
+_TRANSCRIBE_MAX_WAIT_S = 120
 
 
 def _asr_note(reason: str) -> None:
@@ -264,45 +272,84 @@ def _asr_note(reason: str) -> None:
         _log(f"asr_error {reason[:160]}")
 
 
-def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str, Any]]]:
-    """Post WAV to Whisper. Three starts, each waits until /health, then words."""
-    _ = storage_key
-    provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
-    if provider in ("", "none"):
-        _asr_note("skipped_provider")
-        return "", []
-    if not audio:
-        _asr_note("no_audio")
-        return "", []
+def _want_spot(provider: str) -> bool:
+    return provider in ("", "whisper", "bedrock", "voxtral", "transcribe")
+
+
+def _transcribe_fallback_ready(storage_key: str) -> bool:
+    return bool((os.environ.get("S3_BUCKET") or "").strip() and storage_key.strip())
+
+
+def _aws_region() -> str:
+    return _bedrock_region(
+        os.environ.get("AWS_REGION") or os.environ.get("BEDROCK_REGION") or ""
+    )
+
+
+def _words_from_transcribe(payload: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Amazon Transcribe JSON: items[].start_time/end_time in seconds."""
+    results = payload.get("results") if isinstance(payload.get("results"), dict) else {}
+    words: list[dict[str, Any]] = []
+    for item in results.get("items") or []:
+        if str(item.get("type") or "") != "pronunciation":
+            continue
+        alts = item.get("alternatives") or []
+        text = str((alts[0] if alts else {}).get("content") or "").strip()
+        if not text:
+            continue
+        try:
+            start_ms = int(float(item.get("start_time", 0)) * 1000)
+            end_ms = int(float(item.get("end_time", 0)) * 1000)
+        except (TypeError, ValueError):
+            continue
+        words.append({"text": text, "start_ms": start_ms, "end_ms": max(start_ms + 1, end_ms)})
+    transcripts = results.get("transcripts") or []
+    text = ""
+    if transcripts:
+        text = str((transcripts[0] or {}).get("transcript") or "").strip()
+    if not text:
+        text = " ".join(word["text"] for word in words)
+    return text, words
+
+
+def _transcribe_spot(audio: bytes, *, allow_fallback: bool) -> tuple[str, list[dict[str, Any]], str]:
+    """Ask the shared Whisper GPU. Returns (text, words, error)."""
     lookup = _asr_lookup_url()
     hook = os.environ.get("HOOK") or ""
     if not lookup or not hook:
-        _asr_note("no_hook")
-        return "", []
+        return "", [], "no_hook"
+    # With Transcribe ready, one short probe then fall through.
+    attempts = 1 if allow_fallback else _SPOT_LOOKUP_ATTEMPTS
+    polls = 3 if allow_fallback else _SPOT_HEALTH_POLLS
     payload: dict[str, Any] | None = None
     reason = "no_spot"
-    for attempt in range(1, 4):
-        info = _asr_get(lookup, hook, 20) or {}
+    for attempt in range(1, attempts + 1):
+        info = _asr_get(lookup, hook, 12) or {}
         host = str(info.get("url") or "").rstrip("/")
         if not host:
             reason = str(info.get("error") or "no_spot")[:80]
             _log(f"asr_wait attempt={attempt} {reason}")
-            time.sleep(5)
+            time.sleep(2)
             continue
         ready = False
-        for _poll in range(12):
-            if _asr_get(host + "/health", hook, 5):
+        for _poll in range(polls):
+            if _asr_get(host + "/health", hook, 4):
                 ready = True
                 break
-            time.sleep(5)
+            time.sleep(_SPOT_HEALTH_SLEEP_S)
         if not ready:
             reason = "unhealthy"
             _log(f"asr_wait attempt={attempt} unhealthy")
             continue
         try:
             req = urllib.request.Request(  # noqa: S310
-                host + "/transcribe", data=audio, method="POST",
-                headers={"Content-Type": "audio/wav", "X-Streamclip-Ingest-Secret": hook},
+                host + "/transcribe",
+                data=audio,
+                method="POST",
+                headers={
+                    "Content-Type": "audio/wav",
+                    "X-Streamclip-Ingest-Secret": hook,
+                },
             )
             with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
                 payload = json.loads(resp.read().decode() or "{}")
@@ -311,21 +358,122 @@ def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str,
             reason = f"http_{exc.code}"
             _log(f"asr_fail status={exc.code} attempt={attempt}")
             if exc.code in (400, 401):
-                _asr_note(reason)
-                return "", []
+                return "", [], reason
         except Exception as exc:  # noqa: BLE001
             reason = f"err_{type(exc).__name__}"
             _log(f"asr_fail err={exc} attempt={attempt}")
     if not payload:
-        _asr_note(reason)
-        return "", []
+        return "", [], reason
     text, words = _words_from_spot(payload)
     if not text and not words:
-        _asr_note("empty_transcript")
-    else:
-        _asr_note("")
-    _log(f"asr_ok words={len(words)} chars={len(text)} text={_clip(text, 120)}")
-    return text, words
+        return "", [], "empty_transcript"
+    return text, words, ""
+
+
+def _boto3():
+    import boto3  # type: ignore[import-untyped]
+
+    return boto3
+
+
+def _transcribe_aws(storage_key: str) -> tuple[str, list[dict[str, Any]], str]:
+    """Amazon Transcribe on the analysis spot — word timings, no extra GPU."""
+    bucket = (os.environ.get("S3_BUCKET") or "").strip()
+    key = storage_key.strip().lstrip("/")
+    if not bucket or not key:
+        return "", [], "no_s3"
+    try:
+        boto3 = _boto3()
+    except ImportError as exc:
+        return "", [], f"no_boto3:{exc}"
+    region = _aws_region()
+    client = boto3.client("transcribe", region_name=region)
+    job = f"sc-{uuid.uuid4().hex[:16]}"
+    media_format = "mp4" if key.lower().endswith(".mp4") else "wav"
+    uri = f"s3://{bucket}/{key}"
+    try:
+        client.start_transcription_job(
+            TranscriptionJobName=job,
+            Media={"MediaFileUri": uri},
+            MediaFormat=media_format,
+            IdentifyLanguage=True,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _log(f"asr_transcribe_start err={exc}")
+        return "", [], f"transcribe_start:{type(exc).__name__}"
+    deadline = time.time() + _TRANSCRIBE_MAX_WAIT_S
+    status = "IN_PROGRESS"
+    transcript_uri = ""
+    failure = ""
+    while time.time() < deadline:
+        try:
+            row = client.get_transcription_job(TranscriptionJobName=job)
+        except Exception as exc:  # noqa: BLE001
+            _log(f"asr_transcribe_poll err={exc}")
+            return "", [], f"transcribe_poll:{type(exc).__name__}"
+        job_info = (row or {}).get("TranscriptionJob") or {}
+        status = str(job_info.get("TranscriptionJobStatus") or "")
+        if status == "COMPLETED":
+            transcript_uri = str((job_info.get("Transcript") or {}).get("TranscriptFileUri") or "")
+            break
+        if status == "FAILED":
+            failure = str(job_info.get("FailureReason") or "failed")[:120]
+            break
+        time.sleep(_TRANSCRIBE_POLL_S)
+    try:
+        client.delete_transcription_job(TranscriptionJobName=job)
+    except Exception:  # noqa: BLE001
+        pass
+    if status != "COMPLETED" or not transcript_uri:
+        return "", [], failure or (f"transcribe_{status.lower() or 'timeout'}")
+    try:
+        with urllib.request.urlopen(transcript_uri, timeout=60) as resp:  # noqa: S310
+            payload = json.loads(resp.read().decode() or "{}")
+    except Exception as exc:  # noqa: BLE001
+        _log(f"asr_transcribe_fetch err={exc}")
+        return "", [], f"transcribe_fetch:{type(exc).__name__}"
+    text, words = _words_from_transcribe(payload if isinstance(payload, dict) else {})
+    if not text and not words:
+        return "", [], "transcribe_empty"
+    return text, words, ""
+
+
+def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str, Any]]]:
+    """Whisper spot first; if cold, Amazon Transcribe (word timings) from this box."""
+    provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
+    if provider == "none":
+        _asr_note("skipped_provider")
+        return "", []
+    if not audio and not storage_key:
+        _asr_note("no_audio")
+        return "", []
+
+    can_fallback = _transcribe_fallback_ready(storage_key)
+    spot_error = ""
+    if _want_spot(provider) and audio:
+        text, words, spot_error = _transcribe_spot(audio, allow_fallback=can_fallback)
+        if text or words:
+            _asr_note("")
+            _log(
+                f"asr_ok source=spot words={len(words)} chars={len(text)} "
+                f"text={_clip(text, 120)}"
+            )
+            return text, words
+
+    if can_fallback:
+        text, words, aws_error = _transcribe_aws(storage_key)
+        if text or words:
+            _asr_note("")
+            _log(
+                f"asr_ok source=transcribe words={len(words)} chars={len(text)} "
+                f"after={spot_error or 'direct'} text={_clip(text, 120)}"
+            )
+            return text, words
+        _asr_note(aws_error or spot_error or "transcribe_failed")
+        return "", []
+
+    _asr_note(spot_error or "no_spot")
+    return "", []
 
 
 def _parse_camera(raw: Any) -> dict[str, Any]:

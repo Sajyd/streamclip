@@ -495,9 +495,10 @@ def _asr_configured() -> bool:
     provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
     if provider in ("", "none"):
         return False
+    # Shared Whisper GPU and/or Amazon Transcribe fallback (needs S3_BUCKET).
     if provider in ("bedrock", "voxtral", "transcribe", "whisper"):
         return True
-    return bool((os.environ.get("ASR_API_KEY") or "").strip())
+    return bool((os.environ.get("S3_BUCKET") or "").strip())
 
 
 def _analyze_stats() -> dict:

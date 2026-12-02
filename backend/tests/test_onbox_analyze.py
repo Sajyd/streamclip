@@ -144,7 +144,7 @@ def test_analyze_posts_frames_to_luna(monkeypatch, tmp_path: Path) -> None:
     assert payload["posted"] is True
 
 
-def test_transcribe_asks_to_start_at_most_three_times(monkeypatch) -> None:
+def test_transcribe_asks_to_start_at_most_twice_without_s3(monkeypatch) -> None:
     calls = {"asr": 0}
 
     class _Resp:
@@ -169,14 +169,104 @@ def test_transcribe_asks_to_start_at_most_three_times(monkeypatch) -> None:
         return _Resp({"url": "", "error": "retry_wait:InsufficientInstanceCapacity"})
 
     monkeypatch.setenv("ASR_PROVIDER", "whisper")
+    monkeypatch.delenv("S3_BUCKET", raising=False)
     monkeypatch.setenv("EVENT_URL", "https://streamclip.fr/api/v1/ingest/hooks/event")
     monkeypatch.setenv("HOOK", "hook-test")
     monkeypatch.setattr(onbox.time, "sleep", lambda *_a, **_k: None)
     monkeypatch.setattr(onbox.urllib.request, "urlopen", urlopen)
 
     assert onbox.transcribe(b"RIFFwav") == ("", [])
-    assert calls["asr"] == 3
+    assert calls["asr"] == onbox._SPOT_LOOKUP_ATTEMPTS
     assert onbox._ASR_ERROR == "retry_wait:InsufficientInstanceCapacity"
+
+
+def test_transcribe_falls_back_to_aws_when_spot_is_cold(monkeypatch) -> None:
+    seen: dict[str, object] = {"asr_lookups": 0}
+
+    class _Resp:
+        status = 200
+
+        def __init__(self, payload: dict) -> None:
+            self._raw = json.dumps(payload).encode()
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    def urlopen(req, timeout=0):  # noqa: ANN001
+        _ = timeout
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/asr"):
+            seen["asr_lookups"] = int(seen["asr_lookups"]) + 1
+            return _Resp({"url": "", "error": "retry_wait:InsufficientInstanceCapacity"})
+        seen["transcript_url"] = url
+        return _Resp(
+            {
+                "results": {
+                    "transcripts": [{"transcript": "let's go"}],
+                    "items": [
+                        {
+                            "type": "pronunciation",
+                            "start_time": "180.0",
+                            "end_time": "181.0",
+                            "alternatives": [{"content": "go"}],
+                        }
+                    ],
+                }
+            }
+        )
+
+    class _Transcribe:
+        def start_transcription_job(self, **kwargs):
+            seen["start"] = kwargs
+            return {}
+
+        def get_transcription_job(self, **_kwargs):
+            return {
+                "TranscriptionJob": {
+                    "TranscriptionJobStatus": "COMPLETED",
+                    "Transcript": {
+                        "TranscriptFileUri": "https://example.com/transcript.json"
+                    },
+                }
+            }
+
+        def delete_transcription_job(self, **_kwargs):
+            seen["deleted"] = True
+
+    class _Boto3:
+        def client(self, name, region_name=None):
+            seen["client"] = name
+            seen["region"] = region_name
+            return _Transcribe()
+
+    monkeypatch.setenv("ASR_PROVIDER", "whisper")
+    monkeypatch.setenv("S3_BUCKET", "stream-clip")
+    monkeypatch.setenv("AWS_REGION", "eu-north-1")
+    monkeypatch.setenv("EVENT_URL", "https://streamclip.fr/api/v1/ingest/hooks/event")
+    monkeypatch.setenv("HOOK", "hook-test")
+    monkeypatch.setattr(onbox.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(onbox.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(onbox, "_boto3", lambda: _Boto3())
+
+    text, words = onbox.transcribe(
+        b"RIFFwav", "tmp/lives/session/seg_0001.mp4"
+    )
+
+    assert seen["asr_lookups"] == 1
+    assert seen["client"] == "transcribe"
+    assert seen["start"]["Media"]["MediaFileUri"] == (
+        "s3://stream-clip/tmp/lives/session/seg_0001.mp4"
+    )
+    assert seen["deleted"] is True
+    assert text == "let's go"
+    assert words == [{"text": "go", "start_ms": 180_000, "end_ms": 181_000}]
+    assert onbox._ASR_ERROR == ""
 
 
 def test_extract_audio_forces_pcm_wav(monkeypatch, tmp_path: Path) -> None:

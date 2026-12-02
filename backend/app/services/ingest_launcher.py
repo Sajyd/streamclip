@@ -225,10 +225,6 @@ class AwsSpotLauncher:
                 settings.ingest_ec2_region or settings.s3_region or "eu-north-1"
             ),
             "ASR_PROVIDER": (settings.asr_provider or "whisper").strip(),
-            "ASR_API_KEY": (
-                settings.asr_api_key.get_secret_value() if settings.asr_api_key else ""
-            ),
-            "ASR_BASE_URL": (settings.asr_base_url or "").strip(),
             "ASR_MODEL": (
                 settings.asr_model or "Systran/faster-whisper-large-v3-turbo"
             ).strip(),

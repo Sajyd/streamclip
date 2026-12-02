@@ -28,10 +28,10 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
         ingest_api_auth_url = "https://streamclip.fr/api/v1/ingest/hooks/auth"
         ingest_api_event_url = "https://streamclip.fr/api/v1/ingest/hooks/event"
         ingest_hook_secret = _Secret("hook-" + "a" * 40)
-        asr_provider = "groq"
-        asr_api_key = _Secret("gsk_" + "k" * 48)
-        asr_base_url = "https://api.groq.com/openai/v1"
-        asr_model = "whisper-large-v3-turbo"
+        asr_provider = "whisper"
+        asr_api_key = _Secret("")
+        asr_base_url = ""
+        asr_model = "Systran/faster-whisper-large-v3-turbo"
         bedrock_region = "eu-north-1a"
         bedrock_model = "global.openai.gpt-6-luna"
 
@@ -69,5 +69,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     compile(agent, "agent.py", "exec")
     compile(onbox, "onbox.py", "exec")
     assert "/asr" in onbox
-    assert "start_transcription_job" not in onbox
+    assert "_transcribe_aws" in onbox
+    assert "_transcribe_spot" in onbox
+    assert "start_transcription_job" in onbox
     assert "def _supervise_loops" in agent

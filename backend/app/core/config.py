@@ -112,7 +112,8 @@ class Settings(BaseSettings):
 
     # --- ASR / transcription ------------------------------------------------
     # On the ingest spot: whisper (shared g6f spot, word times) | none.
-    # API leftovers: none | console | openai_compatible.
+    # When the shared GPU is cold/capacity-missed, the analysis spot falls
+    # back to Amazon Transcribe on the segment already in S3 (word timings).
     asr_provider: str = "whisper"
     asr_api_key: SecretStr | None = None
     asr_base_url: str = ""
