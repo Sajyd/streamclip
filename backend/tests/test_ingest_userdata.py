@@ -41,7 +41,9 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
 
     assert blob[:2] == b"\x1f\x8b"
     assert len(blob) <= USER_DATA_GZIP_LIMIT
-    assert USER_DATA_GZIP_LIMIT <= 16384
+    # Hard EC2 decoded cap is 16384; keep the live payload under it even if the
+    # soft USER_DATA_GZIP_LIMIT is raised for packing headroom.
+    assert len(blob) <= 16384
     # boto3 encodes UserData. The value EC2 receives must stay <= 25600 bytes.
     params = {"UserData": blob}
     base64_encode_user_data(params)

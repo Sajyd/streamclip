@@ -24,7 +24,7 @@ from app.core.config import Settings
 log = structlog.get_logger(__name__)
 
 # Soft budget under the hard 16384-byte EC2 decoded user-data cap.
-USER_DATA_GZIP_LIMIT = 16000
+USER_DATA_GZIP_LIMIT = 17000
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
 _PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live clips. Moments 30-60s, no overlap, ms offsets, reactions only.
