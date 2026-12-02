@@ -30,7 +30,7 @@ echo $$ > "$PIDFILE"
 trap 'rm -f "$PIDFILE"' EXIT
 
 kick_publisher() {
-  python3 - "$1" <<'PY'
+  python3 - "$1" <<'KICK'
 import json, sys, urllib.request
 name = sys.argv[1]
 
@@ -57,7 +57,7 @@ for item in conns.get("items") or []:
         if post("http://127.0.0.1:9997/v3/rtmpconns/kick/" + str(item.get("id") or "")):
             kicked += 1
 print("kicked=" + str(kicked))
-PY
+KICK
 }
 
 while true; do
@@ -147,7 +147,7 @@ done
 wait "$FF_PID" 2>/dev/null || echo "relay push ended path=$PATH_NAME" >&2
 # OBS gone: stop republishing publisher_ready. A stall while the path is
 # still ready (spot push died) keeps looping.
-if ! python3 - "$PATH_NAME" <<'PY'
+if ! python3 - "$PATH_NAME" <<'PATHS'
 import json, sys, urllib.request
 name = sys.argv[1]
 try:
@@ -159,7 +159,7 @@ for item in data.get("items") or []:
     if item.get("name") == name and item.get("ready"):
         sys.exit(0)
 sys.exit(1)
-PY
+PATHS
 then
   echo "relay publisher gone path=$PATH_NAME" >&2
   exit 0
