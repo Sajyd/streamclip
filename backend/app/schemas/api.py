@@ -594,6 +594,30 @@ class AdminLiveNodeOut(ApiModel):
     analysis_status_url: str | None = None
 
 
+class AdminSpeechSpotOut(ApiModel):
+    """Shared Whisper GPU spot (asr-shared). Platform-wide, not per-org."""
+
+    status: str  # starting | ready | draining | terminated | lost | absent
+    instance_id: str | None = None
+    public_hostname: str | None = None
+    error: str | None = None
+    power: str | None = None
+    launched_at: datetime | None = None
+
+
+class AdminEdgeOut(ApiModel):
+    """Shared MediaMTX edge (OBS front door). Configured host, not a DB node."""
+
+    status: str  # ready | offline
+    host: str | None = None
+    rtmp_url: str | None = None
+
+
+class AdminInfraOut(ApiModel):
+    speech_spot: AdminSpeechSpotOut
+    edge: AdminEdgeOut
+
+
 class LivePlaybackOut(ApiModel):
     """Browser live preview metadata (HLS via dedicated agent; RTMP for VLC)."""
 
@@ -612,6 +636,8 @@ class AdminLiveDetailOut(AdminLiveOut):
     error_code: str | None = None
     error_message: str | None = None
     ingest_node: AdminLiveNodeOut | None = None
+    speech_spot: AdminSpeechSpotOut | None = None
+    edge: AdminEdgeOut | None = None
     pipeline_log: list[AdminLivePipelineEventOut] = []
     tasks: list[AdminLiveTaskOut] = []
     highlights: list[AdminLiveHighlightOut] = []

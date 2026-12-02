@@ -4,13 +4,14 @@ import { Suspense } from "react";
 
 import { stopLiveAction } from "@/app/actions/admin";
 import { StatusBadge } from "@/components/app/admin-analytics";
+import { AdminInfraStatus } from "@/components/app/admin-infra-status";
 import { AdminShell } from "@/components/app/admin-shell";
 import { buttonClasses } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { Card, Skeleton } from "@/components/ui/primitives";
 import { adminFetch, one, requireStaff } from "@/lib/admin";
 import { formatDateTime, formatDuration } from "@/lib/format";
-import type { AdminLiveList } from "@/types/api";
+import type { AdminInfra, AdminLiveList } from "@/types/api";
 
 export const metadata: Metadata = {
   title: "Administration — lives",
@@ -34,7 +35,10 @@ async function Lives({ searchParams }: { searchParams: SearchParams }) {
   if (search) params.set("search", search);
   if (/^[0-9a-f-]{36}$/i.test(cursor)) params.set("cursor", cursor);
 
-  const data = await adminFetch<AdminLiveList>(`/admin/lives?${params}`, token, PATH);
+  const [data, infra] = await Promise.all([
+    adminFetch<AdminLiveList>(`/admin/lives?${params}`, token, PATH),
+    adminFetch<AdminInfra>("/admin/infra", token, PATH),
+  ]);
   const { items, next_cursor: nextCursor } = data;
   const timeZone = me.user.timezone;
   const nextParams = new URLSearchParams();
@@ -55,6 +59,7 @@ async function Lives({ searchParams }: { searchParams: SearchParams }) {
         </Link>
       }
     >
+      <AdminInfraStatus infra={infra} />
       <form action={PATH} className="flex max-w-md gap-2">
         {!activeOnly ? <input type="hidden" name="all" value="1" /> : null}
         <label htmlFor="q" className="sr-only">

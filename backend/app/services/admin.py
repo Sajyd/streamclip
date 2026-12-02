@@ -612,6 +612,57 @@ def _ingest_node_payload(node: Any) -> dict[str, Any] | None:
     }
 
 
+def _speech_spot_payload(node: Any) -> dict[str, Any]:
+    """Shared ASR GPU spot row (asr-shared), or absent when never launched."""
+    if node is None:
+        return {
+            "status": "absent",
+            "instance_id": None,
+            "public_hostname": None,
+            "error": None,
+            "power": None,
+            "launched_at": None,
+        }
+    details = node.details if isinstance(node.details, dict) else {}
+    error = str(details.get("error") or details.get("launch_error") or "").strip() or None
+    power = str(details.get("power") or "").strip() or None
+    return {
+        "status": node.status.value,
+        "instance_id": node.instance_id,
+        "public_hostname": node.public_hostname,
+        "error": error,
+        "power": power,
+        "launched_at": node.launched_at,
+    }
+
+
+def _edge_payload(settings: Any) -> dict[str, Any]:
+    """Shared OBS edge from config (no IngestNode row)."""
+    from app.services.preview_network import edge_preview_host
+
+    return {
+        "status": "ready" if settings.ingest_online else "offline",
+        "host": edge_preview_host(settings),
+        "rtmp_url": settings.edge_rtmp_url,
+    }
+
+
+async def infra_status(ctx: AppContext) -> dict[str, Any]:
+    """Platform ingest infra: speech spot + shared edge."""
+    from app.models.media import IngestNode
+    from app.services.asr_spot import ASR_NODE_NAME
+
+    async with ctx.db.system_tx() as session:
+        speech = await session.scalar(
+            select(IngestNode).where(IngestNode.name == ASR_NODE_NAME)
+        )
+        speech_payload = _speech_spot_payload(speech)
+    return {
+        "speech_spot": speech_payload,
+        "edge": _edge_payload(ctx.settings),
+    }
+
+
 async def get_live(
     ctx: AppContext, live_id: uuid.UUID
 ) -> dict[str, Any] | None:
@@ -640,6 +691,12 @@ async def get_live(
         )
         if node is None and stream.ingest_node_id:
             node = await session.get(IngestNode, stream.ingest_node_id)
+
+        from app.services.asr_spot import ASR_NODE_NAME
+
+        speech_node = await session.scalar(
+            select(IngestNode).where(IngestNode.name == ASR_NODE_NAME)
+        )
 
         events = (
             await session.execute(
@@ -723,7 +780,10 @@ async def get_live(
                 )
             ).scalar_one_or_none()
 
-    host = node.public_hostname if node and node.status.value == "ready" else None
+        ingest_payload = _ingest_node_payload(node)
+        speech_payload = _speech_spot_payload(speech_node)
+        host = node.public_hostname if node and node.status.value == "ready" else None
+
     rtmp_url = ingest_nodes_service.rtmp_url_for_host(host) if host else None
     playback = await playback_service.playback_for_live(ctx, live_id)
 
@@ -745,7 +805,9 @@ async def get_live(
         "created_at": stream.created_at,
         "error_code": stream.error_code,
         "error_message": stream.error_message,
-        "ingest_node": _ingest_node_payload(node),
+        "ingest_node": ingest_payload,
+        "speech_spot": speech_payload,
+        "edge": _edge_payload(ctx.settings),
         "pipeline_log": [
             {
                 "id": e.id,

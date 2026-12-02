@@ -67,7 +67,7 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
         rtmpUrl={detail.rtmp_url}
       />
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-4">
         <Card className="space-y-3 p-5">
           <div className="flex flex-wrap items-center gap-2">
             <StatusBadge status={detail.status} />
@@ -157,6 +157,57 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
             </dl>
           ) : (
             <p className="text-sm text-ink-400">Aucune instance liée.</p>
+          )}
+        </Card>
+
+        <Card className="space-y-3 p-5">
+          <h2 className="text-sm font-medium text-white">Speech spot</h2>
+          {detail.speech_spot ? (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+              <dt className="text-ink-400">Statut</dt>
+              <dd>
+                <StatusBadge status={detail.speech_spot.status} />
+              </dd>
+              <dt className="text-ink-400">Host</dt>
+              <dd className="font-mono text-xs text-ink-100">
+                {detail.speech_spot.public_hostname ?? "—"}
+              </dd>
+              <dt className="text-ink-400">EC2</dt>
+              <dd className="font-mono text-xs text-ink-100">
+                {detail.speech_spot.instance_id ?? "—"}
+              </dd>
+              {detail.speech_spot.power ? (
+                <>
+                  <dt className="text-ink-400">Power</dt>
+                  <dd className="font-mono text-xs text-ink-100">{detail.speech_spot.power}</dd>
+                </>
+              ) : null}
+              {detail.speech_spot.error ? (
+                <ToastOnMount tone="error" message={detail.speech_spot.error} />
+              ) : null}
+            </dl>
+          ) : (
+            <p className="text-sm text-ink-400">Aucune donnée speech spot.</p>
+          )}
+        </Card>
+
+        <Card className="space-y-3 p-5">
+          <h2 className="text-sm font-medium text-white">Edge</h2>
+          {detail.edge ? (
+            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
+              <dt className="text-ink-400">Statut</dt>
+              <dd>
+                <StatusBadge status={detail.edge.status} />
+              </dd>
+              <dt className="text-ink-400">Host</dt>
+              <dd className="font-mono text-xs text-ink-100">{detail.edge.host ?? "—"}</dd>
+              <dt className="text-ink-400">RTMP</dt>
+              <dd className="font-mono text-xs break-all text-ink-100">
+                {detail.edge.rtmp_url ?? "—"}
+              </dd>
+            </dl>
+          ) : (
+            <p className="text-sm text-ink-400">Aucune donnée edge.</p>
           )}
         </Card>
       </div>

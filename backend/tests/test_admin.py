@@ -226,9 +226,24 @@ async def test_admin_analytics_and_directory_endpoints(
     lives = await client.get(f"{API}/admin/lives", headers=admin.headers)
     clips = await client.get(f"{API}/admin/clips", headers=admin.headers)
     exports = await client.get(f"{API}/admin/exports", headers=admin.headers)
+    infra = await client.get(f"{API}/admin/infra", headers=admin.headers)
     assert lives.status_code == 200 and "items" in lives.json()
     assert clips.status_code == 200 and "items" in clips.json()
     assert exports.status_code == 200 and "items" in exports.json()
+    assert infra.status_code == 200
+    infra_body = infra.json()
+    assert infra_body["speech_spot"]["status"] in {
+        "absent",
+        "starting",
+        "ready",
+        "draining",
+        "terminated",
+        "lost",
+    }
+    assert infra_body["edge"]["status"] in {"ready", "offline"}
 
     forbidden = await client.get(f"{API}/admin/analytics", headers=creator.headers)
     assert forbidden.status_code == 403 and error_code(forbidden) == "admin_required"
+    assert (
+        await client.get(f"{API}/admin/infra", headers=creator.headers)
+    ).status_code == 403

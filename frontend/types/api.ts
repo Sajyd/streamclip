@@ -353,6 +353,26 @@ export type LivePlayback = {
   preview_token: string | null;
 };
 
+export type AdminSpeechSpot = {
+  status: string;
+  instance_id: string | null;
+  public_hostname: string | null;
+  error: string | null;
+  power: string | null;
+  launched_at: string | null;
+};
+
+export type AdminEdge = {
+  status: string;
+  host: string | null;
+  rtmp_url: string | null;
+};
+
+export type AdminInfra = {
+  speech_spot: AdminSpeechSpot;
+  edge: AdminEdge;
+};
+
 export type AdminLiveDetail = AdminLive & {
   error_code: string | null;
   error_message: string | null;
@@ -368,6 +388,8 @@ export type AdminLiveDetail = AdminLive & {
     analysis_health_url?: string | null;
     analysis_status_url?: string | null;
   } | null;
+  speech_spot: AdminSpeechSpot | null;
+  edge: AdminEdge | null;
   pipeline_log: Array<{
     id: string;
     occurred_at: string;

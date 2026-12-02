@@ -2,10 +2,11 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { AdminAnalyticsPanel, AdminPeriodSwitcher } from "@/components/app/admin-analytics";
+import { AdminInfraStatus } from "@/components/app/admin-infra-status";
 import { AdminShell } from "@/components/app/admin-shell";
 import { Skeleton } from "@/components/ui/primitives";
 import { adminFetch, one, requireStaff } from "@/lib/admin";
-import type { AdminAnalytics, AdminAnalyticsPeriod } from "@/types/api";
+import type { AdminAnalytics, AdminAnalyticsPeriod, AdminInfra } from "@/types/api";
 
 export const metadata: Metadata = {
   title: "Administration",
@@ -24,7 +25,10 @@ async function Overview({ searchParams }: { searchParams: SearchParams }) {
   const period: AdminAnalyticsPeriod = PERIODS.has(raw as AdminAnalyticsPeriod)
     ? (raw as AdminAnalyticsPeriod)
     : "week";
-  const data = await adminFetch<AdminAnalytics>(`/admin/analytics?period=${period}`, token, PATH);
+  const [data, infra] = await Promise.all([
+    adminFetch<AdminAnalytics>(`/admin/analytics?period=${period}`, token, PATH),
+    adminFetch<AdminInfra>("/admin/infra", token, PATH),
+  ]);
 
   return (
     <AdminShell
@@ -32,6 +36,7 @@ async function Overview({ searchParams }: { searchParams: SearchParams }) {
       description="Indicateurs plateforme : utilisateurs, MRR, lives, clips et exports — filtrables par jour, semaine, mois ou année."
       actions={<AdminPeriodSwitcher period={period} />}
     >
+      <AdminInfraStatus infra={infra} />
       <AdminAnalyticsPanel data={data} timeZone={me.user.timezone} />
     </AdminShell>
   );

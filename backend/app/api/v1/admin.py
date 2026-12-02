@@ -13,6 +13,7 @@ from app.schemas.api import (
     AdminClipOut,
     AdminExportList,
     AdminExportOut,
+    AdminInfraOut,
     AdminLiveDetailOut,
     AdminLiveList,
     AdminLiveOut,
@@ -38,6 +39,12 @@ async def get_analytics(
     period: Annotated[Literal["day", "week", "month", "year"], Query()] = "week",
 ) -> AdminAnalyticsOut:
     return AdminAnalyticsOut(**(await admin_service.analytics(ctx, period=period)))
+
+
+@router.get("/infra", response_model=AdminInfraOut)
+async def get_infra(_staff: Staff, ctx: Ctx) -> AdminInfraOut:
+    """Shared speech spot + edge status for the admin dashboard."""
+    return AdminInfraOut(**(await admin_service.infra_status(ctx)))
 
 
 @router.get("/users", response_model=AdminUserList)

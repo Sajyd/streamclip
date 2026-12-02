@@ -255,9 +255,18 @@ export function StatusBadge({ status }: { status: string }) {
   const tone =
     status === "active" || status === "live" || status === "ready" || status === "available"
       ? ("ok" as const)
-      : status === "suspended" || status === "failed" || status === "past_due"
+      : status === "suspended" ||
+          status === "failed" ||
+          status === "past_due" ||
+          status === "lost" ||
+          status === "offline"
         ? ("danger" as const)
-        : status === "trialing" || status === "pending" || status === "rendering"
+        : status === "trialing" ||
+            status === "pending" ||
+            status === "rendering" ||
+            status === "starting" ||
+            status === "draining" ||
+            status === "interrupted"
           ? ("warn" as const)
           : ("neutral" as const);
   return <Badge tone={tone}>{status}</Badge>;
