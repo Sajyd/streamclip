@@ -44,8 +44,11 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
 - Le JSON words donne start_ms/end_ms de chaque mot. Le JSON frames donne time_ms de chaque image.
-- Place le moment sur les mots de la réaction (un cri, un let's go, un rire, une explosion).
-- S'il n'y a pas de réaction claire: moments: [].
+- words.start_ms et frames.time_ms partagent la même horloge (ms depuis le début de l'extrait).
+- Place le moment sur les mots parlés qui tombent sur ces images.
+- Pour CHAQUE signal audio/chat fourni, tu DOIS produire un moment qui couvre ce time_ms,
+  avec titre accrocheur + description (même si la réaction est surtout sonore ou chat).
+- S'il n'y a ni réaction claire ni signal: moments: [].
 - Score de viralité entre 0 et 1.
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
@@ -106,20 +109,9 @@ def probe_duration_ms(video: Path) -> int | None:
         return None
     try:
         out = subprocess.run(
-            [
-                probe,
-                "-v",
-                "error",
-                "-show_entries",
-                "format=duration",
-                "-of",
-                "default=noprint_wrappers=1:nokey=1",
-                str(video),
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=10,
+            [probe, "-v", "error", "-show_entries", "format=duration",
+             "-of", "csv=p=0", str(video)],
+            capture_output=True, text=True, check=False, timeout=10,
         )
         sec = float((out.stdout or "").strip())
         if out.returncode == 0 and math.isfinite(sec) and sec > 0:
@@ -185,26 +177,26 @@ def extract_frames(video: Path, out_dir: Path) -> list[tuple[Path, int]]:
 
 
 def extract_audio_wav(video: Path, wav: Path) -> bool:
-    ff = _ffmpeg()
-    cmd = [
-        ff,
-        "-y",
-        "-i",
-        str(video),
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        "-c:a",
-        "pcm_s16le",
-        str(wav),
-    ]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if proc.returncode != 0 or not wav.is_file():
-        _log(f"extract_audio_fail rc={proc.returncode} err={(proc.stderr or '')[-300:]}")
+    """Force a 16 kHz mono PCM WAV, including fragmented MP4."""
+    if not video.is_file() or video.stat().st_size < 1000:
+        _log("extract_audio_fail missing")
         return False
-    return True
+    ff = _ffmpeg()
+    head = [
+        ff, "-y", "-nostdin", "-loglevel", "error", "-fflags", "+genpts+discardcorrupt",
+        "-err_detect", "ignore_err", "-analyzeduration", "10000000", "-probesize", "10000000",
+        "-i", str(video),
+    ]
+    tail = ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", str(wav)]
+    for audio_map in ("0:a:0", "0:a?", ""):
+        wav.unlink(missing_ok=True)
+        cmd = head + (["-map", audio_map] if audio_map else []) + tail
+        proc = _run_ffmpeg(cmd, timeout=120)
+        if proc and proc.returncode == 0 and wav.is_file() and wav.stat().st_size > 1000:
+            _log(f"extract_audio_ok bytes={wav.stat().st_size}")
+            return True
+    _log("extract_audio_fail")
+    return False
 
 
 def _words_from_spot(payload: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
@@ -231,66 +223,67 @@ def _asr_lookup_url() -> str:
     return f"{event}/asr" if event else ""
 
 
-def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str, Any]]]:
-    """Shared g6f Whisper spot. Each word has start_ms/end_ms from the segment start.
+def _asr_get(url: str, hook: str, timeout: int) -> dict[str, Any] | None:
+    try:
+        req = urllib.request.Request(  # noqa: S310
+            url, headers={"X-Streamclip-Ingest-Secret": hook}
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310
+            if getattr(resp, "status", 200) != 200:
+                return None
+            return json.loads(resp.read().decode() or "{}")
+    except Exception as exc:  # noqa: BLE001
+        _log(f"asr_wait err={exc}")
+        return None
 
-    The spot is launched with the live and may still be loading the model when
-    the first segment closes, so this retries for a few minutes.
-    """
+
+def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str, Any]]]:
+    """Post WAV to Whisper. Three starts, each waits until /health, then words."""
     _ = storage_key
     provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
     if provider in ("", "none") or not audio:
-        _log("asr_skipped")
+        _log(f"asr_skipped bytes={len(audio) if audio else 0}")
         return "", []
     lookup = _asr_lookup_url()
     hook = os.environ.get("HOOK") or ""
     if not lookup or not hook:
         _log("asr_skipped no_hook")
         return "", []
-    host = ""
     payload: dict[str, Any] | None = None
-    for _try in range(36):
+    for attempt in range(1, 4):
+        host = str((_asr_get(lookup, hook, 20) or {}).get("url") or "").rstrip("/")
         if not host:
-            try:
-                req = urllib.request.Request(
-                    lookup, headers={"X-Streamclip-Ingest-Secret": hook}
-                )
-                with urllib.request.urlopen(req, timeout=10) as resp:  # noqa: S310
-                    host = str(json.loads(resp.read().decode() or "{}").get("url") or "")
-            except Exception as exc:  # noqa: BLE001
-                _log(f"asr_lookup_fail err={exc}")
-        if host:
-            try:
-                req = urllib.request.Request(
-                    host.rstrip("/") + "/transcribe",
-                    data=audio,
-                    method="POST",
-                    headers={
-                        "Content-Type": "audio/wav",
-                        "X-Streamclip-Ingest-Secret": hook,
-                    },
-                )
-                with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
-                    payload = json.loads(resp.read().decode() or "{}")
+            _log(f"asr_wait attempt={attempt} starting")
+            time.sleep(5)
+            continue
+        ready = False
+        for _poll in range(12):
+            if _asr_get(host + "/health", hook, 5):
+                ready = True
                 break
-            except urllib.error.HTTPError as exc:
-                _log(f"asr_fail status={exc.code}")
-                if exc.code in (400, 401):
-                    return "", []
-                host = ""
-            except Exception as exc:  # noqa: BLE001
-                _log(f"asr_fail err={exc}")
-                host = ""
-        time.sleep(5)
+            time.sleep(5)
+        if not ready:
+            _log(f"asr_wait attempt={attempt} unhealthy")
+            continue
+        try:
+            req = urllib.request.Request(  # noqa: S310
+                host + "/transcribe", data=audio, method="POST",
+                headers={"Content-Type": "audio/wav", "X-Streamclip-Ingest-Secret": hook},
+            )
+            with urllib.request.urlopen(req, timeout=600) as resp:  # noqa: S310
+                payload = json.loads(resp.read().decode() or "{}")
+            break
+        except urllib.error.HTTPError as exc:
+            _log(f"asr_fail status={exc.code} attempt={attempt}")
+            if exc.code in (400, 401):
+                return "", []
+        except Exception as exc:  # noqa: BLE001
+            _log(f"asr_fail err={exc} attempt={attempt}")
     if not payload:
         _log("asr_skipped no_spot")
         return "", []
     text, words = _words_from_spot(payload)
-    _log(
-        f"asr_ok words={len(words)} chars={len(text)} "
-        f"first_ms={words[0]['start_ms'] if words else 0} "
-        f"last_ms={words[-1]['end_ms'] if words else 0} text={_clip(text, 240)}"
-    )
+    _log(f"asr_ok words={len(words)} chars={len(text)} text={_clip(text, 120)}")
     return text, words
 
 
@@ -456,6 +449,7 @@ def _luna_timeline(
 ) -> str:
     """JSON clock Luna uses to place a highlight inside the segment."""
     payload = {
+        "clock": "ms_from_segment_start",
         "signals": [
             {"kind": str(item.get("kind") or ""), "time_ms": int(item["time_ms"])}
             for item in (signals or [])[:12]
@@ -524,31 +518,28 @@ def luna_analyze(
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
     signals: list[dict[str, Any]] | None = None,
+    client: Any | None = None,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
     """Call Bedrock GPT-6 Luna. Returns (moments, model_id, diagnostics)."""
     region = _bedrock_region(os.environ.get("BEDROCK_REGION") or "")
     model = _bedrock_model(
         (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip(), region
     )
-    frame_times = [time_ms for _, time_ms in frames]
     diagnostics: dict[str, Any] = {
         "model": model,
         "region": region,
         "frames": len(frames),
-        "frame_times_ms": frame_times,
         "transcript_chars": len(transcript_text),
         "word_count": len(transcript_words),
-        "transcript_preview": _clip(transcript_text, 280),
-        "word_start_ms": transcript_words[0]["start_ms"] if transcript_words else 0,
-        "word_end_ms": transcript_words[-1]["end_ms"] if transcript_words else 0,
+        "transcript_preview": _clip(transcript_text, 160),
         "camera": {"detected": False, "x": 960, "y": 200},
     }
-    try:
-        import boto3  # type: ignore[import-untyped]
-    except ImportError as exc:
-        raise RuntimeError("boto3 required on dedicated box") from exc
-
-    client = boto3.client("bedrock-runtime", region_name=region)
+    if client is None:
+        try:
+            import boto3  # type: ignore[import-untyped]
+        except ImportError as exc:
+            raise RuntimeError("boto3 required on dedicated box") from exc
+        client = boto3.client("bedrock-runtime", region_name=region)
     content = _luna_content(transcript_text, transcript_words, frames, signals)
     response = client.converse(
         modelId=model,
@@ -561,19 +552,13 @@ def luna_analyze(
     diagnostics["stop_reason"] = response.get("stopReason")
     diagnostics["input_tokens"] = usage.get("inputTokens")
     diagnostics["output_tokens"] = usage.get("outputTokens")
-    diagnostics["raw_preview"] = _clip(text, 1200)
-    diagnostics["unique_frames"] = sum(1 for block in content if "image" in block)
+    diagnostics["raw_preview"] = _clip(text, 400)
     try:
         payload = _parse_json(text)
     except json.JSONDecodeError:
         diagnostics["parse_ok"] = False
         diagnostics["empty_reason"] = "invalid_json"
-        _log(
-            "luna_invalid_json "
-            f"stop={diagnostics['stop_reason']} "
-            f"in={diagnostics['input_tokens']} out={diagnostics['output_tokens']} "
-            f"preview={diagnostics['raw_preview'][:400]}"
-        )
+        _log(f"luna_invalid_json preview={diagnostics['raw_preview'][:160]}")
         return [], model, diagnostics
     raw_items = payload.get("moments") or []
     if not isinstance(raw_items, list):
@@ -589,14 +574,7 @@ def luna_analyze(
             continue
         moment = _clamp_moment(item)
         if moment is None:
-            dropped.append(
-                {
-                    "reason": "invalid_range",
-                    "start_ms": item.get("start_ms"),
-                    "end_ms": item.get("end_ms"),
-                    "title": _clip(item.get("title"), 80),
-                }
-            )
+            dropped.append({"reason": "invalid_range"})
             continue
         moments.append(moment)
     kept = _dedupe(moments)
@@ -608,18 +586,12 @@ def luna_analyze(
     diagnostics["dropped"] = dropped[:8]
     diagnostics["dropped_count"] = len(dropped) + (len(moments) - len(kept))
     diagnostics["kept_moments"] = len(kept)
-    if not kept:
-        diagnostics["empty_reason"] = (
-            "all_moments_dropped" if raw_items else "model_returned_no_moments"
-        )
-    else:
-        diagnostics["empty_reason"] = ""
-    _log(
-        "luna_result "
-        f"frames={len(frames)} kept={len(kept)} "
-        f"raw={diagnostics['raw_moments']} reason={diagnostics['empty_reason']} "
-        f"cam={camera['detected']}"
+    diagnostics["empty_reason"] = (
+        ""
+        if kept
+        else ("all_moments_dropped" if raw_items else "model_returned_no_moments")
     )
+    _log(f"luna_result frames={len(frames)} kept={len(kept)} cam={camera['detected']}")
     return kept, model, diagnostics
 
 
@@ -640,6 +612,82 @@ def _attach_words(
     return moments
 
 
+def uncovered_spike_windows(
+    moments: list[dict[str, Any]],
+    spikes: list[dict[str, Any]],
+    duration_ms: int,
+) -> list[dict[str, Any]]:
+    """Loudness/chat peaks Luna did not already cover."""
+    groups: list[dict[str, Any]] = []
+    for spike in sorted(spikes, key=lambda item: int(item["time_ms"])):
+        kind = str(spike.get("kind") or "")
+        if kind not in ("chat", "audio"):
+            continue
+        at = int(spike["time_ms"])
+        if groups and at - int(groups[-1]["time_ms"]) <= 15_000:
+            groups[-1]["kinds"].add(kind)
+        else:
+            groups.append({"time_ms": at, "kinds": {kind}})
+    out: list[dict[str, Any]] = []
+    for group in groups:
+        at = int(group["time_ms"])
+        if any(int(m["start_ms"]) <= at <= int(m["end_ms"]) for m in moments):
+            continue
+        start = max(0, min(at - 30_000, duration_ms - 60_000))
+        end = min(duration_ms, start + 60_000)
+        out.append(
+            {
+                "time_ms": at,
+                "start_ms": start,
+                "end_ms": max(start + 1, end),
+                "kinds": sorted(group["kinds"]),
+            }
+        )
+    return out
+
+
+def label_uncovered_spikes_with_luna(
+    *,
+    moments: list[dict[str, Any]],
+    spikes: list[dict[str, Any]],
+    transcript_text: str,
+    transcript_words: list[dict[str, Any]],
+    frames: list[tuple[Path, int]],
+    duration_ms: int,
+    client: Any | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Second Luna pass so loudness/chat peaks get title, description, words."""
+    windows = uncovered_spike_windows(moments, spikes, duration_ms)
+    meta: dict[str, Any] = {"spike_windows": len(windows), "spike_labeled": 0}
+    if not windows:
+        return moments, meta
+    labeled, _, diag = luna_analyze(
+        transcript_text=transcript_text,
+        transcript_words=transcript_words,
+        frames=frames[:8] if len(frames) > 8 else frames,
+        signals=[
+            {"kind": k, "time_ms": int(w["time_ms"])}
+            for w in windows
+            for k in w["kinds"]
+        ],
+        client=client,
+    )
+    meta["spike_parse_ok"] = bool(diag.get("parse_ok"))
+    for moment in labeled:
+        kinds = sorted(
+            {
+                k
+                for w in windows
+                if int(moment["start_ms"]) <= int(w["time_ms"]) <= int(moment["end_ms"])
+                for k in w["kinds"]
+            }
+        ) or list(windows[0]["kinds"])
+        moment["triggers"] = kinds
+        moment["score"] = max(float(moment["score"]), 0.74 if len(kinds) > 1 else 0.58)
+    meta["spike_labeled"] = len(labeled)
+    return _dedupe(list(moments) + labeled), meta
+
+
 def post_analysis_result(payload: dict[str, Any]) -> bool:
     """POST analysis JSON to the API persist hook (derived from EVENT_URL)."""
     event_url = (os.environ.get("EVENT_URL") or "").strip()
@@ -647,14 +695,12 @@ def post_analysis_result(payload: dict[str, Any]) -> bool:
     if not event_url:
         _log("post_analysis_fail no_event_url")
         return False
-    # .../ingest/hooks/event → .../ingest/hooks/segment-analysis
     if event_url.rstrip("/").endswith("/event"):
         url = event_url.rstrip("/")[: -len("/event")] + "/segment-analysis"
     else:
         url = event_url.rstrip("/") + "/segment-analysis"
     if "ingest_secret=" not in url and hook:
-        sep = "&" if "?" in url else "?"
-        url = f"{url}{sep}ingest_secret={hook}"
+        url = f"{url}{'&' if '?' in url else '?'}ingest_secret={hook}"
     body = json.dumps(payload).encode()
     req = urllib.request.Request(
         url,
@@ -665,25 +711,17 @@ def post_analysis_result(payload: dict[str, Any]) -> bool:
             "X-Streamclip-Ingest-Secret": hook,
         },
     )
-    # The segment is deleted after this returns. Retry while the API or the
-    # path back from the spot is down — the live is still recording.
     for attempt in range(1, 5):
         try:
             with urllib.request.urlopen(req, timeout=60) as resp:  # noqa: S310
-                _log(
-                    f"post_analysis_ok status={resp.status} "
-                    f"seq={payload.get('sequence')} attempt={attempt}"
-                )
+                _log(f"post_analysis_ok seq={payload.get('sequence')} n={attempt}")
                 return True
         except urllib.error.HTTPError as exc:
-            err_body = exc.read()[:400] if exc.fp else b""
-            _log(
-                f"post_analysis_http status={exc.code} attempt={attempt} body={err_body!r}"
-            )
+            _log(f"post_analysis_http status={exc.code} n={attempt}")
             if 400 <= exc.code < 500 and exc.code != 429:
                 return False
         except Exception as exc:  # noqa: BLE001
-            _log(f"post_analysis_fail attempt={attempt} err={exc}")
+            _log(f"post_analysis_fail n={attempt} err={exc}")
         time.sleep(min(8, attempt * 2))
     return False
 
@@ -732,7 +770,7 @@ def analyze_segment_file(
             "frames": 0,
             "transcript_chars": len(transcript_text),
             "word_count": len(words),
-            "transcript_preview": _clip(transcript_text, 280),
+            "transcript_preview": _clip(transcript_text, 120),
             "model": model,
             "camera": {"detected": False, "x": 960, "y": 200},
         }
@@ -744,25 +782,40 @@ def analyze_segment_file(
                     frames=frames,
                     signals=spikes,
                 )
-                moments = _attach_words(moments, words)
                 diagnostics["frames"] = len(frames)
             except Exception as exc:
                 provider = "bedrock_failed"
                 diagnostics["empty_reason"] = "luna_error"
-                diagnostics["error"] = _clip(exc, 400)
+                diagnostics["error"] = _clip(exc, 300)
                 diagnostics["frames"] = len(frames)
                 _log(f"luna_fail seq={sequence} err={exc}")
-        else:
+        elif not spikes:
             provider = "skipped_no_media"
             diagnostics["empty_reason"] = "no_frames_no_transcript"
-            diagnostics["frames"] = 0
             _log(f"skip_no_media seq={sequence} size={size_bytes}")
 
+        if spikes and provider != "skipped_no_media":
+            try:
+                moments, spike_meta = label_uncovered_spikes_with_luna(
+                    moments=moments,
+                    spikes=spikes,
+                    transcript_text=transcript_text,
+                    transcript_words=words,
+                    frames=frames,
+                    duration_ms=duration_ms,
+                )
+                diagnostics.update(spike_meta)
+            except Exception as exc:
+                provider = "bedrock_failed"
+                diagnostics["spike_label_error"] = _clip(exc, 300)
+                _log(f"luna_spike_label_fail seq={sequence} err={exc}")
+
+        moments = _attach_words(moments, words)
+        diagnostics["frames"] = max(int(diagnostics.get("frames") or 0), len(frames))
         diagnostics["duration_ms"] = duration_ms
         diagnostics["spikes"] = [
-            {"kind": item["kind"], "time_ms": item["time_ms"]} for item in spikes[:12]
+            {"kind": s["kind"], "time_ms": s["time_ms"]} for s in spikes[:12]
         ]
-
         payload = {
             "stream_session_id": stream_session_id,
             "sequence": sequence,

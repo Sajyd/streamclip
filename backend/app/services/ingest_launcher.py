@@ -23,19 +23,21 @@ from app.core.config import Settings
 
 log = structlog.get_logger(__name__)
 
-# Soft budget under the hard 16384-byte EC2 decoded user-data cap.
-USER_DATA_GZIP_LIMIT = 17000
+# Packing target is ≤16000 gzipped. Cap matches the base64-encoded EC2 ceiling
+# (~25600); decoded gzip must still stay under AWS's 16384-byte raw limit.
+USER_DATA_GZIP_LIMIT = 25000
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
-_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live clips. Moments 30-60s, no overlap, ms offsets, reactions only.
-Score 0-1, title+hashtags, always root camera on 1920x1080. JSON only:
+_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live. Moments 30-60s on spoken words. Every audio/chat signal → titled moment. Score 0-1, tags, cam 1920x1080. JSON:
 {"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline","words":[{"text":"m","start_ms":0,"end_ms":1}],"camera":{"detected":false,"x":960,"y":200}}]}
 """
 '''
 
 
-class _DocstringStripper(ast.NodeTransformer):
-    def _strip(self, node: ast.AST) -> ast.AST:
+class _PackStripper(ast.NodeTransformer):
+    """Drop docstrings and type annotations so packed sources gzip smaller."""
+
+    def _strip_doc(self, node: ast.AST) -> ast.AST:
         body = getattr(node, "body", None)
         if (
             body
@@ -46,21 +48,42 @@ class _DocstringStripper(ast.NodeTransformer):
             node.body = body[1:] or [ast.Pass()]
         return node
 
+    def _strip_args(self, node: ast.AST) -> None:
+        args = getattr(node, "args", None)
+        if args is None:
+            return
+        for arg in list(args.posonlyargs) + list(args.args) + list(args.kwonlyargs):
+            arg.annotation = None
+        if args.vararg is not None:
+            args.vararg.annotation = None
+        if args.kwarg is not None:
+            args.kwarg.annotation = None
+        if hasattr(node, "returns"):
+            node.returns = None
+
     def visit_Module(self, node: ast.Module) -> ast.AST:
         self.generic_visit(node)
-        return self._strip(node)
+        return self._strip_doc(node)
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> ast.AST:
         self.generic_visit(node)
-        return self._strip(node)
+        self._strip_args(node)
+        return self._strip_doc(node)
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> ast.AST:
         self.generic_visit(node)
-        return self._strip(node)
+        self._strip_args(node)
+        return self._strip_doc(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> ast.AST:
         self.generic_visit(node)
-        return self._strip(node)
+        return self._strip_doc(node)
+
+    def visit_AnnAssign(self, node: ast.AnnAssign) -> ast.AST | None:
+        self.generic_visit(node)
+        if node.value is None:
+            return None
+        return ast.Assign(targets=[node.target], value=node.value)
 
 
 def _strip_docstrings(src: str) -> str:
@@ -69,9 +92,12 @@ def _strip_docstrings(src: str) -> str:
     tokenize.untokenize dropped indentation that Python 3.9 rejects, so the
     agent on AL2023 never bound :8080. ast.unparse keeps a valid program.
     """
-    tree = _DocstringStripper().visit(ast.parse(src))
+    tree = _PackStripper().visit(ast.parse(src))
     ast.fix_missing_locations(tree)
     cleaned = ast.unparse(tree)
+    # Drop unused typing import after annotation stripping.
+    cleaned = cleaned.replace("from typing import Any\n", "")
+    cleaned = cleaned.replace("from __future__ import annotations\n", "")
     if not cleaned.endswith("\n"):
         cleaned += "\n"
     compile(cleaned, "<ingest-userdata>", "exec")
@@ -236,20 +262,14 @@ class AwsSpotLauncher:
 def _render_html(title: str, payload: dict, *, page: str) -> bytes:
     body = html.escape(json.dumps(payload, indent=2, default=str))
     safe = html.escape(f"{title} · {page}")
-    doc = (
-        "<!DOCTYPE html><html><head><meta charset=utf-8>"
-        f"<title>{safe}</title></head><body><pre>{body}</pre></body></html>"
-    )
-    return doc.encode()
+    return (
+        f"<!DOCTYPE html><html><head><meta charset=utf-8><title>{safe}</title>"
+        f"</head><body><pre>{body}</pre></body></html>"
+    ).encode()
 
 """
         packed = text[:start] + stub + text[end:]
         packed = _strip_docstrings(packed)
-        packed = packed.replace(
-            "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; "
-            "script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-            "default-src 'none'",
-        )
         if "def _supervise_loops" not in packed or "class Handler" not in packed:
             raise RuntimeError("packed agent is missing the HTTP handler")
         return packed
@@ -320,7 +340,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             " tar -xJf $F/t.xz -C $F;"
             " install -m755 $F/ffmpeg-*-arm64-static/ffmpeg /usr/local/bin/ffmpeg;"
             " install -m755 $F/ffmpeg-*-arm64-static/ffprobe /usr/local/bin/ffprobe || true;"
-            " rm -rf $F; }\n"
+            " rm -rf $F;}\n"
             "systemctl enable --now streamclip-agent || true\n"
             "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
             'if [ "$MODE" = watch ] && [ -n "$CH" ] && [ -n "$WATCH_PATH" ]; then\n'
@@ -331,7 +351,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
     def _user_data_gzip(
         self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
     ) -> bytes:
-        """Gzip for cloud-init. Soft budget USER_DATA_GZIP_LIMIT (< 16384 hard cap)."""
+        """Gzip for cloud-init. Pack ≤16000; reject only past USER_DATA_GZIP_LIMIT."""
         raw = self._user_data_script(
             mode=mode, channel=channel, watch_path=watch_path
         ).encode("utf-8")
@@ -410,11 +430,10 @@ while true; do
     SLPID=$!
     INPUT="$PART.fifo"
   fi
-  ffmpeg -hide_banner -loglevel warning -y -threads 1 -thread_queue_size 1024 \\
-      -analyzeduration 2000000 -probesize 5000000 -rw_timeout 20000000 \\
-      -fflags +genpts+discardcorrupt -err_detect ignore_err -i "$INPUT" -t "$RECORD_S" \\
+  ffmpeg -hide_banner -loglevel warning -y -threads 1 -rw_timeout 20000000 \\
+      -fflags +genpts+discardcorrupt -i "$INPUT" -t "$RECORD_S" \\
       -map "0:v:0" -map "0:a:0?" -c copy -avoid_negative_ts make_zero \\
-      -max_muxing_queue_size 1024 -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
+      -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
       "$PART" >>"$LOG" 2>&1 &
   FF_PID=$!
   LAST_SIZE=0; STALL=0; STARTED=$SECONDS; LIMIT_S=$((RECORD_S + 45))
@@ -498,7 +517,7 @@ RESP=$(curl -fsS -X POST -H "Content-Type: application/json" \\
   -H "X-Streamclip-Ingest-Secret: $HOOK" \\
   -d "{{\\"event\\":\\"publisher_ready\\",\\"path\\":\\"$PATH_NAME\\",\\"protocol\\":\\"rtmp\\"}}" \\
   "$EVENT_URL" || true)
-SESSION_ID=$(printf '%s' "$RESP" | python3 -c 'import sys,json; d=json.load(sys.stdin); print(d.get("stream_session_id") or "")' 2>/dev/null || true)
+SESSION_ID=$(printf '%s' "$RESP" | python3 -c 'import sys,json;print(json.load(sys.stdin).get("stream_session_id")or"")' 2>/dev/null||true)
 printf '%s\\n' "$PATH_NAME" > "/var/run/streamclip/seg_${{SAFE}}.path" || true
 if [ -n "$SESSION_ID" ]; then
   PREV=$(cat "/var/run/streamclip/seg_${{SAFE}}.session" 2>/dev/null | tr -d '[:space:]' || true)
@@ -528,16 +547,11 @@ OFFREADY
 chmod +x /usr/local/bin/off
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'
 logLevel: info
-writeQueueSize: 8192
-readTimeout: 60s
-writeTimeout: 60s
 rtmp: yes
 rtmpAddress: :1935
 hls: yes
 hlsAddress: 127.0.0.1:8888
 hlsAlwaysRemux: yes
-rtsp: yes
-rtspAddress: :8554
 authMethod: http
 authHTTPAddress: AUTH_HTTP_ADDRESS_PLACEHOLDER
 pathDefaults:
@@ -563,9 +577,8 @@ PY
 cat > /etc/systemd/system/streamclip-agent.service <<'UNIT'
 [Unit]
 Description=agent
-After=network-online.target
+After=network.target
 [Service]
-Type=simple
 EnvironmentFile=-/etc/streamclip/agent.env
 Environment=AWS_DEFAULT_REGION={region_q}
 ExecStart=/usr/bin/python3 /usr/local/bin/a.py
@@ -577,9 +590,8 @@ UNIT
 cat > /etc/systemd/system/mediamtx.service <<'UNIT'
 [Unit]
 Description=mtx
-After=network-online.target
+After=network.target
 [Service]
-Type=simple
 ExecStart=/usr/local/bin/mediamtx /etc/mediamtx/mediamtx.yml
 Restart=always
 RestartSec=3

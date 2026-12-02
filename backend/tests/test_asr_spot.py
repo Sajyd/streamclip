@@ -4,11 +4,18 @@ from __future__ import annotations
 
 import base64
 import gzip
+import uuid
+from datetime import UTC, datetime, timedelta
 
+import pytest
 from botocore.exceptions import ClientError
 from botocore.handlers import base64_encode_user_data
+from sqlalchemy import select
 
+from app.models.enums import IngestNodeStatus, IngestProtocol, StreamSessionStatus
+from app.models.media import IngestNode, StreamSession
 from app.services import asr_spot
+from tests.helpers import register
 
 
 class _Secret:
@@ -79,6 +86,7 @@ def test_asr_user_data_stays_under_the_ec2_cap() -> None:
     assert len(encoded) <= 25600
     assert base64.b64decode(encoded) == blob
     assert "faster-whisper" in script
+    assert "threading.Event" in script
     assert "s3 cp" not in script
     assert "HOOK=" in script
     server = asr_spot._asr_server_source()
@@ -94,7 +102,127 @@ def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     assert len(client.calls) == 1
     params = client.calls[0]
     assert params["InstanceType"] == "g6f.large"
+    spot = params["InstanceMarketOptions"]["SpotOptions"]
     assert params["InstanceMarketOptions"]["MarketType"] == "spot"
+    assert spot["SpotInstanceType"] == "persistent"
+    assert spot["InstanceInterruptionBehavior"] == "stop"
     assert params["NetworkInterfaces"][0]["AssociatePublicIpAddress"] is True
     assert params["NetworkInterfaces"][0]["SubnetId"] == "subnet-b"
     assert isinstance(params["UserData"], bytes)
+
+
+def test_idle_window_is_twenty_minutes() -> None:
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    assert asr_spot.ASR_IDLE_SECONDS == 20 * 60
+    assert asr_spot.ASR_START_ATTEMPTS == 3
+    assert asr_spot._idle_due(None, now) is False
+    assert asr_spot._idle_due(now - timedelta(minutes=19), now) is False
+    assert asr_spot._idle_due(now - timedelta(minutes=20), now) is True
+
+
+class _Fleet:
+    def __init__(self) -> None:
+        self.state = "running"
+        self.instance_id = "i-warm"
+        self.stopped: list[str] = []
+        self.started: list[str] = []
+        self.terminated: list[str] = []
+
+
+def _install_fleet(monkeypatch: pytest.MonkeyPatch, fleet: _Fleet) -> None:
+    def tagged(_client):
+        if not fleet.instance_id:
+            return []
+        ip = "10.0.0.8" if fleet.state == "running" else ""
+        return [
+            {
+                "InstanceId": fleet.instance_id,
+                "State": {"Name": fleet.state},
+                "PrivateIpAddress": ip,
+                "InstanceType": "g6f.large",
+            }
+        ]
+
+    def by_id(_client, instance_id: str):
+        rows = [row for row in tagged(_client) if row["InstanceId"] == instance_id]
+        return rows[0] if rows else None
+
+    def stop(_client, ids: list[str]) -> str:
+        fleet.stopped.extend(ids)
+        fleet.state = "stopped"
+        return "stopped"
+
+    def start(_client, instance_id: str) -> bool:
+        fleet.started.append(instance_id)
+        fleet.state = "pending"
+        return True
+
+    monkeypatch.setattr(asr_spot, "_client", lambda _settings: object())
+    monkeypatch.setattr(asr_spot, "_tagged", tagged)
+    monkeypatch.setattr(asr_spot, "_by_id", by_id)
+    monkeypatch.setattr(asr_spot, "_stop", stop)
+    monkeypatch.setattr(asr_spot, "_start", start)
+    monkeypatch.setattr(asr_spot, "_terminate", lambda _c, ids: fleet.terminated.extend(ids))
+    monkeypatch.setattr(asr_spot, "_launch", lambda _c, _s: "i-new")
+
+
+@pytest.mark.asyncio
+async def test_whisper_stays_through_the_idle_window_then_stops_and_restarts(
+    client, ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await register(client, email="asr-idle@example.com")
+    fleet = _Fleet()
+    _install_fleet(monkeypatch, fleet)
+    settings = _Settings()
+
+    async with ctx.db.system_tx() as session:
+        session.add(
+            StreamSession(
+                id=uuid.uuid4(),
+                organization_id=account.organization_id,
+                status=StreamSessionStatus.LIVE,
+                protocol=IngestProtocol.RTMP,
+                processing_profile="standard",
+            )
+        )
+        await session.flush()
+        await asr_spot._reconcile(session, settings)
+        node = await session.scalar(
+            select(IngestNode).where(IngestNode.name == asr_spot.ASR_NODE_NAME)
+        )
+        assert node is not None
+        assert node.instance_id == "i-warm"
+        assert node.status is IngestNodeStatus.READY
+        assert node.public_hostname == "10.0.0.8"
+        assert fleet.started == []
+
+    async with ctx.db.system_tx() as session:
+        stream = (await session.scalars(select(StreamSession))).one()
+        stream.status = StreamSessionStatus.COMPLETED
+        await session.flush()
+        monkeypatch.setattr(asr_spot, "_idle_due", lambda _since, _now: False)
+        await asr_spot._reconcile(session, settings)
+        node = await session.scalar(
+            select(IngestNode).where(IngestNode.name == asr_spot.ASR_NODE_NAME)
+        )
+        assert node is not None
+        assert node.status is IngestNodeStatus.READY
+        assert node.instance_id == "i-warm"
+        assert fleet.stopped == []
+        assert node.details["idle_since"]
+
+        monkeypatch.setattr(asr_spot, "_idle_due", lambda _since, _now: True)
+        await asr_spot._reconcile(session, settings)
+        await session.refresh(node)
+        assert fleet.stopped == ["i-warm"]
+        assert node.instance_id == "i-warm"
+        assert node.public_hostname is None
+        assert node.status is IngestNodeStatus.TERMINATED
+
+        stream.status = StreamSessionStatus.LIVE
+        await session.flush()
+        await asr_spot._reconcile(session, settings)
+        await session.refresh(node)
+        assert fleet.started == ["i-warm"]
+        assert node.status is IngestNodeStatus.STARTING
+        assert node.instance_id == "i-warm"

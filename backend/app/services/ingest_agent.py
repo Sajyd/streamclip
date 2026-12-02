@@ -551,10 +551,7 @@ def _hook_secret() -> str:
 
 
 def _authorized_preview(handler: BaseHTTPRequestHandler, query: dict[str, list[str]]) -> bool:
-    """Allow HLS proxy with hook secret header/query or API-minted preview token.
-
-    Never requires the user's clear OBS stream secret.
-    """
+    """HLS proxy auth via hook secret or API preview token (not OBS secret)."""
     expected = _hook_secret()
     if not expected:
         return True
@@ -565,10 +562,8 @@ def _authorized_preview(handler: BaseHTTPRequestHandler, query: dict[str, list[s
     if provided and hmac.compare_digest(str(provided), expected):
         return True
     token = (query.get("token") or [None])[0]
-    if not token or not str(token).startswith("pb."):
-        return False
-    parts = str(token).split(".")
-    if len(parts) != 4:
+    parts = str(token or "").split(".")
+    if len(parts) != 4 or not str(token).startswith("pb."):
         return False
     _, public_id, exp_s, sig = parts
     try:
@@ -577,9 +572,8 @@ def _authorized_preview(handler: BaseHTTPRequestHandler, query: dict[str, list[s
         return False
     if exp < int(time.time()):
         return False
-    payload = f"{public_id}:{exp}".encode()
-    expected_sig = hmac.new(expected.encode(), payload, hashlib.sha256).hexdigest()[:32]
-    return hmac.compare_digest(sig, expected_sig)
+    want = hmac.new(expected.encode(), f"{public_id}:{exp}".encode(), hashlib.sha256).hexdigest()[:32]
+    return hmac.compare_digest(sig, want)
 
 
 def _proxy_hls(handler: BaseHTTPRequestHandler, subpath: str) -> None:
@@ -590,26 +584,23 @@ def _proxy_hls(handler: BaseHTTPRequestHandler, subpath: str) -> None:
     try:
         with urllib.request.urlopen(upstream, timeout=20) as resp:  # noqa: S310
             data = resp.read()
-            content_type = resp.headers.get("Content-Type") or "application/octet-stream"
-            handler.send_response(200)
-            handler.send_header("Content-Type", content_type)
-            handler.send_header("Content-Length", str(len(data)))
-            handler.send_header("Cache-Control", "no-store")
-            handler.send_header("Access-Control-Allow-Origin", "*")
-            handler._security_headers()
-            handler.end_headers()
-            handler.wfile.write(data)
+            ctype = resp.headers.get("Content-Type") or "application/octet-stream"
+            code = 200
     except urllib.error.HTTPError as exc:
-        body = exc.read() if exc.fp else b""
-        handler.send_response(exc.code)
-        handler.send_header("Content-Type", exc.headers.get("Content-Type", "text/plain"))
-        handler.send_header("Content-Length", str(len(body)))
-        handler._security_headers()
-        handler.end_headers()
-        handler.wfile.write(body)
+        data = exc.read() if exc.fp else b""
+        ctype = exc.headers.get("Content-Type", "text/plain")
+        code = exc.code
     except Exception as exc:  # noqa: BLE001
         _log(f"hls proxy error path={subpath} err={exc}")
         handler._json(502, {"ok": False, "error": "hls_unavailable"})
+        return
+    handler.send_response(code)
+    handler.send_header("Content-Type", ctype)
+    handler.send_header("Content-Length", str(len(data)))
+    handler.send_header("Cache-Control", "no-store")
+    handler._security_headers()
+    handler.end_headers()
+    handler.wfile.write(data)
 
 
 def _wants_html(handler: BaseHTTPRequestHandler) -> bool:
@@ -620,12 +611,11 @@ def _wants_html(handler: BaseHTTPRequestHandler) -> bool:
     if fmt == "html":
         return True
     accept = (handler.headers.get("Accept") or "").lower()
-    if "text/html" in accept:
-        return True
-    if "application/json" in accept:
-        return False
-    ua = (handler.headers.get("User-Agent") or "").lower()
-    return any(tok in ua for tok in ("mozilla", "chrome", "safari", "edg/"))
+    return "application/json" not in accept and (
+        "text/html" in accept
+        or any(tok in (handler.headers.get("User-Agent") or "").lower()
+               for tok in ("mozilla", "chrome", "safari", "edg/"))
+    )
 
 
 def _render_html(title: str, payload: dict, *, page: str) -> bytes:
@@ -759,11 +749,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("Cache-Control", "no-store")
-        self.send_header(
-            "Content-Security-Policy",
-            "default-src 'none'; style-src 'unsafe-inline'; img-src 'none'; "
-            "script-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
-        )
+        self.send_header("Content-Security-Policy", "default-src 'none'")
 
     def _json(self, code: int, payload: dict) -> None:
         body = json.dumps(payload, separators=(",", ":")).encode()
@@ -864,13 +850,6 @@ class Handler(BaseHTTPRequestHandler):
             )
             return
         self._json(404, {"ok": False, "error": "not_found"})
-
-    def do_PUT(self) -> None:  # noqa: N802
-        self._json(405, {"ok": False, "error": "method_not_allowed"})
-
-    def do_DELETE(self) -> None:  # noqa: N802
-        self._json(405, {"ok": False, "error": "method_not_allowed"})
-
 
 def _supervise_loops() -> None:
     """Bring a dead segment loop back even if nothing is polling /health.

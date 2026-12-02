@@ -12,6 +12,7 @@ from sqlalchemy import select
 from app.context import AppContext
 from app.core import release
 from app.core.ids import uuid7
+from app.models.analysis import HighlightCandidate
 from app.models.enums import IngestProtocol, StreamSessionStatus
 from app.models.media import StreamSession
 from app.models.system import AuditLog
@@ -207,6 +208,10 @@ async def test_persist_and_list_highlights(client: httpx.AsyncClient, ctx: AppCo
             size_bytes=12345,
             moments=moments,
             transcript_text="wow c etait fort",
+            transcript_words=[
+                {"text": "wow", "start_ms": 5_000, "end_ms": 5_300},
+                {"text": "fort", "start_ms": 200_000, "end_ms": 200_400},
+            ],
             frames=12,
             model="us.openai.gpt-6-luna",
             provider="bedrock",
@@ -241,3 +246,14 @@ async def test_persist_and_list_highlights(client: httpx.AsyncClient, ctx: AppCo
     detail = await client.get(f"{API}/highlights/{item['id']}", headers=account.headers)
     assert detail.status_code == 200
     assert detail.json()["hashtags"] == ["#live"]
+
+    async with ctx.db.system_tx() as session:
+        row = (
+            await session.execute(
+                select(HighlightCandidate).where(HighlightCandidate.id == UUID(item["id"]))
+            )
+        ).scalar_one()
+    assert row.score_breakdown["transcript"] == "wow c etait fort"
+    assert row.score_breakdown["words"][0]["text"] == "wow"
+    assert row.verification["transcript_words"][1]["text"] == "fort"
+    assert row.score_breakdown["transcript_words"][1]["start_ms"] == 200_000

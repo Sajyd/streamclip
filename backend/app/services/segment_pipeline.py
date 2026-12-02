@@ -70,6 +70,28 @@ def live_segment_key(session_id: uuid.UUID, sequence: int) -> str:
     return f"tmp/lives/{session_id}/seg_{sequence:04d}.mp4"
 
 
+def _stored_words(words: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Full Whisper timings kept on the highlight. Karaoke uses the moment slice."""
+    clean: list[dict[str, Any]] = []
+    for word in words or []:
+        if not isinstance(word, dict):
+            continue
+        text = str(word.get("text") or "").strip()
+        if not text:
+            continue
+        try:
+            start_ms = int(word["start_ms"])
+            end_ms = int(word["end_ms"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        clean.append(
+            {"text": text[:80], "start_ms": start_ms, "end_ms": max(start_ms + 1, end_ms)}
+        )
+        if len(clean) >= 4000:
+            break
+    return clean
+
+
 def _map_category(raw: str) -> EventCategory:
     key = (raw or "other").strip().lower().replace(" ", "_").replace("-", "_")
     return CATEGORY_MAP.get(key, EventCategory.OTHER)
@@ -148,16 +170,19 @@ async def persist_segment_analysis(
         session.add(window)
         await session.flush()
 
+    stored_text = (transcript_text or "")[:100_000]
+    stored_words = _stored_words(transcript_words)
     window.status = WindowStatus.ANALYZED
-    window.summary = transcript_text[:4000] if transcript_text else None
+    window.summary = stored_text or None
     window.signals = {
         "pipeline": "segment_luna",
         "storage_key": storage_key,
         "segment_url_key": storage_key,
         "frames": frames,
         "moments": len(moments),
-        "transcript_chars": len(transcript_text or ""),
-        "transcript_words": transcript_words or [],
+        "transcript": stored_text,
+        "transcript_chars": len(stored_text),
+        "transcript_words": stored_words,
         "diagnostics": diagnostics or {},
     }
     window.analyzed_at = now
@@ -176,8 +201,9 @@ async def persist_segment_analysis(
         details={
             "moments": moments_to_json(moments),
             "storage_key": storage_key,
-            "transcript_words": transcript_words or [],
-            "transcript_chars": len(transcript_text or ""),
+            "transcript": stored_text,
+            "transcript_words": stored_words,
+            "transcript_chars": len(stored_text),
             "diagnostics": diagnostics or {},
         },
     )
@@ -217,6 +243,8 @@ async def persist_segment_analysis(
                     "virality": moment.score,
                     "hashtags": moment.hashtags,
                     "words": moment.words,
+                    "transcript": stored_text,
+                    "transcript_words": stored_words,
                     "relative_start_ms": moment.start_ms,
                     "relative_end_ms": moment.end_ms,
                     "segment_sequence": sequence,
@@ -226,6 +254,8 @@ async def persist_segment_analysis(
                 verification={
                     "source": "luna",
                     "model": model,
+                    "transcript": stored_text,
+                    "transcript_words": stored_words,
                     "camera": {
                         "detected": moment.camera.detected,
                         "x": moment.camera.x,

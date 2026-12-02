@@ -75,6 +75,7 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - Timestamps relatifs à l'extrait (0 = début des 5 minutes), en millisecondes.
 - Inclus les timings mot à mot couvrant le moment.
+- Pour CHAQUE signal audio/chat fourni, produis un moment qui couvre ce time_ms avec titre + description.
 - Score de viralité entre 0 et 1.
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
@@ -188,18 +189,35 @@ class BedrockLuna:
     ) -> list[ViralMoment]:
         """Send frames (about 1/5s -> ~60 for 5 min) + transcript to GPT-6 Luna."""
         sampled = frame_paths[:max_frames]
+        # Same clock as the on-box path: word timings and frame times are
+        # milliseconds from the start of this 5-minute segment (one frame / 5s).
         content: list[dict[str, Any]] = [
             {
                 "text": (
+                    "Horloge unique: words.start_ms et frames.time_ms sont en "
+                    "millisecondes depuis le debut de l'extrait. Cale chaque moment "
+                    "sur les mots parles.\n"
                     f"Transcription complete ({len(transcript_words)} mots):\n"
                     f"{transcript_text[:12000]}\n\n"
-                    "Mots (echantillon JSON): "
-                    + json.dumps(transcript_words[:400], ensure_ascii=False)
+                    "Mots JSON: "
+                    + json.dumps(
+                        [
+                            {
+                                "text": str(word.get("text") or ""),
+                                "start_ms": int(word.get("start_ms") or 0),
+                                "end_ms": int(word.get("end_ms") or 0),
+                            }
+                            for word in transcript_words[:2000]
+                            if isinstance(word, dict)
+                        ],
+                        ensure_ascii=False,
+                    )
                 )
             }
         ]
-        for path in sampled:
+        for index, path in enumerate(sampled):
             data = path.read_bytes()
+            content.append({"text": f"frame at {index * 5000} ms"})
             content.append(
                 {
                     "image": {

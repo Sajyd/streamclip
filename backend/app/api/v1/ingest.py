@@ -1118,6 +1118,10 @@ async def mediamtx_event(
             },
         )
         await ingest_nodes.terminate_due_nodes(session, ctx.settings)
+        # Stall ticks are not a live. Every real publisher event starts Whisper
+        # with the first live and refreshes the idle clock when the last one ends.
+        if event not in ("processed", "tick"):
+            await asr_spot.reconcile(session, ctx.settings)
     return IngestEventHookOut(
         message=hook_message, stop=hook_stop, stream_session_id=stream_session_id
     )
@@ -1125,9 +1129,13 @@ async def mediamtx_event(
 
 @router.get("/ingest/hooks/asr", response_model=AsrSpotOut)
 async def asr_spot_hook(request: Request, ctx: Ctx) -> AsrSpotOut:
-    """Private URL of the shared Whisper spot. Empty until that spot has an IP."""
+    """Start the shared Whisper spot if a live needs it, then return its URL.
+
+    Empty while the instance is still booting. The ingest box retries this.
+    """
     _require_hook_secret(request, ctx)
     async with ctx.db.system_tx() as session:
+        await asr_spot.reconcile(session, ctx.settings)
         return AsrSpotOut(url=await asr_spot.current_url(session))
 
 
@@ -1177,6 +1185,7 @@ async def segment_gate(
         await ingest_nodes.cancel_idle_termination(
             session, organization_id=key.organization_id
         )
+        await asr_spot.reconcile(session, ctx.settings)
         return SegmentGateOut(stop=False, record_seconds=min(300, remaining // 1000))
 
 

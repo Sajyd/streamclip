@@ -50,7 +50,11 @@ def fuse_moments(
     words: list[dict[str, Any]],
     duration_ms: int,
 ) -> list[dict[str, Any]]:
-    """Loudness and chat are enough. Words are attached when a transcript exists."""
+    """Merge loudness/chat peaks onto Luna moments.
+
+    Title and description always prefer Luna when present. Spike-only windows
+    are a last-resort fallback if the spot could not label them with Luna.
+    """
     groups: list[dict[str, Any]] = []
     for spike in sorted(spikes, key=lambda item: int(item["time_ms"])):
         kind = str(spike.get("kind") or "")
@@ -72,7 +76,15 @@ def fuse_moments(
         )
         if kinds:
             moment["score"] = round(min(1.0, float(moment["score"]) + 0.05 * len(kinds)), 3)
-            moment["triggers"] = kinds
+            existing = [str(item) for item in (moment.get("triggers") or [])]
+            moment["triggers"] = sorted(set(existing + kinds))
+            # Never replace a Luna title/description with a generic spike label.
+            title = str(moment.get("title") or "").strip()
+            if title:
+                moment["title"] = title
+            desc = str(moment.get("description") or "").strip()
+            if desc:
+                moment["description"] = desc
     for group in groups:
         at = int(group["time_ms"])
         if any(int(moment["start_ms"]) <= at <= int(moment["end_ms"]) for moment in moments):
@@ -82,6 +94,7 @@ def fuse_moments(
         start = max(0, end - 60_000)
         quote = _words_in_range(words, start, end)
         kinds = sorted(group["kinds"])
+        # Fallback only — on-box should already have asked Luna for copy.
         title = " ".join(str(word["text"]) for word in quote[:8])[:80]
         if not title:
             title = "Cri" if "audio" in kinds else "Chat"

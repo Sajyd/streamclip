@@ -1,8 +1,10 @@
-"""One shared g6f.large Whisper spot for every live.
+"""One shared g6f.large faster-whisper spot for every live.
 
-It starts while any ingest spot is up and is terminated once the last live
-has finished its idle margin. Spot only: no on-demand fallback. The box is
-not left running between streams.
+The instance starts when the first live on the platform opens and keeps
+serving until none remain. After 20 minutes with no live it is stopped, not
+terminated, so the GPU drivers and the model stay on the volume and the next
+live is a start, not a cold install. Spot only: persistent request, stop on
+interruption, no on-demand fallback.
 
 Audio is posted from the ingest spots to the private IP. A public IP exists
 only so the box can download the model (the subnets have no NAT). Port 8081
@@ -13,7 +15,7 @@ from __future__ import annotations
 
 import gzip
 import shlex
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
@@ -29,11 +31,10 @@ log = structlog.get_logger(__name__)
 
 ASR_NODE_NAME = "asr-shared"
 ASR_PORT = 8081
-_ACTIVE = (
-    IngestNodeStatus.STARTING,
-    IngestNodeStatus.READY,
-    IngestNodeStatus.DRAINING,
-)
+# Inside the 15-30 minute window: long enough for a reconnect, short enough
+# that an idle GPU is not left billing.
+ASR_IDLE_SECONDS = 20 * 60
+ASR_START_ATTEMPTS = 3
 _AMI_CACHE: str | None = None
 
 
@@ -55,9 +56,30 @@ from faster_whisper import WhisperModel
 HOOK = os.environ.get("HOOK") or ""
 MODEL = os.environ.get("ASR_MODEL") or "Systran/faster-whisper-large-v3-turbo"
 _lock = threading.Lock()
-_model = WhisperModel(
-    MODEL, device="cuda", compute_type="int8", cpu_threads=2, num_workers=1
-)
+_ready = threading.Event()
+_model = None
+
+
+def _load():
+    global _model
+    _model = WhisperModel(
+        MODEL, device="cuda", compute_type="int8", cpu_threads=2, num_workers=1
+    )
+    _ready.set()
+
+
+threading.Thread(target=_load, daemon=True).start()
+
+
+def _decode(path, vad):
+    segments, _info = _model.transcribe(
+        path,
+        word_timestamps=True,
+        vad_filter=vad,
+        beam_size=1,
+        condition_on_previous_text=False,
+    )
+    return _words(segments)
 
 
 def _words(segments):
@@ -100,11 +122,15 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.split("?", 1)[0] != "/health":
             self._send(404, {})
             return
-        self._send(200, {"ok": True})
+        ready = _ready.is_set()
+        self._send(200 if ready else 503, {"ok": ready})
 
     def do_POST(self):
         if self.path.split("?", 1)[0] != "/transcribe":
             self._send(404, {})
+            return
+        if not _ready.is_set():
+            self._send(503, {"error": "starting"})
             return
         if not self._allowed():
             return
@@ -120,14 +146,9 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 handle.write(audio)
                 handle.close()
-                segments, _info = _model.transcribe(
-                    path,
-                    word_timestamps=True,
-                    vad_filter=True,
-                    beam_size=1,
-                    condition_on_previous_text=False,
-                )
-                text, words = _words(segments)
+                text, words = _decode(path, True)
+                if not words:
+                    text, words = _decode(path, False)
             finally:
                 if path:
                     try:
@@ -289,7 +310,7 @@ def _tagged(client) -> list[dict[str, Any]]:
             {"Name": "tag:Role", "Values": ["asr"]},
             {
                 "Name": "instance-state-name",
-                "Values": ["pending", "running", "stopping", "shutting-down"],
+                "Values": ["pending", "running", "stopping", "stopped", "shutting-down"],
             },
         ]
     )
@@ -351,7 +372,10 @@ def _launch(client, settings: Settings) -> str | None:
             },
             "InstanceMarketOptions": {
                 "MarketType": "spot",
-                "SpotOptions": {"InstanceInterruptionBehavior": "terminate"},
+                "SpotOptions": {
+                    "SpotInstanceType": "persistent",
+                    "InstanceInterruptionBehavior": "stop",
+                },
             },
             "NetworkInterfaces": [
                 {
@@ -410,9 +434,52 @@ def _by_id(client, instance_id: str) -> dict[str, Any] | None:
     if not reservations or not reservations[0].get("Instances"):
         return None
     instance = reservations[0]["Instances"][0]
-    if _state(instance) in {"pending", "running"}:
+    if _state(instance) in {"pending", "running", "stopping", "stopped"}:
         return instance
     return None
+
+
+def _stop(client, instance_ids: list[str]) -> str:
+    """Stop a persistent spot so the model volume survives. Returns the outcome."""
+    from botocore.exceptions import ClientError
+
+    ids = [item for item in instance_ids if item]
+    if not ids:
+        return "failed"
+    try:
+        client.stop_instances(InstanceIds=ids)
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        # A one-time spot cannot be stopped. Terminate it so the next launch
+        # is a persistent request that can be stopped and started again.
+        if code in {"UnsupportedOperation", "IncorrectSpotRequestState"}:
+            log.warning("asr_spot_stop_unsupported", code=code, instance_ids=ids)
+            _terminate(client, ids)
+            return "terminated"
+        if code == "IncorrectInstanceState":
+            return "stopped"
+        log.warning("asr_spot_stop_failed", code=code, instance_ids=ids)
+        return "failed"
+    log.info("asr_spot_stopped", instance_ids=ids)
+    return "stopped"
+
+
+def _start(client, instance_id: str) -> bool:
+    """Start a stopped spot. IncorrectInstanceState means it is already moving."""
+    from botocore.exceptions import ClientError
+
+    if not instance_id:
+        return False
+    try:
+        client.start_instances(InstanceIds=[instance_id])
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code == "IncorrectInstanceState":
+            return True
+        log.warning("asr_spot_start_failed", code=code, instance_id=instance_id)
+        return False
+    log.info("asr_spot_started", instance_id=instance_id)
+    return True
 
 
 def _private_ip(instance: dict[str, Any]) -> str:
@@ -423,36 +490,70 @@ def _state(instance: dict[str, Any]) -> str:
     return ((instance.get("State") or {}).get("Name") or "").strip()
 
 
-def _grace_open(node: IngestNode, now: datetime) -> bool:
-    """A draining ingest spot still needs Whisper until its idle margin elapses."""
-    if node.status is not IngestNodeStatus.DRAINING:
-        return True
-    details = node.details if isinstance(node.details, dict) else {}
-    raw = details.get("terminate_after")
+def _parse_time(raw: Any) -> datetime | None:
     if not raw:
-        return True
+        return None
     try:
         when = datetime.fromisoformat(str(raw))
     except ValueError:
-        return True
+        return None
     if when.tzinfo is None:
         when = when.replace(tzinfo=UTC)
-    return when > now
+    return when
+
+
+def _idle_due(since: datetime | None, now: datetime) -> bool:
+    """True once the platform has had no live for the idle window."""
+    if since is None:
+        return False
+    return now - since >= timedelta(seconds=ASR_IDLE_SECONDS)
 
 
 async def _asr_needed(session: AsyncSession) -> bool:
-    """True while an ingest spot is up, or still inside its idle margin."""
-    rows = (
-        await session.scalars(
-            select(IngestNode).where(
-                IngestNode.name.startswith("dedicated-"),
-                IngestNode.kind == IngestNodeKind.DEDICATED,
-                IngestNode.status.in_(_ACTIVE),
+    """True while any live on the platform is still open."""
+    from app.models.enums import StreamSessionStatus
+    from app.models.media import StreamSession
+
+    live = await session.scalar(
+        select(StreamSession.id)
+        .where(
+            StreamSession.status.in_(
+                (
+                    StreamSessionStatus.PENDING,
+                    StreamSessionStatus.LIVE,
+                    StreamSessionStatus.INTERRUPTED,
+                    StreamSessionStatus.FINALIZING,
+                )
             )
         )
-    ).all()
-    now = datetime.now(UTC)
-    return any(_grace_open(node, now) for node in rows)
+        .limit(1)
+    )
+    return live is not None
+
+
+def _ensure_node(session: AsyncSession, settings: Settings, node: IngestNode | None) -> IngestNode:
+    if node is not None:
+        return node
+    node = IngestNode(
+        id=uuid7(),
+        name=ASR_NODE_NAME,
+        kind=IngestNodeKind.DEDICATED,
+        status=IngestNodeStatus.STARTING,
+        region=settings.ingest_ec2_region or settings.s3_region or "eu-north-1",
+        instance_type=(settings.asr_instance_type or "g6f.large").strip(),
+        capacity_streams=0,
+        active_streams=0,
+        details={"spot": True, "asr_port": ASR_PORT},
+    )
+    session.add(node)
+    return node
+
+
+def _attempts(details: dict[str, Any]) -> int:
+    try:
+        return int(details.get("start_attempts") or 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def _node(session: AsyncSession) -> IngestNode | None:
@@ -465,6 +566,8 @@ def _remember(node: IngestNode, instance: dict[str, Any] | None, instance_id: st
     now = datetime.now(UTC)
     host = _private_ip(instance) if instance else ""
     state = _state(instance) if instance else "pending"
+    if node.instance_id != instance_id or node.launched_at is None:
+        node.launched_at = now
     node.instance_id = instance_id
     node.instance_type = (instance or {}).get("InstanceType") or node.instance_type
     node.public_hostname = host or None
@@ -472,7 +575,6 @@ def _remember(node: IngestNode, instance: dict[str, Any] | None, instance_id: st
         IngestNodeStatus.READY if state == "running" and host else IngestNodeStatus.STARTING
     )
     node.terminated_at = None
-    node.launched_at = node.launched_at or now
     node.last_heartbeat_at = now
     details = dict(node.details) if isinstance(node.details, dict) else {}
     details["spot"] = True
@@ -508,6 +610,75 @@ async def reconcile(session: AsyncSession, settings: Settings) -> None:
         log.error("asr_spot_reconcile_failed", error=str(exc)[:300])
 
 
+def _details_of(node: IngestNode | None) -> dict[str, Any]:
+    if node is None or not isinstance(node.details, dict):
+        return {}
+    return dict(node.details)
+
+
+async def _park(
+    session: AsyncSession,
+    settings: Settings,
+    client: Any,
+    node: IngestNode | None,
+    running: list[dict[str, Any]],
+    stopped: list[dict[str, Any]],
+    now: datetime,
+) -> None:
+    """Leave the warm spot running through the idle window, then stop it."""
+    import asyncio
+
+    if node is None and not running and not stopped:
+        return
+    node = _ensure_node(session, settings, node)
+    keeper = (running or stopped or [None])[-1]
+    keeper_id = (keeper or {}).get("InstanceId") or node.instance_id or ""
+    extras = [
+        row.get("InstanceId") or ""
+        for row in running + stopped
+        if (row.get("InstanceId") or "") not in {"", keeper_id}
+    ]
+    if extras:
+        await asyncio.to_thread(_terminate, client, extras)
+    details = _details_of(node)
+    if not running:
+        details["power"] = "stopped"
+        details["start_attempts"] = 0
+        details.pop("idle_since", None)
+        node.details = details
+        node.instance_id = keeper_id or None
+        node.public_hostname = None
+        node.status = IngestNodeStatus.TERMINATED
+        node.terminated_at = node.terminated_at or now
+        await session.flush()
+        return
+    since = _parse_time(details.get("idle_since"))
+    if since is None:
+        details["idle_since"] = now.isoformat()
+        details["start_attempts"] = 0
+        details["power"] = "running"
+        node.details = details
+        _remember(node, running[-1], keeper_id)
+        log.info("asr_spot_idle_started", idle_seconds=ASR_IDLE_SECONDS)
+        await session.flush()
+        return
+    if not _idle_due(since, now):
+        return
+    outcome = await asyncio.to_thread(_stop, client, [keeper_id])
+    if outcome == "failed":
+        return
+    details.pop("idle_since", None)
+    details["start_attempts"] = 0
+    details["power"] = outcome
+    node.details = details
+    node.instance_id = None if outcome == "terminated" else keeper_id or None
+    node.public_hostname = None
+    node.status = IngestNodeStatus.TERMINATED
+    node.terminated_at = now
+    await session.flush()
+    log.info("asr_spot_idle_stopped", outcome=outcome, instance_id=node.instance_id)
+
+
 async def _reconcile(session: AsyncSession, settings: Settings) -> None:
     import asyncio
 
@@ -515,62 +686,81 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
     node = await _node(session)
     client = _client(settings)
     instances = await asyncio.to_thread(_tagged, client)
-    running = [row for row in instances if _state(row) in {"pending", "running"}]
-    if node is not None and node.instance_id and node.status in _ACTIVE:
+    if node is not None and node.instance_id:
         known = await asyncio.to_thread(_by_id, client, node.instance_id)
         if known is not None and all(
-            row.get("InstanceId") != known.get("InstanceId") for row in running
+            row.get("InstanceId") != known.get("InstanceId") for row in instances
         ):
-            running.append(known)
+            instances.append(known)
+    now = datetime.now(UTC)
+    running = [row for row in instances if _state(row) in {"pending", "running", "stopping"}]
+    stopped = [row for row in instances if _state(row) == "stopped"]
     if not needed:
-        ids = [row.get("InstanceId") or "" for row in instances]
-        if node is not None and node.instance_id:
-            ids.append(node.instance_id)
-        if ids:
-            await asyncio.to_thread(_terminate, client, list(dict.fromkeys(ids)))
-        if node is not None and node.status is not IngestNodeStatus.TERMINATED:
-            node.status = IngestNodeStatus.TERMINATED
-            node.terminated_at = datetime.now(UTC)
-            node.public_hostname = None
-            node.instance_id = None
-            await session.flush()
+        await _park(session, settings, client, node, running, stopped, now)
         return
-    if not running:
-        instance_id = await asyncio.to_thread(_launch, client, settings)
-        if not instance_id:
-            return
-        if node is None:
-            node = IngestNode(
-                id=uuid7(),
-                name=ASR_NODE_NAME,
-                kind=IngestNodeKind.DEDICATED,
-                status=IngestNodeStatus.STARTING,
-                region=settings.ingest_ec2_region or settings.s3_region or "eu-north-1",
-                instance_type=(settings.asr_instance_type or "g6f.large").strip(),
-                capacity_streams=0,
-                active_streams=0,
-                details={"spot": True, "asr_port": ASR_PORT},
-            )
-            session.add(node)
-        _remember(node, None, instance_id)
+
+    details = _details_of(node)
+    details.pop("idle_since", None)
+    if running:
+        keep = running[-1]
+        extras = [row.get("InstanceId") or "" for row in running[:-1]]
+        extras += [row.get("InstanceId") or "" for row in stopped]
+        if extras:
+            await asyncio.to_thread(_terminate, client, list(dict.fromkeys(extras)))
+        node = _ensure_node(session, settings, node)
+        details["start_attempts"] = 0
+        details["power"] = "running"
+        node.details = details
+        _remember(node, keep, keep.get("InstanceId") or "")
         await session.flush()
         return
-    keep = running[-1]
-    extras = [row.get("InstanceId") or "" for row in running[:-1]]
-    if extras:
-        await asyncio.to_thread(_terminate, client, extras)
-    if node is None:
-        node = IngestNode(
-            id=uuid7(),
-            name=ASR_NODE_NAME,
-            kind=IngestNodeKind.DEDICATED,
-            status=IngestNodeStatus.STARTING,
-            region=settings.ingest_ec2_region or settings.s3_region or "eu-north-1",
-            instance_type=(settings.asr_instance_type or "g6f.large").strip(),
-            capacity_streams=0,
-            active_streams=0,
-            details={"spot": True, "asr_port": ASR_PORT},
-        )
-        session.add(node)
-    _remember(node, keep, keep.get("InstanceId") or "")
+
+    attempts = _attempts(details)
+    if node is not None and node.instance_id and not running and not stopped:
+        # RunInstances succeeded but Describe has not caught up, or the spot
+        # is still moving. A second launch here would start a duplicate.
+        age = now - (node.launched_at or now)
+        if age < timedelta(minutes=3):
+            node.details = details
+            await session.flush()
+            return
+        details["start_attempts"] = attempts + 1
+        attempts = _attempts(details)
+        node.instance_id = None
+    if stopped:
+        keep = stopped[-1]
+        extras = [row.get("InstanceId") or "" for row in stopped[:-1]]
+        if extras:
+            await asyncio.to_thread(_terminate, client, extras)
+        node = _ensure_node(session, settings, node)
+        keeper_id = keep.get("InstanceId") or ""
+        if attempts >= ASR_START_ATTEMPTS:
+            details["power"] = "stopped"
+            node.details = details
+            node.instance_id = keeper_id or node.instance_id
+            log.warning("asr_spot_start_gave_up", attempts=attempts)
+            await session.flush()
+            return
+        started = await asyncio.to_thread(_start, client, keeper_id)
+        if not started:
+            details["start_attempts"] = attempts + 1
+        details["power"] = "starting"
+        node.details = details
+        _remember(node, None, keeper_id)
+        await session.flush()
+        return
+
+    if attempts >= ASR_START_ATTEMPTS:
+        log.warning("asr_spot_launch_gave_up", attempts=attempts)
+        if node is not None:
+            node.details = details
+            await session.flush()
+        return
+    instance_id = await asyncio.to_thread(_launch, client, settings)
+    node = _ensure_node(session, settings, node)
+    details["start_attempts"] = attempts + (0 if instance_id else 1)
+    details["power"] = "starting"
+    node.details = details
+    if instance_id:
+        _remember(node, None, instance_id)
     await session.flush()

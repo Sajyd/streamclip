@@ -62,6 +62,8 @@ def test_transcribe_reads_spot_word_times(monkeypatch) -> None:
     seen: dict[str, object] = {}
 
     class _Resp:
+        status = 200
+
         def __init__(self, payload: dict) -> None:
             self._raw = json.dumps(payload).encode()
 
@@ -79,6 +81,8 @@ def test_transcribe_reads_spot_word_times(monkeypatch) -> None:
         url = req.full_url
         if url.endswith("/asr"):
             return _Resp({"url": "http://10.0.0.8:8081"})
+        if url.endswith("/health"):
+            return _Resp({"ok": True})
         seen["audio"] = req.data
         seen["url"] = url
         return _Resp(
@@ -138,6 +142,61 @@ def test_analyze_posts_frames_to_luna(monkeypatch, tmp_path: Path) -> None:
     assert payload["frames"] == 1
     assert payload["provider"] == "bedrock"
     assert payload["posted"] is True
+
+
+def test_transcribe_asks_to_start_at_most_three_times(monkeypatch) -> None:
+    calls = {"asr": 0}
+
+    class _Resp:
+        status = 200
+
+        def __init__(self, payload: dict) -> None:
+            self._raw = json.dumps(payload).encode()
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    def urlopen(req, timeout=0):  # noqa: ANN001
+        _ = timeout
+        assert req.full_url.endswith("/asr")
+        calls["asr"] += 1
+        return _Resp({"url": ""})
+
+    monkeypatch.setenv("ASR_PROVIDER", "whisper")
+    monkeypatch.setenv("EVENT_URL", "https://streamclip.fr/api/v1/ingest/hooks/event")
+    monkeypatch.setenv("HOOK", "hook-test")
+    monkeypatch.setattr(onbox.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(onbox.urllib.request, "urlopen", urlopen)
+
+    assert onbox.transcribe(b"RIFFwav") == ("", [])
+    assert calls["asr"] == 3
+
+
+def test_extract_audio_forces_pcm_wav(monkeypatch, tmp_path: Path) -> None:
+    video = tmp_path / "seg.mp4"
+    video.write_bytes(b"x" * 2000)
+    seen: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        seen.append(list(cmd))
+        Path(cmd[-1]).write_bytes(b"RIFF" + b"\0" * 2000)
+        return subprocess.CompletedProcess(cmd, returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(onbox, "_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(onbox.subprocess, "run", fake_run)
+
+    assert onbox.extract_audio_wav(video, tmp_path / "audio.wav") is True
+    cmd = seen[0]
+    assert cmd[cmd.index("-c:a") + 1] == "pcm_s16le"
+    assert cmd[cmd.index("-f") + 1] == "wav"
+    assert cmd[cmd.index("-map") + 1] == "0:a:0"
+    assert "-vn" in cmd
 
 
 def test_transcribe_skips_when_provider_is_none(monkeypatch) -> None:
@@ -222,6 +281,132 @@ def test_a_shout_without_a_transcript_is_still_a_moment() -> None:
     assert kept[0]["title"] == "Cri"
     assert kept[0]["triggers"] == ["audio"]
     assert kept[0]["start_ms"] <= 40_000 <= kept[0]["end_ms"]
+
+
+def test_uncovered_spike_windows_skip_luna_coverage() -> None:
+    moments = [
+        {
+            "start_ms": 90_000,
+            "end_ms": 150_000,
+            "score": 0.8,
+            "title": "Luna",
+            "description": "ok",
+            "hashtags": [],
+            "category": "punchline",
+            "words": [],
+            "camera": {"detected": False, "x": 960, "y": 200},
+        }
+    ]
+    windows = onbox.uncovered_spike_windows(
+        moments,
+        [
+            {"kind": "audio", "time_ms": 120_000},
+            {"kind": "chat", "time_ms": 20_000},
+        ],
+        180_000,
+    )
+    assert len(windows) == 1
+    assert windows[0]["kinds"] == ["chat"]
+    assert windows[0]["start_ms"] <= 20_000 <= windows[0]["end_ms"]
+
+
+def test_label_uncovered_spikes_prefers_luna_title_and_transcript_words(
+    tmp_path: Path,
+) -> None:
+    frame = tmp_path / "t000.jpg"
+    frame.write_bytes(b"\xff\xd8" + b"x" * 800)
+    words = [
+        {"text": "let's", "start_ms": 15_000, "end_ms": 15_400},
+        {"text": "go", "start_ms": 15_400, "end_ms": 15_800},
+    ]
+
+    class _Client:
+        def converse(self, **_kwargs):
+            return {
+                "output": {
+                    "message": {
+                        "content": [
+                            {
+                                "text": json.dumps(
+                                    {
+                                        "camera": {
+                                            "detected": True,
+                                            "x": 1500,
+                                            "y": 200,
+                                        },
+                                        "moments": [
+                                            {
+                                                "start_ms": 10_000,
+                                                "end_ms": 70_000,
+                                                "score": 0.81,
+                                                "title": "Let's go monstrueux",
+                                                "description": "Réaction #live",
+                                                "hashtags": ["#live"],
+                                                "category": "reaction",
+                                                "words": [
+                                                    {
+                                                        "text": "inventé",
+                                                        "start_ms": 0,
+                                                        "end_ms": 10,
+                                                    }
+                                                ],
+                                                "camera": {
+                                                    "detected": True,
+                                                    "x": 1500,
+                                                    "y": 200,
+                                                },
+                                            }
+                                        ],
+                                    }
+                                )
+                            }
+                        ]
+                    }
+                },
+                "usage": {"inputTokens": 10, "outputTokens": 20},
+            }
+
+    labeled, meta = onbox.label_uncovered_spikes_with_luna(
+        moments=[],
+        spikes=[{"kind": "audio", "time_ms": 40_000}],
+        transcript_text="let's go",
+        transcript_words=words,
+        frames=[(frame, 0)],
+        duration_ms=120_000,
+        client=_Client(),
+    )
+    assert meta["spike_labeled"] == 1
+    assert len(labeled) == 1
+    assert labeled[0]["title"] == "Let's go monstrueux"
+    assert labeled[0]["description"].startswith("Réaction")
+    assert labeled[0]["triggers"] == ["audio"]
+    attached = onbox._attach_words(labeled, words)
+    assert attached[0]["words"] == words
+
+
+def test_fuse_keeps_luna_title_when_spike_overlaps() -> None:
+    moment = {
+        "start_ms": 10_000,
+        "end_ms": 70_000,
+        "score": 0.7,
+        "title": "Titre Luna",
+        "description": "Desc Luna #live",
+        "hashtags": ["#live"],
+        "category": "punchline",
+        "words": [],
+        "camera": {"detected": False, "x": 960, "y": 200},
+        "triggers": ["audio"],
+    }
+    kept = fuse_moments(
+        [moment],
+        [{"kind": "chat", "time_ms": 40_000}],
+        [{"text": "gg", "start_ms": 30_000, "end_ms": 30_200}],
+        120_000,
+    )
+    assert len(kept) == 1
+    assert kept[0]["title"] == "Titre Luna"
+    assert kept[0]["description"].startswith("Desc Luna")
+    assert kept[0]["triggers"] == ["audio", "chat"]
 
 
 def test_fuse_keeps_a_shout_and_a_chat_burst() -> None:

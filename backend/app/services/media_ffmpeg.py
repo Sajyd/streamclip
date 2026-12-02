@@ -181,22 +181,37 @@ def extract_frames_480p(
 
 
 def extract_audio_wav(video_path: Path, wav_path: Path) -> Path:
+    """Force 16 kHz mono PCM. Retries the audio map so a fragmented MP4 still yields WAV."""
     ffmpeg = require_ffmpeg()
     wav_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
+    head = [
         ffmpeg,
         "-y",
+        "-nostdin",
+        "-fflags",
+        "+genpts+discardcorrupt",
+        "-err_detect",
+        "ignore_err",
+        "-analyzeduration",
+        "10000000",
+        "-probesize",
+        "10000000",
         "-i",
         str(video_path),
-        "-vn",
-        "-ac",
-        "1",
-        "-ar",
-        "16000",
-        str(wav_path),
     ]
-    _run(cmd, label="extract_audio")
-    return wav_path
+    tail = ["-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "wav", str(wav_path)]
+    last = "extract_audio produced no wav"
+    for audio_map in (("0:a:0",), ("0:a?",), ()):
+        wav_path.unlink(missing_ok=True)
+        cmd = head + (["-map", audio_map[0]] if audio_map else []) + tail
+        try:
+            _run(cmd, label="extract_audio")
+        except FFmpegError as exc:
+            last = str(exc)
+            continue
+        if wav_path.is_file() and wav_path.stat().st_size > 1000:
+            return wav_path
+    raise FFmpegError(last)
 
 
 def record_segment_copy(
