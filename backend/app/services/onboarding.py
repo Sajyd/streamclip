@@ -46,6 +46,9 @@ USAGE_OPTIONS = frozenset(
 
 SOFTWARE_OPTIONS = frozenset({"obs", "streamlabs"})
 
+HIGHLIGHT_MIN_SCORES = (0.25, 0.5, 0.75)
+DEFAULT_HIGHLIGHT_MIN_SCORE = 0.25
+
 SOCIAL_PLATFORMS = frozenset({"youtube", "tiktok", "instagram"})
 
 # Map onboarding usage labels onto the analysis ContentCategory enum.
@@ -71,8 +74,20 @@ DEFAULT_ONBOARDING: dict[str, Any] = {
     "ingest_ready": False,
     "premium_choice": None,  # "free" | "premium" | None
     "live_detected": False,
+    "highlight_min_score": DEFAULT_HIGHLIGHT_MIN_SCORE,
     "completed_at": None,
 }
+
+
+def coerce_highlight_min_score(value: Any) -> float:
+    """Only 0.25, 0.5 and 0.75 are settings. Anything else stays at every moment."""
+    try:
+        score = round(float(value), 2)
+    except (TypeError, ValueError):
+        return DEFAULT_HIGHLIGHT_MIN_SCORE
+    if score in HIGHLIGHT_MIN_SCORES:
+        return float(score)
+    return DEFAULT_HIGHLIGHT_MIN_SCORE
 
 
 def normalize(raw: dict[str, Any] | None) -> dict[str, Any]:
@@ -101,6 +116,8 @@ def normalize(raw: dict[str, Any] | None) -> dict[str, Any]:
         data["premium_choice"] = blob["premium_choice"]
     if isinstance(blob.get("live_detected"), bool):
         data["live_detected"] = blob["live_detected"]
+    if "highlight_min_score" in blob:
+        data["highlight_min_score"] = coerce_highlight_min_score(blob.get("highlight_min_score"))
     if isinstance(blob.get("completed_at"), str):
         data["completed_at"] = blob["completed_at"]
     return data
@@ -160,6 +177,20 @@ async def save_onboarding(
         updated["premium_choice"] = patch["premium_choice"]
     if "live_detected" in patch and isinstance(patch["live_detected"], bool):
         updated["live_detected"] = patch["live_detected"]
+    if "highlight_min_score" in patch:
+        updated["highlight_min_score"] = coerce_highlight_min_score(patch["highlight_min_score"])
+        row = (
+            await session.execute(
+                select(OrganizationSettings).where(
+                    OrganizationSettings.organization_id == organization_id
+                )
+            )
+        ).scalar_one_or_none()
+        if row is not None:
+            weights = dict(row.scoring_weights or {})
+            weights["highlight_min_score"] = updated["highlight_min_score"]
+            row.scoring_weights = weights
+            flag_modified(row, "scoring_weights")
 
     if mark_complete:
         updated["completed"] = True
@@ -185,6 +216,20 @@ async def save_onboarding(
         },
     )
     return updated
+
+
+async def highlight_min_score_for(session: AsyncSession, organization_id: uuid.UUID) -> float:
+    """Score a moment must reach before it is stored as a highlight."""
+    raw = (
+        await session.execute(
+            select(OrganizationSettings.scoring_weights).where(
+                OrganizationSettings.organization_id == organization_id
+            )
+        )
+    ).scalar_one_or_none()
+    if not isinstance(raw, dict):
+        return DEFAULT_HIGHLIGHT_MIN_SCORE
+    return coerce_highlight_min_score(raw.get("highlight_min_score", DEFAULT_HIGHLIGHT_MIN_SCORE))
 
 
 async def is_completed(session: AsyncSession, user_id: uuid.UUID) -> bool:

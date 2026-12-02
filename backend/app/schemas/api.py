@@ -153,6 +153,7 @@ class OnboardingOut(ApiModel):
     ingest_ready: bool = False
     premium_choice: Literal["free", "premium"] | None = None
     live_detected: bool = False
+    highlight_min_score: Literal[0.25, 0.5, 0.75] = 0.25
     completed_at: str | None = None
 
 
@@ -191,6 +192,7 @@ class UpdateOnboardingRequest(ApiModel):
     ingest_ready: bool | None = None
     premium_choice: Literal["free", "premium"] | None = None
     live_detected: bool | None = None
+    highlight_min_score: Literal[0.25, 0.5, 0.75] | None = None
     complete: bool = False
 
 
@@ -819,6 +821,7 @@ class AsrSpotOut(ApiModel):
     """Private URL of the shared Whisper spot. Empty while that spot is booting."""
 
     url: str = ""
+    error: str = ""
 
 
 class SegmentAnalysisMomentIn(ApiModel):

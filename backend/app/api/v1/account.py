@@ -46,6 +46,7 @@ def _onboarding_out(data: dict) -> OnboardingOut:
         ingest_ready=bool(data.get("ingest_ready")),
         premium_choice=data.get("premium_choice"),
         live_detected=bool(data.get("live_detected")),
+        highlight_min_score=data.get("highlight_min_score") or 0.25,
         completed_at=data.get("completed_at"),
     )
 

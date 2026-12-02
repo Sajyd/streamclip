@@ -50,10 +50,10 @@ def fuse_moments(
     words: list[dict[str, Any]],
     duration_ms: int,
 ) -> list[dict[str, Any]]:
-    """Merge loudness/chat peaks onto Luna moments.
+    """Merge post-Luna loudness/chat peaks onto moments.
 
     Title and description always prefer Luna when present. Spike-only windows
-    are a last-resort fallback if the spot could not label them with Luna.
+    are a last-resort fallback (no second Luna pass).
     """
     groups: list[dict[str, Any]] = []
     for spike in sorted(spikes, key=lambda item: int(item["time_ms"])):
@@ -130,11 +130,8 @@ def enrich_moments(
     for moment in moments:
         start = int(moment["start_ms"])
         end = int(moment["end_ms"])
-        asr = _words_in_range(words, start, end)
-        if asr:
-            moment["words"] = asr
-        elif not moment.get("words"):
-            moment["words"] = []
+        # Only FastWhisper timings — never keep Luna-invented words.
+        moment["words"] = _words_in_range(words, start, end)
         moment["camera"] = dict(shared)
         _ensure_hashtags(moment)
     return moments

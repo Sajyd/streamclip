@@ -35,7 +35,10 @@ ASR_PORT = 8081
 # that an idle GPU is not left billing.
 ASR_IDLE_SECONDS = 20 * 60
 ASR_START_ATTEMPTS = 3
+# A burst of 3 failures pauses briefly, then the next live segment tries again.
+ASR_RETRY_COOLDOWN_SECONDS = 90
 _AMI_CACHE: str | None = None
+_LAST_LAUNCH_ERROR = ""
 
 
 def _hook(settings: Settings) -> str:
@@ -339,9 +342,12 @@ def _terminate(client, instance_ids: list[str]) -> None:
 
 def _launch(client, settings: Settings) -> str | None:
     """Spot only, across the public subnets. Returns the new instance id."""
+    global _LAST_LAUNCH_ERROR
     from botocore.exceptions import ClientError
 
     from app.services.ingest_launcher import AwsSpotLauncher
+
+    _LAST_LAUNCH_ERROR = ""
 
     security_group_id = settings.ingest_ec2_security_group_id or ""
     _open_asr_port(client, security_group_id)
@@ -400,14 +406,16 @@ def _launch(client, settings: Settings) -> str | None:
         try:
             response = client.run_instances(**params)
         except ClientError as exc:
-            code = exc.response.get("Error", {}).get("Code", "")
+            code = exc.response.get("Error", {}).get("Code", "") or "launch_failed"
             last_error = code
+            _LAST_LAUNCH_ERROR = code
             if code not in capacity:
                 log.error("asr_spot_launch_failed", code=code, subnet_id=subnet_id)
                 return None
             log.warning("asr_spot_capacity", code=code, subnet_id=subnet_id)
             continue
         instance_id = response["Instances"][0]["InstanceId"]
+        _LAST_LAUNCH_ERROR = ""
         log.info(
             "asr_spot_launched",
             instance_id=instance_id,
@@ -415,7 +423,8 @@ def _launch(client, settings: Settings) -> str | None:
             instance_type=instance_type,
         )
         return instance_id
-    log.error("asr_spot_launch_failed", code=last_error or "no_subnet")
+    _LAST_LAUNCH_ERROR = last_error or "no_subnet"
+    log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR)
     return None
 
 
@@ -556,6 +565,27 @@ def _attempts(details: dict[str, Any]) -> int:
         return 0
 
 
+def _retry_blocked(details: dict[str, Any], now: datetime) -> bool:
+    """Hold a failed burst for 90s, then clear the counter so the live can retry.
+
+    Three failures must not silence transcription for the rest of the live.
+    """
+    if _attempts(details) < ASR_START_ATTEMPTS:
+        details.pop("retry_after", None)
+        return False
+    until = _parse_time(details.get("retry_after"))
+    if until is None:
+        details["retry_after"] = (
+            now + timedelta(seconds=ASR_RETRY_COOLDOWN_SECONDS)
+        ).isoformat()
+        return True
+    if now < until:
+        return True
+    details["start_attempts"] = 0
+    details.pop("retry_after", None)
+    return False
+
+
 async def _node(session: AsyncSession) -> IngestNode | None:
     return await session.scalar(
         select(IngestNode).where(IngestNode.name == ASR_NODE_NAME).with_for_update()
@@ -592,6 +622,19 @@ async def current_url(session: AsyncSession) -> str:
     if not host:
         return ""
     return f"http://{host}:{ASR_PORT}"
+
+
+async def current_error(session: AsyncSession) -> str:
+    """Why the URL is empty. The ingest box copies this into the analysis log."""
+    node = await session.scalar(select(IngestNode).where(IngestNode.name == ASR_NODE_NAME))
+    if node is None:
+        return "no_node"
+    details = _details_of(node)
+    err = str(details.get("error") or "").strip()
+    power = str(details.get("power") or "").strip()
+    if _attempts(details) >= ASR_START_ATTEMPTS and details.get("retry_after"):
+        return f"retry_wait:{err or power or 'launch_failed'}"[:160]
+    return (err or power or "starting")[:160]
 
 
 async def reconcile(session: AsyncSession, settings: Settings) -> None:
@@ -645,6 +688,8 @@ async def _park(
         details["power"] = "stopped"
         details["start_attempts"] = 0
         details.pop("idle_since", None)
+        details.pop("retry_after", None)
+        details.pop("error", None)
         node.details = details
         node.instance_id = keeper_id or None
         node.public_hostname = None
@@ -656,6 +701,8 @@ async def _park(
     if since is None:
         details["idle_since"] = now.isoformat()
         details["start_attempts"] = 0
+        details.pop("retry_after", None)
+        details.pop("error", None)
         details["power"] = "running"
         node.details = details
         _remember(node, running[-1], keeper_id)
@@ -709,6 +756,8 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
             await asyncio.to_thread(_terminate, client, list(dict.fromkeys(extras)))
         node = _ensure_node(session, settings, node)
         details["start_attempts"] = 0
+        details.pop("retry_after", None)
+        details.pop("error", None)
         details["power"] = "running"
         node.details = details
         _remember(node, keep, keep.get("InstanceId") or "")
@@ -734,32 +783,51 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
             await asyncio.to_thread(_terminate, client, extras)
         node = _ensure_node(session, settings, node)
         keeper_id = keep.get("InstanceId") or ""
-        if attempts >= ASR_START_ATTEMPTS:
-            details["power"] = "stopped"
+        if _retry_blocked(details, now):
+            details["power"] = "retry_wait"
             node.details = details
             node.instance_id = keeper_id or node.instance_id
-            log.warning("asr_spot_start_gave_up", attempts=attempts)
+            log.warning(
+                "asr_spot_start_gave_up",
+                attempts=ASR_START_ATTEMPTS,
+                error=str(details.get("error") or "")[:120],
+            )
             await session.flush()
             return
+        attempts = _attempts(details)
         started = await asyncio.to_thread(_start, client, keeper_id)
         if not started:
             details["start_attempts"] = attempts + 1
+            details["error"] = "start_failed"
+        else:
+            details.pop("error", None)
         details["power"] = "starting"
         node.details = details
         _remember(node, None, keeper_id)
         await session.flush()
         return
 
-    if attempts >= ASR_START_ATTEMPTS:
-        log.warning("asr_spot_launch_gave_up", attempts=attempts)
+    if _retry_blocked(details, now):
+        details["power"] = "retry_wait"
+        log.warning(
+            "asr_spot_launch_gave_up",
+            attempts=ASR_START_ATTEMPTS,
+            error=str(details.get("error") or "")[:120],
+        )
         if node is not None:
             node.details = details
             await session.flush()
         return
+    attempts = _attempts(details)
     instance_id = await asyncio.to_thread(_launch, client, settings)
     node = _ensure_node(session, settings, node)
     details["start_attempts"] = attempts + (0 if instance_id else 1)
     details["power"] = "starting"
+    if instance_id:
+        details.pop("error", None)
+        details.pop("retry_after", None)
+    elif _LAST_LAUNCH_ERROR:
+        details["error"] = _LAST_LAUNCH_ERROR[:120]
     node.details = details
     if instance_id:
         _remember(node, None, instance_id)

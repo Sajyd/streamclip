@@ -27,6 +27,7 @@ export type Onboarding = {
   ingest_ready: boolean;
   premium_choice: "free" | "premium" | null;
   live_detected: boolean;
+  highlight_min_score: 0.25 | 0.5 | 0.75;
   completed_at: string | null;
 };
 

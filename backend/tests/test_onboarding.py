@@ -25,6 +25,7 @@ async def test_onboarding_defaults_then_persists(
         "ingest_ready": False,
         "premium_choice": None,
         "live_detected": False,
+        "highlight_min_score": 0.25,
         "completed_at": None,
     }
 
@@ -61,6 +62,23 @@ async def test_onboarding_defaults_then_persists(
             )
         ).scalar_one()
         assert settings.content_category_override is ContentCategory.GAMING
+
+    score = await client.patch(
+        f"{API}/onboarding",
+        headers=account.headers,
+        json={"highlight_min_score": 0.75},
+    )
+    assert score.status_code == 200, score.text
+    assert score.json()["highlight_min_score"] == 0.75
+    async with ctx.db.tenant_tx(tenant) as session:
+        settings = (
+            await session.execute(
+                select(OrganizationSettings).where(
+                    OrganizationSettings.organization_id == account.organization_id
+                )
+            )
+        ).scalar_one()
+        assert settings.scoring_weights["highlight_min_score"] == 0.75
 
     done = await client.patch(
         f"{API}/onboarding",

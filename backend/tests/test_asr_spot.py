@@ -111,6 +111,17 @@ def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     assert isinstance(params["UserData"], bytes)
 
 
+def test_three_launch_failures_wait_then_try_again() -> None:
+    now = datetime(2026, 6, 1, tzinfo=UTC)
+    details = {"start_attempts": 3, "error": "InsufficientInstanceCapacity"}
+    assert asr_spot._retry_blocked(details, now) is True
+    assert asr_spot._retry_blocked(details, now + timedelta(seconds=30)) is True
+    assert details["start_attempts"] == 3
+    assert asr_spot._retry_blocked(details, now + timedelta(seconds=90)) is False
+    assert details["start_attempts"] == 0
+    assert "retry_after" not in details
+
+
 def test_idle_window_is_twenty_minutes() -> None:
     now = datetime(2026, 6, 1, tzinfo=UTC)
     assert asr_spot.ASR_IDLE_SECONDS == 20 * 60

@@ -43,14 +43,14 @@ Règles strictes:
 - Chaque moment dure entre 30 et 60 secondes (préfère 60).
 - Les moments ne se chevauchent pas.
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
-- Le JSON words donne start_ms/end_ms de chaque mot. Le JSON frames donne time_ms de chaque image.
-- words.start_ms et frames.time_ms partagent la même horloge (ms depuis le début de l'extrait).
-- Place le moment sur les mots parlés qui tombent sur ces images.
-- Pour CHAQUE signal audio/chat fourni, tu DOIS produire un moment qui couvre ce time_ms,
-  avec titre accrocheur + description (même si la réaction est surtout sonore ou chat).
-- S'il n'y a ni réaction claire ni signal: moments: [].
+- Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Utilise ces
+  horodatages pour détecter et caler les highlights sur la réaction parlée.
+- Le JSON frames donne time_ms de chaque image. Même horloge que words (ms depuis le début).
+- Place le moment sur les mots de la réaction (cri, let's go, rire, punchline).
+- S'il n'y a pas de réaction claire: moments: [].
 - Score de viralité entre 0 et 1.
 - Titre accrocheur + description avec hashtags.
+- Ne renvoie PAS de words dans les moments (les timings ASR sont déjà fournis).
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
   Cherche le petit cadre facecam (souvent coin haut-droit ou haut-gauche). Si visible,
   camera.detected=true et (x,y)=centre sur un cadre 1920x1080. Sinon detected=false.
@@ -66,7 +66,6 @@ Règles strictes:
       "description": "... #tag",
       "hashtags": ["#tag"],
       "category": "punchline",
-      "words": [{"text":"mot","start_ms":0,"end_ms":200}],
       "camera": {"detected": true, "x": 1600, "y": 220}
     }
   ]
@@ -237,23 +236,39 @@ def _asr_get(url: str, hook: str, timeout: int) -> dict[str, Any] | None:
         return None
 
 
+_ASR_ERROR = ""
+
+
+def _asr_note(reason: str) -> None:
+    global _ASR_ERROR
+    _ASR_ERROR = reason[:160]
+    if reason:
+        _log(f"asr_error {reason[:160]}")
+
+
 def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str, Any]]]:
     """Post WAV to Whisper. Three starts, each waits until /health, then words."""
     _ = storage_key
     provider = (os.environ.get("ASR_PROVIDER") or "whisper").strip().lower()
-    if provider in ("", "none") or not audio:
-        _log(f"asr_skipped bytes={len(audio) if audio else 0}")
+    if provider in ("", "none"):
+        _asr_note("skipped_provider")
+        return "", []
+    if not audio:
+        _asr_note("no_audio")
         return "", []
     lookup = _asr_lookup_url()
     hook = os.environ.get("HOOK") or ""
     if not lookup or not hook:
-        _log("asr_skipped no_hook")
+        _asr_note("no_hook")
         return "", []
     payload: dict[str, Any] | None = None
+    reason = "no_spot"
     for attempt in range(1, 4):
-        host = str((_asr_get(lookup, hook, 20) or {}).get("url") or "").rstrip("/")
+        info = _asr_get(lookup, hook, 20) or {}
+        host = str(info.get("url") or "").rstrip("/")
         if not host:
-            _log(f"asr_wait attempt={attempt} starting")
+            reason = str(info.get("error") or "no_spot")[:80]
+            _log(f"asr_wait attempt={attempt} {reason}")
             time.sleep(5)
             continue
         ready = False
@@ -263,6 +278,7 @@ def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str,
                 break
             time.sleep(5)
         if not ready:
+            reason = "unhealthy"
             _log(f"asr_wait attempt={attempt} unhealthy")
             continue
         try:
@@ -274,15 +290,22 @@ def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str,
                 payload = json.loads(resp.read().decode() or "{}")
             break
         except urllib.error.HTTPError as exc:
+            reason = f"http_{exc.code}"
             _log(f"asr_fail status={exc.code} attempt={attempt}")
             if exc.code in (400, 401):
+                _asr_note(reason)
                 return "", []
         except Exception as exc:  # noqa: BLE001
+            reason = f"err_{type(exc).__name__}"
             _log(f"asr_fail err={exc} attempt={attempt}")
     if not payload:
-        _log("asr_skipped no_spot")
+        _asr_note(reason)
         return "", []
     text, words = _words_from_spot(payload)
+    if not text and not words:
+        _asr_note("empty_transcript")
+    else:
+        _asr_note("")
     _log(f"asr_ok words={len(words)} chars={len(text)} text={_clip(text, 120)}")
     return text, words
 
@@ -321,18 +344,6 @@ def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
         end = start + TARGET_MOMENT_MS
     if MIN_MOMENT_MS <= (end - start) < TARGET_MOMENT_MS:
         end = min(start + TARGET_MOMENT_MS, 300_000)
-    words = []
-    for w in raw.get("words") or []:
-        try:
-            words.append(
-                {
-                    "text": str(w.get("text") or ""),
-                    "start_ms": int(w["start_ms"]),
-                    "end_ms": int(w["end_ms"]),
-                }
-            )
-        except (KeyError, TypeError, ValueError):
-            continue
     hashtags = [str(h) for h in (raw.get("hashtags") or [])][:12]
     desc = str(raw.get("description") or "").strip()
     if hashtags and not any(h in desc for h in hashtags):
@@ -345,7 +356,8 @@ def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
         "description": desc[:2000],
         "hashtags": hashtags,
         "category": str(raw.get("category") or "punchline")[:32],
-        "words": words,
+        # Word timings come only from FastWhisper via _attach_words.
+        "words": [],
         "camera": _parse_camera(raw.get("camera")),
     }
 
@@ -445,16 +457,10 @@ def _luna_timeline(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
-    signals: list[dict[str, Any]] | None = None,
 ) -> str:
     """JSON clock Luna uses to place a highlight inside the segment."""
     payload = {
         "clock": "ms_from_segment_start",
-        "signals": [
-            {"kind": str(item.get("kind") or ""), "time_ms": int(item["time_ms"])}
-            for item in (signals or [])[:12]
-            if "time_ms" in item
-        ],
         "words": [
             {
                 "text": str(word.get("text") or ""),
@@ -476,7 +482,6 @@ def _luna_content(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
-    signals: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Timeline JSON, then each distinct JPEG labeled with its segment time.
 
@@ -485,7 +490,7 @@ def _luna_content(
     in the JSON.
     """
     content: list[dict[str, Any]] = [
-        {"text": _luna_timeline(transcript_text, transcript_words, frames, signals)}
+        {"text": _luna_timeline(transcript_text, transcript_words, frames)}
     ]
     seen: set[bytes] = set()
     for _path, time_ms in frames:
@@ -517,7 +522,6 @@ def luna_analyze(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frames: list[tuple[Path, int]],
-    signals: list[dict[str, Any]] | None = None,
     client: Any | None = None,
 ) -> tuple[list[dict[str, Any]], str, dict[str, Any]]:
     """Call Bedrock GPT-6 Luna. Returns (moments, model_id, diagnostics)."""
@@ -540,7 +544,7 @@ def luna_analyze(
         except ImportError as exc:
             raise RuntimeError("boto3 required on dedicated box") from exc
         client = boto3.client("bedrock-runtime", region_name=region)
-    content = _luna_content(transcript_text, transcript_words, frames, signals)
+    content = _luna_content(transcript_text, transcript_words, frames)
     response = client.converse(
         modelId=model,
         system=[{"text": SYSTEM_PROMPT}],
@@ -598,94 +602,14 @@ def luna_analyze(
 def _attach_words(
     moments: list[dict[str, Any]], words: list[dict[str, Any]]
 ) -> list[dict[str, Any]]:
-    """Prefer Whisper word timings over Luna's — karaoke captions need ASR clocks."""
+    """Persist only FastWhisper timings — never Luna-invented words."""
     for moment in moments:
-        attached = [
+        moment["words"] = [
             w
             for w in words
             if w["end_ms"] >= moment["start_ms"] and w["start_ms"] <= moment["end_ms"]
         ]
-        if attached:
-            moment["words"] = attached
-        elif not moment.get("words"):
-            moment["words"] = []
     return moments
-
-
-def uncovered_spike_windows(
-    moments: list[dict[str, Any]],
-    spikes: list[dict[str, Any]],
-    duration_ms: int,
-) -> list[dict[str, Any]]:
-    """Loudness/chat peaks Luna did not already cover."""
-    groups: list[dict[str, Any]] = []
-    for spike in sorted(spikes, key=lambda item: int(item["time_ms"])):
-        kind = str(spike.get("kind") or "")
-        if kind not in ("chat", "audio"):
-            continue
-        at = int(spike["time_ms"])
-        if groups and at - int(groups[-1]["time_ms"]) <= 15_000:
-            groups[-1]["kinds"].add(kind)
-        else:
-            groups.append({"time_ms": at, "kinds": {kind}})
-    out: list[dict[str, Any]] = []
-    for group in groups:
-        at = int(group["time_ms"])
-        if any(int(m["start_ms"]) <= at <= int(m["end_ms"]) for m in moments):
-            continue
-        start = max(0, min(at - 30_000, duration_ms - 60_000))
-        end = min(duration_ms, start + 60_000)
-        out.append(
-            {
-                "time_ms": at,
-                "start_ms": start,
-                "end_ms": max(start + 1, end),
-                "kinds": sorted(group["kinds"]),
-            }
-        )
-    return out
-
-
-def label_uncovered_spikes_with_luna(
-    *,
-    moments: list[dict[str, Any]],
-    spikes: list[dict[str, Any]],
-    transcript_text: str,
-    transcript_words: list[dict[str, Any]],
-    frames: list[tuple[Path, int]],
-    duration_ms: int,
-    client: Any | None = None,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Second Luna pass so loudness/chat peaks get title, description, words."""
-    windows = uncovered_spike_windows(moments, spikes, duration_ms)
-    meta: dict[str, Any] = {"spike_windows": len(windows), "spike_labeled": 0}
-    if not windows:
-        return moments, meta
-    labeled, _, diag = luna_analyze(
-        transcript_text=transcript_text,
-        transcript_words=transcript_words,
-        frames=frames[:8] if len(frames) > 8 else frames,
-        signals=[
-            {"kind": k, "time_ms": int(w["time_ms"])}
-            for w in windows
-            for k in w["kinds"]
-        ],
-        client=client,
-    )
-    meta["spike_parse_ok"] = bool(diag.get("parse_ok"))
-    for moment in labeled:
-        kinds = sorted(
-            {
-                k
-                for w in windows
-                if int(moment["start_ms"]) <= int(w["time_ms"]) <= int(moment["end_ms"])
-                for k in w["kinds"]
-            }
-        ) or list(windows[0]["kinds"])
-        moment["triggers"] = kinds
-        moment["score"] = max(float(moment["score"]), 0.74 if len(kinds) > 1 else 0.58)
-    meta["spike_labeled"] = len(labeled)
-    return _dedupe(list(moments) + labeled), meta
 
 
 def post_analysis_result(payload: dict[str, Any]) -> bool:
@@ -756,11 +680,16 @@ def analyze_segment_file(
         frames = extract_frames(video_path, frames_dir)
         transcript_text = ""
         words: list[dict[str, Any]] = []
+        asr_error = ""
         wav = wav_path.read_bytes() if extract_audio_wav(video_path, wav_path) else b""
-        if wav:
+        if not wav:
+            asr_error = "extract_audio_fail"
+        else:
             transcript_text, words = transcribe(wav, storage_key)
-        spikes, audio_duration_ms = _segment_signals(wav, chat_times_ms)
+            if not transcript_text and not words:
+                asr_error = _ASR_ERROR or "empty_transcript"
         probed_ms = probe_duration_ms(video_path)
+        audio_duration_ms = (len(_pcm(wav)) // 2) * 1000 // 16000 if wav else 300_000
         # Prefer the real media length so billed usage matches analysis time.
         duration_ms = probed_ms or audio_duration_ms
         moments: list[dict[str, Any]] = []
@@ -774,13 +703,13 @@ def analyze_segment_file(
             "model": model,
             "camera": {"detected": False, "x": 960, "y": 200},
         }
+        # Single Luna pass: frames + FastWhisper word timings (no spike signals).
         if frames or transcript_text.strip():
             try:
                 moments, model, diagnostics = luna_analyze(
                     transcript_text=transcript_text,
                     transcript_words=words,
                     frames=frames,
-                    signals=spikes,
                 )
                 diagnostics["frames"] = len(frames)
             except Exception as exc:
@@ -789,29 +718,20 @@ def analyze_segment_file(
                 diagnostics["error"] = _clip(exc, 300)
                 diagnostics["frames"] = len(frames)
                 _log(f"luna_fail seq={sequence} err={exc}")
-        elif not spikes:
+        else:
             provider = "skipped_no_media"
             diagnostics["empty_reason"] = "no_frames_no_transcript"
             _log(f"skip_no_media seq={sequence} size={size_bytes}")
 
-        if spikes and provider != "skipped_no_media":
-            try:
-                moments, spike_meta = label_uncovered_spikes_with_luna(
-                    moments=moments,
-                    spikes=spikes,
-                    transcript_text=transcript_text,
-                    transcript_words=words,
-                    frames=frames,
-                    duration_ms=duration_ms,
-                )
-                diagnostics.update(spike_meta)
-            except Exception as exc:
-                provider = "bedrock_failed"
-                diagnostics["spike_label_error"] = _clip(exc, 300)
-                _log(f"luna_spike_label_fail seq={sequence} err={exc}")
-
+        # Loudness/chat spikes only after Luna — used by API fuse, not a 2nd pass.
+        spikes, _ = _segment_signals(wav, chat_times_ms)
         moments = _attach_words(moments, words)
         diagnostics["frames"] = max(int(diagnostics.get("frames") or 0), len(frames))
+        diagnostics["audio_bytes"] = len(wav)
+        if asr_error:
+            diagnostics["asr_error"] = asr_error
+        elif transcript_text or words:
+            diagnostics["asr_status"] = "ok"
         diagnostics["duration_ms"] = duration_ms
         diagnostics["spikes"] = [
             {"kind": s["kind"], "time_ms": s["time_ms"]} for s in spikes[:12]

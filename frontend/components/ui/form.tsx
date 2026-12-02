@@ -94,9 +94,18 @@ type SelectFieldProps = Omit<ComponentProps<"select">, "name"> & {
   name: string;
   label: string;
   options: readonly string[];
+  labels?: Readonly<Record<string, string>>;
 };
 
-export function SelectField({ name, label, options, defaultValue, className, ...props }: SelectFieldProps) {
+export function SelectField({
+  name,
+  label,
+  options,
+  labels,
+  defaultValue,
+  className,
+  ...props
+}: SelectFieldProps) {
   const { state } = use(FormContext);
   const id = useId();
   const error = state.fields?.[name];
@@ -120,7 +129,7 @@ export function SelectField({ name, label, options, defaultValue, className, ...
       >
         {options.map((option) => (
           <option key={option} value={option}>
-            {option}
+            {labels?.[option] ?? option}
           </option>
         ))}
       </select>

@@ -70,6 +70,9 @@ while true; do
   TARGET=$(printf '%s' "$RESP" | sed -n 's/.*"rtmp_push_url"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   STATUS=$(printf '%s' "$RESP" | sed -n 's/.*"status"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
   if [ "$STATUS" = "ready" ] && [ -n "$TARGET" ]; then
+    # Tunnel granted. Ask for the speech spot now; the first segment is 5 minutes.
+    ASR_URL="${EVENT_URL%/event}/asr"
+    curl -fsS -m 8 -H "X-Streamclip-Ingest-Secret: $HOOK" "$ASR_URL" >/dev/null 2>&1 || true
     break
   fi
   # API blip: no status parsed. Do not drop OBS on a transient failure.

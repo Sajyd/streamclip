@@ -1,9 +1,17 @@
 "use server";
 
+import { refresh } from "next/cache";
+
 import { api } from "@/lib/api";
-import { failure, type FormState } from "@/lib/form-state";
+import { failure, invalid, success, text, type FormState } from "@/lib/form-state";
 import { authorized } from "@/lib/mutations";
 import type { Onboarding } from "@/types/api";
+
+const HIGHLIGHT_SCORES = [0.25, 0.5, 0.75] as const;
+
+function highlightScore(raw: string): (typeof HIGHLIGHT_SCORES)[number] | null {
+  return HIGHLIGHT_SCORES.find((score) => raw === String(score)) ?? null;
+}
 
 export type OnboardingPatch = {
   step?: string;
@@ -14,8 +22,32 @@ export type OnboardingPatch = {
   ingest_ready?: boolean;
   premium_choice?: "free" | "premium" | null;
   live_detected?: boolean;
+  highlight_min_score?: 0.25 | 0.5 | 0.75;
   complete?: boolean;
 };
+
+export async function updateHighlightScoreAction(
+  _previous: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const raw = text(formData, "highlight_min_score");
+  const score = highlightScore(raw);
+  if (score === null) {
+    return invalid({ highlight_min_score: "Choisissez un seuil." }, { highlight_min_score: raw });
+  }
+  const result = await authorized((token) =>
+    api<Onboarding>("/onboarding", {
+      method: "PATCH",
+      token,
+      body: { highlight_min_score: score },
+    }),
+  );
+  if (!result.ok) {
+    return failure(result.error, { highlight_min_score: raw });
+  }
+  refresh();
+  return success("Seuil des highlights enregistré.");
+}
 
 export async function saveOnboardingAction(patch: OnboardingPatch): Promise<FormState & { onboarding?: Onboarding }> {
   const result = await authorized((token) =>

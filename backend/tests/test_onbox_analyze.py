@@ -166,7 +166,7 @@ def test_transcribe_asks_to_start_at_most_three_times(monkeypatch) -> None:
         _ = timeout
         assert req.full_url.endswith("/asr")
         calls["asr"] += 1
-        return _Resp({"url": ""})
+        return _Resp({"url": "", "error": "retry_wait:InsufficientInstanceCapacity"})
 
     monkeypatch.setenv("ASR_PROVIDER", "whisper")
     monkeypatch.setenv("EVENT_URL", "https://streamclip.fr/api/v1/ingest/hooks/event")
@@ -176,6 +176,7 @@ def test_transcribe_asks_to_start_at_most_three_times(monkeypatch) -> None:
 
     assert onbox.transcribe(b"RIFFwav") == ("", [])
     assert calls["asr"] == 3
+    assert onbox._ASR_ERROR == "retry_wait:InsufficientInstanceCapacity"
 
 
 def test_extract_audio_forces_pcm_wav(monkeypatch, tmp_path: Path) -> None:
@@ -283,105 +284,36 @@ def test_a_shout_without_a_transcript_is_still_a_moment() -> None:
     assert kept[0]["start_ms"] <= 40_000 <= kept[0]["end_ms"]
 
 
-def test_uncovered_spike_windows_skip_luna_coverage() -> None:
-    moments = [
-        {
-            "start_ms": 90_000,
-            "end_ms": 150_000,
-            "score": 0.8,
-            "title": "Luna",
-            "description": "ok",
-            "hashtags": [],
-            "category": "punchline",
-            "words": [],
-            "camera": {"detected": False, "x": 960, "y": 200},
-        }
-    ]
-    windows = onbox.uncovered_spike_windows(
-        moments,
-        [
-            {"kind": "audio", "time_ms": 120_000},
-            {"kind": "chat", "time_ms": 20_000},
-        ],
-        180_000,
-    )
-    assert len(windows) == 1
-    assert windows[0]["kinds"] == ["chat"]
-    assert windows[0]["start_ms"] <= 20_000 <= windows[0]["end_ms"]
-
-
-def test_label_uncovered_spikes_prefers_luna_title_and_transcript_words(
-    tmp_path: Path,
-) -> None:
+def test_luna_timeline_passes_asr_words_without_spike_signals(tmp_path: Path) -> None:
     frame = tmp_path / "t000.jpg"
     frame.write_bytes(b"\xff\xd8" + b"x" * 800)
     words = [
         {"text": "let's", "start_ms": 15_000, "end_ms": 15_400},
         {"text": "go", "start_ms": 15_400, "end_ms": 15_800},
     ]
-
-    class _Client:
-        def converse(self, **_kwargs):
-            return {
-                "output": {
-                    "message": {
-                        "content": [
-                            {
-                                "text": json.dumps(
-                                    {
-                                        "camera": {
-                                            "detected": True,
-                                            "x": 1500,
-                                            "y": 200,
-                                        },
-                                        "moments": [
-                                            {
-                                                "start_ms": 10_000,
-                                                "end_ms": 70_000,
-                                                "score": 0.81,
-                                                "title": "Let's go monstrueux",
-                                                "description": "Réaction #live",
-                                                "hashtags": ["#live"],
-                                                "category": "reaction",
-                                                "words": [
-                                                    {
-                                                        "text": "inventé",
-                                                        "start_ms": 0,
-                                                        "end_ms": 10,
-                                                    }
-                                                ],
-                                                "camera": {
-                                                    "detected": True,
-                                                    "x": 1500,
-                                                    "y": 200,
-                                                },
-                                            }
-                                        ],
-                                    }
-                                )
-                            }
-                        ]
-                    }
-                },
-                "usage": {"inputTokens": 10, "outputTokens": 20},
-            }
-
-    labeled, meta = onbox.label_uncovered_spikes_with_luna(
-        moments=[],
-        spikes=[{"kind": "audio", "time_ms": 40_000}],
-        transcript_text="let's go",
-        transcript_words=words,
-        frames=[(frame, 0)],
-        duration_ms=120_000,
-        client=_Client(),
+    timeline = json.loads(
+        onbox._luna_timeline("let's go", words, [(frame, 0)])
     )
-    assert meta["spike_labeled"] == 1
-    assert len(labeled) == 1
-    assert labeled[0]["title"] == "Let's go monstrueux"
-    assert labeled[0]["description"].startswith("Réaction")
-    assert labeled[0]["triggers"] == ["audio"]
-    attached = onbox._attach_words(labeled, words)
-    assert attached[0]["words"] == words
+    assert "signals" not in timeline
+    assert timeline["words"] == words
+
+
+def test_clamp_moment_drops_luna_invented_words() -> None:
+    moment = onbox._clamp_moment(
+        {
+            "start_ms": 10_000,
+            "end_ms": 70_000,
+            "score": 0.8,
+            "title": "Titre",
+            "description": "Desc",
+            "hashtags": ["#live"],
+            "category": "reaction",
+            "words": [{"text": "inventé", "start_ms": 0, "end_ms": 10}],
+            "camera": {"detected": False, "x": 960, "y": 200},
+        }
+    )
+    assert moment is not None
+    assert moment["words"] == []
 
 
 def test_fuse_keeps_luna_title_when_spike_overlaps() -> None:
@@ -514,13 +446,18 @@ def test_enrich_uses_segment_camera_when_moments_miss_it() -> None:
     assert kept[0]["words"][0]["text"] == "gg"
 
 
-def test_attach_words_prefers_asr_over_luna_guess() -> None:
+def test_attach_words_uses_only_fastwhisper_timings() -> None:
     moments = [
         {
             "start_ms": 0,
             "end_ms": 30_000,
             "words": [{"text": "inventé", "start_ms": 0, "end_ms": 100}],
-        }
+        },
+        {
+            "start_ms": 60_000,
+            "end_ms": 90_000,
+            "words": [{"text": "luna", "start_ms": 60_000, "end_ms": 60_100}],
+        },
     ]
     asr = [
         {"text": "vrai", "start_ms": 1_000, "end_ms": 1_400},
@@ -528,3 +465,5 @@ def test_attach_words_prefers_asr_over_luna_guess() -> None:
     ]
     onbox._attach_words(moments, asr)
     assert moments[0]["words"] == asr
+    # No ASR words in range → empty, never keep Luna-invented timings.
+    assert moments[1]["words"] == []

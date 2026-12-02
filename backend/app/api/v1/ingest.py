@@ -69,6 +69,8 @@ _DIAG_STR = {
     "frame_times_ms": 400,
     "raw_preview": 1200,
     "error": 400,
+    "asr_error": 180,
+    "asr_status": 32,
     "model": 128,
     "region": 32,
     "stop_reason": 64,
@@ -86,6 +88,7 @@ _DIAG_INT = (
     "word_start_ms",
     "word_end_ms",
     "unique_frames",
+    "audio_bytes",
 )
 
 
@@ -135,6 +138,8 @@ def _segment_analysis_details(
         details["dropped"] = [
             item for item in dropped[:8] if isinstance(item, dict)
         ]
+    if not (body.transcript_text or "").strip() and "asr_error" not in details:
+        details["asr_error"] = "transcript_missing"
     if "empty_reason" not in details:
         if moments:
             details["result"] = "highlights_written"
@@ -961,6 +966,10 @@ async def relay_target(
                 push_url = f"{push}/{suffix}"
             else:
                 push_url = f"{push}/{path.strip('/')}"
+        # The edge is opening the tunnel for /live. Start the speech spot now,
+        # with the first 5-minute segment, instead of when that segment is analyzed.
+        if push_url:
+            await asr_spot.reconcile(session, ctx.settings)
         # Do not spam the pipeline journal while the spot/MediaMTX is still
         # warming (edge polls every ~3s). Audit only ready / terminal states.
         if result.status != "starting":
@@ -981,6 +990,7 @@ async def relay_target(
                     "host": result.public_hostname,
                     "message": result.message,
                     "has_push_url": bool(push_url),
+                    "speech": "start" if push_url else "skip",
                 },
             )
         if push_url:
@@ -1210,7 +1220,10 @@ async def asr_spot_hook(request: Request, ctx: Ctx) -> AsrSpotOut:
     _require_hook_secret(request, ctx)
     async with ctx.db.system_tx() as session:
         await asr_spot.reconcile(session, ctx.settings)
-        return AsrSpotOut(url=await asr_spot.current_url(session))
+        url = await asr_spot.current_url(session)
+        return AsrSpotOut(
+            url=url, error="" if url else await asr_spot.current_error(session)
+        )
 
 
 @router.get("/ingest/hooks/segment-gate", response_model=SegmentGateOut)
@@ -1370,7 +1383,16 @@ async def segment_analysis_persist(
                     stream = resumed
         await ingest_service.resume_session(session, stream)
         ingest_service.clear_reconnect_attempts(stream)
+        from app.services.onboarding import highlight_min_score_for
+
+        min_score = await highlight_min_score_for(session, stream.organization_id)
+        before = len(moments)
+        moments = [item for item in moments if float(item.score) + 1e-6 >= min_score]
+        dropped_score = before - len(moments)
         analysis_log = _segment_analysis_details(body, moments)
+        analysis_log["highlight_min_score"] = min_score
+        if dropped_score:
+            analysis_log["dropped_below_min_score"] = dropped_score
         await persist_segment_analysis(
             session,
             stream=stream,

@@ -28,8 +28,8 @@ log = structlog.get_logger(__name__)
 USER_DATA_GZIP_LIMIT = 25000
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
-_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live. Moments 30-60s on spoken words. Every audio/chat signal → titled moment. Score 0-1, tags, cam 1920x1080. JSON:
-{"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline","words":[{"text":"m","start_ms":0,"end_ms":1}],"camera":{"detected":false,"x":960,"y":200}}]}
+_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live. Moments 30-60s. Use ASR word timings to place highlights. Score 0-1, tags, cam 1920x1080. No words in output. JSON:
+{"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline","camera":{"detected":false,"x":960,"y":200}}]}
 """
 '''
 

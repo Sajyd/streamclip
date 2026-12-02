@@ -55,6 +55,29 @@ async def test_issue_rotate_and_revoke_stream_key(client: httpx.AsyncClient) -> 
     assert missing.status_code == 404
 
 
+async def test_relay_target_starts_the_speech_spot(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Opening the /live tunnel starts Whisper before the first 5-minute segment ends."""
+    called: list[bool] = []
+
+    async def fake_reconcile(_session, _settings) -> None:
+        called.append(True)
+
+    monkeypatch.setattr("app.api.v1.ingest.asr_spot.reconcile", fake_reconcile)
+    account = await register(client, email="ingest-relay-asr@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    relay = await client.get(
+        f"{API}/ingest/hooks/relay-target",
+        params={"path": f"live/{issued['public_id']}/sc_live_asr"},
+        headers=hook,
+    )
+    assert relay.status_code == 200, relay.text
+    assert relay.json()["status"] == "ready"
+    assert called == [True]
+
+
 async def test_relay_target_starts_unique_dedicated_spot(
     client: httpx.AsyncClient,
 ) -> None:

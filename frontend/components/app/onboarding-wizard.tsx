@@ -33,6 +33,7 @@ type StepId =
   | "welcome"
   | "referral"
   | "usage"
+  | "virality"
   | "software"
   | "channel"
   | "ingest-key"
@@ -50,7 +51,15 @@ function buildSteps(
   software: "obs" | "streamlabs" | null,
   hasPlugin: boolean | null,
 ): StepId[] {
-  const head: StepId[] = ["welcome", "referral", "usage", "software", "channel", "ingest-key"];
+  const head: StepId[] = [
+    "welcome",
+    "referral",
+    "usage",
+    "virality",
+    "software",
+    "channel",
+    "ingest-key",
+  ];
   const tail: StepId[] = ["social", "premium", "live"];
 
   if (software === "streamlabs") {
@@ -97,6 +106,83 @@ const USAGES = [
   { id: "conference", label: "Conférence" },
   { id: "other", label: "Autre" },
 ] as const;
+
+const VIRALITY = [
+  {
+    id: "0.25",
+    score: 0.25 as const,
+    title: "Tous les moments",
+    body: "0.25 — chaque moment détecté, même les plus discrets.",
+    icon: "stack" as const,
+  },
+  {
+    id: "0.5",
+    score: 0.5 as const,
+    title: "Probablement viral",
+    body: "0.5 — seulement les moments qui ont de vraies chances de marcher.",
+    icon: "trend" as const,
+  },
+  {
+    id: "0.75",
+    score: 0.75 as const,
+    title: "Les plus viraux",
+    body: "0.75 — uniquement les pics les plus forts du live.",
+    icon: "bolt" as const,
+  },
+];
+
+function ViralityIcon({ kind }: { kind: "stack" | "trend" | "bolt" }) {
+  const common = "size-6";
+  if (kind === "stack") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden className={common}>
+        <path
+          d="M4 7.5 12 4l8 3.5L12 11 4 7.5Z"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M4 12.5 12 16l8-3.5M4 16.5 12 20l8-3.5"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  if (kind === "trend") {
+    return (
+      <svg viewBox="0 0 24 24" fill="none" aria-hidden className={common}>
+        <path
+          d="M4 16.5 9.5 11l3 3L20 6.5"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+        <path
+          d="M14 6.5h6v6"
+          stroke="currentColor"
+          strokeWidth="1.75"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        />
+      </svg>
+    );
+  }
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden className={common}>
+      <path
+        d="M13 3 5.5 13.5H12l-1 7.5 7.5-10.5H12L13 3Z"
+        stroke="currentColor"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
 
 const SOCIALS = [
   { id: "youtube" as const, label: "YouTube" },
@@ -296,6 +382,11 @@ export function OnboardingWizard({
   const [pending, startTransition] = useTransition();
   const [referral, setReferral] = useState<string | null>(initial.referral_source);
   const [usage, setUsage] = useState<string | null>(initial.usage);
+  const [highlightScore, setHighlightScore] = useState(
+    initial.highlight_min_score === 0.5 || initial.highlight_min_score === 0.75
+      ? String(initial.highlight_min_score)
+      : "0.25",
+  );
   const [software, setSoftware] = useState<"obs" | "streamlabs" | null>(initial.software);
   const [hasPlugin, setHasPlugin] = useState<boolean | null>(null);
   const [socials, setSocials] = useState<Array<"youtube" | "tiktok" | "instagram">>(
@@ -361,6 +452,15 @@ export function OnboardingWizard({
         return;
       }
       persist({ step: next, usage }, next);
+      return;
+    }
+    if (step === "virality") {
+      const chosen = VIRALITY.find((option) => option.id === highlightScore);
+      if (!chosen) {
+        toast("Choisissez un seuil.", "error");
+        return;
+      }
+      persist({ step: next, highlight_min_score: chosen.score }, next);
       return;
     }
     if (step === "software") {
@@ -510,6 +610,51 @@ export function OnboardingWizard({
           <StepHeader eyebrow="Contenu" title="Vous streamez quoi ?" />
           <div className="mt-6">
             <ChoiceGrid options={USAGES} value={usage} onChange={setUsage} />
+          </div>
+        </Card>
+      ) : null}
+
+      {step === "virality" ? (
+        <Card>
+          <StepHeader
+            eyebrow="Highlights"
+            title="À partir de quel score un moment devient un highlight ?"
+            hint="Un seul choix. Vous pourrez le changer plus tard dans les paramètres."
+          />
+          <div className="mt-6 grid gap-3" role="radiogroup" aria-label="Score minimum d'un highlight">
+            {VIRALITY.map((option) => {
+              const selected = highlightScore === option.id;
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => setHighlightScore(option.id)}
+                  className={cx(
+                    "flex items-start gap-4 rounded-2xl border px-4 py-4 text-left transition-all",
+                    selected
+                      ? "border-brand-400/60 bg-brand-500/15 text-white shadow-lg shadow-brand-500/10"
+                      : "border-white/10 bg-ink-950/60 text-ink-200 hover:border-white/20 hover:text-white",
+                  )}
+                >
+                  <span
+                    className={cx(
+                      "flex size-11 shrink-0 items-center justify-center rounded-xl",
+                      selected ? "bg-brand-500/25 text-brand-100" : "bg-white/5 text-ink-200",
+                    )}
+                  >
+                    <ViralityIcon kind={option.icon} />
+                  </span>
+                  <span>
+                    <span className="block text-sm font-medium">{option.title}</span>
+                    <span className={cx("mt-1 block text-xs", selected ? "text-ink-100" : "text-ink-400")}>
+                      {option.body}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </Card>
       ) : null}

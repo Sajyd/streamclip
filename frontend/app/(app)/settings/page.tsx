@@ -10,6 +10,7 @@ import {
   revokeSessionAction,
   updateProfileAction,
 } from "@/app/actions/account";
+import { updateHighlightScoreAction } from "@/app/actions/onboarding";
 import { resendVerificationAction } from "@/app/actions/auth";
 import { AutoRefresh } from "@/components/app/auto-refresh";
 import { StreamKeyManager } from "@/components/app/ingest-credentials";
@@ -50,6 +51,10 @@ async function Settings() {
       ? getSocialAccounts(token, PATH)
       : Promise.resolve({ items: [], oauth_available: false, platforms: [] }),
   ]);
+  const highlightScore =
+    me.onboarding.highlight_min_score === 0.5 || me.onboarding.highlight_min_score === 0.75
+      ? String(me.onboarding.highlight_min_score)
+      : "0.25";
   const timeZone = user.timezone;
   const timeZones = SUPPORTED_TIME_ZONES.includes(timeZone as (typeof SUPPORTED_TIME_ZONES)[number])
     ? SUPPORTED_TIME_ZONES
@@ -94,6 +99,27 @@ async function Settings() {
               label="Fuseau horaire"
               options={timeZones}
               defaultValue={timeZone}
+            />
+            <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
+          </Form>
+        </Card>
+
+        <Card>
+          <CardTitle>Highlights</CardTitle>
+          <CardDescription>
+            Un moment en dessous de ce score n&apos;est pas gardé comme highlight.
+          </CardDescription>
+          <Form action={updateHighlightScoreAction} className="mt-5">
+            <SelectField
+              name="highlight_min_score"
+              label="Score minimum"
+              options={["0.25", "0.5", "0.75"]}
+              labels={{
+                "0.25": "0.25 — Tous les moments",
+                "0.5": "0.5 — Probablement viral",
+                "0.75": "0.75 — Les plus viraux",
+              }}
+              defaultValue={highlightScore}
             />
             <SubmitButton pendingLabel="Enregistrement…">Enregistrer</SubmitButton>
           </Form>
