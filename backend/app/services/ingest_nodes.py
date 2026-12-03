@@ -311,16 +311,22 @@ async def _provision_node(
         from app.services.ingest_slots import pick_slot
 
         chosen = pick_slot(profile, int(details["slot"]))
-        mode = chosen["mode"] if chosen["mode"] in ("rtmp", "watch") else "rtmp"
+        mode = chosen["mode"] if chosen["mode"] in ("rtmp", "watch") else "watch"
         channel = chosen["channel"]
+        platform = chosen.get("platform") or "twitch"
+        from app.services.stream_source import slot_stream_url
+
+        stream_url = chosen.get("stream_url") or slot_stream_url(chosen)
         key = await ingest_service.get_active_key(session, organization_id)
         watch_path = f"live/{key.public_id}" if key is not None and mode == "watch" else ""
         launched = await launcher.launch(
             organization_id=organization_id,
             node_name=node.name,
             mode=mode,
-            channel=channel,
+            channel=channel if platform == "twitch" else "",
             watch_path=watch_path,
+            stream_url=stream_url if mode == "watch" else "",
+            platform=platform,
         )
     except Exception as exc:
         log.error("ingest_spot_launch_failed", organization_id=str(organization_id), error=str(exc))

@@ -46,7 +46,8 @@ async function LiveContent() {
         <Card>
           <CardTitle>Réglages du live</CardTitle>
           <CardDescription>
-            Le nom de chaîne sert au chat. La vidéo vient d&apos;OBS ou de streamlink.
+            Nom ou URL du live — Streamlink tire la vidéo (Twitch, YouTube, Kick, TikTok).
+            RTMP reste optionnel.
           </CardDescription>
           <div className="mt-5">
             <IngestSourceForm source={source} />

@@ -719,21 +719,24 @@ class StreamKeyIssueRequest(ApiModel):
 
 
 class IngestSlotOut(ApiModel):
-    """One live. Video is RTMP or streamlink; chat, speech and loudness are shared.
+    """One live. Video is Streamlink (default) or RTMP; speech and loudness are shared.
 
-    `channel` is a Twitch login, not an OAuth connection. Errors are empty when
-    the name resolves and public chat answers.
+    `channel` is a public handle or login (Twitch / YouTube / Kick / TikTok), not
+    an OAuth connection. Twitch chat is probed when platform is twitch.
     """
 
-    mode: Literal["rtmp", "watch"] = "rtmp"
+    mode: Literal["rtmp", "watch"] = "watch"
+    platform: Literal["twitch", "youtube", "kick", "tiktok"] = "twitch"
     channel: str = ""
+    stream_url: str = ""
     channel_error: str = ""
     chat_error: str = ""
 
 
 class IngestSlotIn(ApiModel):
-    mode: Literal["rtmp", "watch"] = "rtmp"
-    channel: Annotated[str, Field(max_length=32)] = ""
+    mode: Literal["rtmp", "watch"] = "watch"
+    platform: Literal["twitch", "youtube", "kick", "tiktok"] = "twitch"
+    channel: Annotated[str, Field(max_length=256)] = ""
 
 
 class IngestSourceOut(ApiModel):
@@ -746,8 +749,9 @@ class IngestSourceOut(ApiModel):
 class IngestSourceUpdate(ApiModel):
     slots: list[IngestSlotIn] = []
     # Older clients send a single live. Kept so a one-field form still saves.
-    mode: Literal["rtmp", "watch"] = "rtmp"
-    channel: Annotated[str, Field(max_length=32)] = ""
+    mode: Literal["rtmp", "watch"] = "watch"
+    platform: Literal["twitch", "youtube", "kick", "tiktok"] = "twitch"
+    channel: Annotated[str, Field(max_length=256)] = ""
 
 
 class IngestResolveRequest(ApiModel):

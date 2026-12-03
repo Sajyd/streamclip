@@ -111,7 +111,16 @@ export async function getDataExports(token: string, next: string): Promise<DataE
 
 const EMPTY_SOURCE: IngestSource = {
   slot_count: 1,
-  slots: [{ mode: "rtmp", channel: "", channel_error: "", chat_error: "" }],
+  slots: [
+    {
+      mode: "watch",
+      platform: "twitch",
+      channel: "",
+      stream_url: "",
+      channel_error: "",
+      chat_error: "",
+    },
+  ],
 };
 
 export async function getIngestSource(token: string, next: string): Promise<IngestSource> {

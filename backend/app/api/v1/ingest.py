@@ -349,14 +349,21 @@ def _slot_count(plan_streams: int) -> int:
 
 def _source_out(profile: dict, count: int) -> IngestSourceOut:
     from app.services.ingest_slots import pad_slots, read_slots
+    from app.services.stream_source import DEFAULT_PLATFORM, PLATFORMS, slot_stream_url
 
     rows = pad_slots(read_slots(profile), count)
     return IngestSourceOut(
         slot_count=count,
         slots=[
             IngestSlotOut(
-                mode=row["mode"] if row["mode"] in ("rtmp", "watch") else "rtmp",
+                mode=row["mode"] if row["mode"] in ("rtmp", "watch") else "watch",
+                platform=(
+                    row["platform"]
+                    if row.get("platform") in PLATFORMS
+                    else DEFAULT_PLATFORM
+                ),
                 channel=row["channel"],
+                stream_url=row.get("stream_url") or slot_stream_url(row),
                 channel_error=row["channel_error"],
                 chat_error=row["chat_error"],
             )
@@ -380,8 +387,8 @@ async def get_ingest_source(principal: CurrentPrincipal, ctx: Ctx) -> IngestSour
 async def update_ingest_source(
     body: IngestSourceUpdate, principal: CurrentPrincipal, ctx: Ctx
 ) -> IngestSourceOut:
-    from app.services import entitlements, twitch_channel
-    from app.services.ingest_slots import channel_ok, clean_channel
+    from app.services import entitlements, ingest as ingest_service, twitch_channel
+    from app.services.stream_source import normalize_slot
 
     if not principal.can_manage_organization:
         raise PermissionDeniedError(
@@ -390,7 +397,9 @@ async def update_ingest_source(
         )
     incoming = list(body.slots)
     if not incoming:
-        incoming = [IngestSlotIn(mode=body.mode, channel=body.channel)]
+        incoming = [
+            IngestSlotIn(mode=body.mode, platform=body.platform, channel=body.channel)
+        ]
     async with ctx.db.system_tx() as session:
         row = await session.get(OrganizationSettings, principal.organization_id)
         if row is None:
@@ -405,35 +414,47 @@ async def update_ingest_source(
         saved: list[dict[str, str]] = []
         for index, slot in enumerate(incoming):
             label = f"Live {index + 1}"
-            login = clean_channel(slot.channel)
-            if not login:
+            if not (slot.channel or "").strip():
                 raise AppError(
-                    f"{label} : indiquez le nom de la chaîne Twitch.",
+                    f"{label} : indiquez le nom du live ou l'URL.",
                     code="channel_required",
                 )
-            if not channel_ok(login):
+            normalized = normalize_slot(
+                mode=slot.mode, channel=slot.channel, platform=slot.platform
+            )
+            if normalized is None:
                 raise AppError(
-                    f"{label} : nom de chaîne Twitch invalide.",
+                    f"{label} : nom ou URL de live invalide "
+                    "(Twitch, YouTube, Kick ou TikTok).",
                     code="invalid_channel",
                 )
-            channel_error, chat_error = twitch_channel.probe(login)
-            if channel_error:
-                raise AppError(f"{label} : {channel_error}", code="channel_not_found")
-            mode = slot.mode if slot.mode in ("rtmp", "watch") else "rtmp"
-            saved.append(
-                {
-                    "mode": mode,
-                    "channel": login,
-                    "channel_error": "",
-                    "chat_error": chat_error,
-                }
+            chat_error = ""
+            if normalized["platform"] == "twitch":
+                channel_error, chat_error = twitch_channel.probe(normalized["channel"])
+                if channel_error:
+                    raise AppError(f"{label} : {channel_error}", code="channel_not_found")
+            saved.append({**normalized, "chat_error": chat_error})
+        # Streamlink watch boots against live/{public_id}; ensure a key exists.
+        if any(item["mode"] == "watch" for item in saved):
+            existing = await ingest_service.get_active_key(
+                session, principal.organization_id
             )
+            if existing is None:
+                await ingest_service.create_or_rotate_key(
+                    session,
+                    organization_id=principal.organization_id,
+                    user_id=principal.user_id,
+                    label="Streamlink",
+                )
         profile = dict(row.preference_profile or {})
         profile["ingest_slots"] = saved
         # First slot stays on the old keys so a launch that has not been
         # updated still reads a channel.
         profile["ingest_mode"] = saved[0]["mode"]
-        profile["twitch_channel"] = saved[0]["channel"]
+        profile["ingest_platform"] = saved[0]["platform"]
+        profile["twitch_channel"] = (
+            saved[0]["channel"] if saved[0]["platform"] == "twitch" else ""
+        )
         row.preference_profile = profile
         await session.flush()
     return _source_out({"ingest_slots": saved}, count)

@@ -1,4 +1,4 @@
-"""Own RTMP live or streamlink: one Twitch login per simultaneous live."""
+"""Streamlink (default) or RTMP: one live handle per simultaneous slot."""
 
 import httpx
 import pytest
@@ -14,13 +14,22 @@ def _twitch_ok(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(twitch_channel, "probe", lambda _login: ("", ""))
 
 
-async def test_ingest_source_defaults_to_one_rtmp_slot(client: httpx.AsyncClient) -> None:
+async def test_ingest_source_defaults_to_one_watch_slot(client: httpx.AsyncClient) -> None:
     account = await register(client)
     current = await client.get(f"{API}/ingest/source", headers=account.headers)
     assert current.status_code == 200, current.text
     assert current.json() == {
         "slot_count": 1,
-        "slots": [{"mode": "rtmp", "channel": "", "channel_error": "", "chat_error": ""}],
+        "slots": [
+            {
+                "mode": "watch",
+                "platform": "twitch",
+                "channel": "",
+                "stream_url": "",
+                "channel_error": "",
+                "chat_error": "",
+            }
+        ],
     }
 
 
@@ -29,7 +38,7 @@ async def test_channel_is_required_and_checked(client: httpx.AsyncClient, monkey
     empty = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
-        json={"slots": [{"mode": "rtmp", "channel": ""}]},
+        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": ""}]},
     )
     assert empty.status_code == 400
     assert error_code(empty) == "channel_required"
@@ -37,7 +46,7 @@ async def test_channel_is_required_and_checked(client: httpx.AsyncClient, monkey
     bad = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
-        json={"slots": [{"mode": "watch", "channel": "no spaces"}]},
+        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": "no spaces"}]},
     )
     assert bad.status_code == 400
     assert error_code(bad) == "invalid_channel"
@@ -50,7 +59,7 @@ async def test_channel_is_required_and_checked(client: httpx.AsyncClient, monkey
     missing = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
-        json={"slots": [{"mode": "rtmp", "channel": "nobody"}]},
+        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": "nobody"}]},
     )
     assert missing.status_code == 400
     assert error_code(missing) == "channel_not_found"
@@ -67,13 +76,37 @@ async def test_chat_problem_is_saved_and_shown(client: httpx.AsyncClient, monkey
     saved = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
-        json={"slots": [{"mode": "rtmp", "channel": "@XQC"}]},
+        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": "@XQC"}]},
     )
     assert saved.status_code == 200, saved.text
     slot = saved.json()["slots"][0]
     assert slot["channel"] == "xqc"
-    assert slot["mode"] == "rtmp"
+    assert slot["mode"] == "watch"
+    assert slot["platform"] == "twitch"
+    assert "twitch.tv/xqc" in slot["stream_url"]
     assert "Chat injoignable" in slot["chat_error"]
+
+
+async def test_kick_and_youtube_urls_are_accepted(client: httpx.AsyncClient) -> None:
+    account = await register(client)
+    saved = await client.put(
+        f"{API}/ingest/source",
+        headers=account.headers,
+        json={
+            "slots": [
+                {
+                    "mode": "watch",
+                    "platform": "kick",
+                    "channel": "https://kick.com/Nickmercs",
+                }
+            ]
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    slot = saved.json()["slots"][0]
+    assert slot["platform"] == "kick"
+    assert slot["channel"].lower() == "nickmercs"
+    assert "kick.com/" in slot["stream_url"]
 
 
 async def test_two_live_plan_stores_two_channels(
@@ -99,21 +132,22 @@ async def _two_slots(client: httpx.AsyncClient) -> None:
         headers=account.headers,
         json={
             "slots": [
-                {"mode": "rtmp", "channel": "foo_bar"},
-                {"mode": "watch", "channel": "other"},
+                {"mode": "watch", "platform": "twitch", "channel": "foo_bar"},
+                {"mode": "rtmp", "platform": "youtube", "channel": "@OtherChan"},
             ]
         },
     )
     assert saved.status_code == 200, saved.text
     body = saved.json()
     assert body["slot_count"] == 2
-    assert [slot["channel"] for slot in body["slots"]] == ["foo_bar", "other"]
-    assert [slot["mode"] for slot in body["slots"]] == ["rtmp", "watch"]
+    assert [slot["channel"] for slot in body["slots"]] == ["foo_bar", "OtherChan"]
+    assert [slot["mode"] for slot in body["slots"]] == ["watch", "rtmp"]
+    assert [slot["platform"] for slot in body["slots"]] == ["twitch", "youtube"]
 
     refused = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
-        json={"slots": [{"mode": "rtmp", "channel": "onlyone"}]},
+        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": "onlyone"}]},
     )
     assert refused.status_code == 400
     assert error_code(refused) == "slot_count"

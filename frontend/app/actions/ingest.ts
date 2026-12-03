@@ -10,14 +10,21 @@ import type { IngestResolve, IngestSource, StreamKey } from "@/types/api";
 export type IssueKeyState = FormState & { key?: StreamKey };
 export type ResolveState = FormState & { resolve?: IngestResolve };
 
+const PLATFORMS = new Set(["twitch", "youtube", "kick", "tiktok"]);
+
+function platformOf(raw: string): "twitch" | "youtube" | "kick" | "tiktok" {
+  return PLATFORMS.has(raw) ? (raw as "twitch" | "youtube" | "kick" | "tiktok") : "twitch";
+}
+
 export async function saveIngestSourceAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
   const count = Math.max(1, Number(text(formData, "slot_count") || "1"));
   const slots = Array.from({ length: count }, (_, index) => ({
-    mode: text(formData, `mode_${index}`) === "watch" ? "watch" : "rtmp",
-    channel: text(formData, `channel_${index}`).replace(/^[@#]/, "").toLowerCase(),
+    mode: text(formData, `mode_${index}`) === "rtmp" ? "rtmp" : "watch",
+    platform: platformOf(text(formData, `platform_${index}`)),
+    channel: text(formData, `channel_${index}`).trim(),
   }));
   const result = await authorized((token) =>
     api<IngestSource>("/ingest/source", {
@@ -30,6 +37,7 @@ export async function saveIngestSourceAction(
     const values: Record<string, string> = { slot_count: String(count) };
     for (const [index, slot] of slots.entries()) {
       values[`mode_${index}`] = slot.mode;
+      values[`platform_${index}`] = slot.platform;
       values[`channel_${index}`] = slot.channel;
     }
     return failure(result.error, values);
@@ -39,10 +47,10 @@ export async function saveIngestSourceAction(
     .map((slot, index) => {
       const video = slot.mode === "watch" ? "streamlink" : "RTMP";
       const problem = slot.chat_error ? ` — ${slot.chat_error}` : "";
-      return `Live ${index + 1} : ${video}, chat de ${slot.channel}${problem}`;
+      return `Live ${index + 1} : ${video} (${slot.platform}) · ${slot.channel}${problem}`;
     })
     .join(". ");
-  return success(`${saved}. Le prochain serveur croise le chat, la parole et le volume.`);
+  return success(`${saved}.`);
 }
 
 export async function issueIngestKeyAction(

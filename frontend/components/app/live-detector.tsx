@@ -122,10 +122,10 @@ export function LiveDetector({
     <div className="flex items-center gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3.5">
       <span className="size-3 shrink-0 animate-pulse rounded-full bg-brand-400" />
       <div className="min-w-0">
-        <p className="text-sm font-semibold text-brand-200">En attente de votre live</p>
+        <p className="text-sm font-semibold text-brand-200">En attente du live</p>
         <p className="text-sm text-ink-200">
-          Démarrez la diffusion dans OBS ou Streamlabs. La détection est automatique — rien à
-          cliquer.
+          Lancez le suivi Streamlink (ou OBS en RTMP). On rattrape depuis le début disponible,
+          puis on reste sur le direct — la détection est automatique.
         </p>
       </div>
     </div>

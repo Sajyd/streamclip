@@ -45,7 +45,16 @@ async function Settings() {
       ? getIngestSource(token, PATH)
       : Promise.resolve({
           slot_count: 1,
-          slots: [{ mode: "rtmp" as const, channel: "", channel_error: "", chat_error: "" }],
+          slots: [
+            {
+              mode: "watch" as const,
+              platform: "twitch" as const,
+              channel: "",
+              stream_url: "",
+              channel_error: "",
+              chat_error: "",
+            },
+          ],
         }),
     capabilities.social_oauth && canManage
       ? getSocialAccounts(token, PATH)

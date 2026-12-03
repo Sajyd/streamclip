@@ -461,9 +461,13 @@ export type AdminExport = {
 
 export type AdminExportList = { items: AdminExport[]; next_cursor: string | null };
 
+export type IngestPlatform = "twitch" | "youtube" | "kick" | "tiktok";
+
 export type IngestSlot = {
   mode: "rtmp" | "watch";
+  platform: IngestPlatform;
   channel: string;
+  stream_url: string;
   channel_error: string;
   chat_error: string;
 };

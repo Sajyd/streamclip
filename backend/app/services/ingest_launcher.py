@@ -28,7 +28,7 @@ log = structlog.get_logger(__name__)
 USER_DATA_GZIP_LIMIT = 16384
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
-_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live. Moments 30-60s. Use ASR word timings to place highlights. Score 0-1, tags, cam 1920x1080. No words in output. JSON:
+_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min. Moments 30-60s via ASR. Score 0-1. No words out. JSON:
 {"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline","camera":{"detected":false,"x":960,"y":200}}]}
 """
 '''
@@ -141,9 +141,11 @@ class SpotLauncher(Protocol):
         *,
         organization_id: uuid.UUID,
         node_name: str,
-        mode: str = "rtmp",
+        mode: str = "watch",
         channel: str = "",
         watch_path: str = "",
+        stream_url: str = "",
+        platform: str = "twitch",
     ) -> LaunchResult: ...
 
     async def terminate(self, *, instance_id: str) -> None: ...
@@ -162,13 +164,15 @@ class FakeSpotLauncher:
         *,
         organization_id: uuid.UUID,
         node_name: str,
-        mode: str = "rtmp",
+        mode: str = "watch",
         channel: str = "",
         watch_path: str = "",
+        stream_url: str = "",
+        platform: str = "twitch",
     ) -> LaunchResult:
         import hashlib
 
-        _ = (organization_id, mode, channel, watch_path)
+        _ = (organization_id, mode, channel, watch_path, stream_url, platform)
         # Stable for a given node name (relaunch) and different for each live slot.
         digest = hashlib.sha256(node_name.encode()).hexdigest()[:12]
         instance_id = f"i-fake-{digest}"
@@ -203,7 +207,13 @@ class AwsSpotLauncher:
         )
 
     def _boot_env_text(
-        self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
+        self,
+        *,
+        mode: str = "watch",
+        channel: str = "",
+        watch_path: str = "",
+        stream_url: str = "",
+        platform: str = "twitch",
     ) -> str:
         """Shell env for the spot. Stays in user-data, never in the media bucket."""
         settings = self._settings
@@ -217,6 +227,14 @@ class AwsSpotLauncher:
             else ""
         )
         auth_with_secret = f"{auth_url}?ingest_secret={hook}" if auth_url else ""
+        safe_url = stream_url.strip()
+        if safe_url and (
+            "\n" in safe_url
+            or "\r" in safe_url
+            or not re.match(r"^https?://[^\s\"']+$", safe_url)
+        ):
+            safe_url = ""
+        watch_ready = bool(mode == "watch" and safe_url and watch_path)
         values = {
             "HOOK": hook,
             "EVENT_URL": event_url,
@@ -233,10 +251,13 @@ class AwsSpotLauncher:
                 settings.bedrock_model or "global.openai.gpt-6-luna"
             ).strip(),
             "AUTH_HTTP_ADDRESS": auth_with_secret,
-            "MODE": "watch" if mode == "watch" and channel and watch_path else "rtmp",
+            "MODE": "watch" if watch_ready else "rtmp",
+            # Twitch chat login only — other platforms leave chat idle.
             "CH": channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else "",
-            "WATCH_PATH": watch_path if mode == "watch" else "",
+            "WATCH_PATH": watch_path if watch_ready else "",
+            "STREAM_URL": safe_url if watch_ready else "",
         }
+        _ = platform  # reserved for future agent-side chat routing
         lines = []
         for key, value in values.items():
             if "\n" in value or "\r" in value:
@@ -278,13 +299,25 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         return _strip_docstrings(text)
 
     def _user_data_script(
-        self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
+        self,
+        *,
+        mode: str = "watch",
+        channel: str = "",
+        watch_path: str = "",
+        stream_url: str = "",
+        platform: str = "twitch",
     ) -> str:
         """Self-contained boot script. Nothing is written to the media bucket."""
         region = (
             self._settings.ingest_ec2_region or self._settings.s3_region or "eu-north-1"
         )
-        env_text = self._boot_env_text(mode=mode, channel=channel, watch_path=watch_path)
+        env_text = self._boot_env_text(
+            mode=mode,
+            channel=channel,
+            watch_path=watch_path,
+            stream_url=stream_url,
+            platform=platform,
+        )
         agent = self._packed_agent_source()
         onbox = self._packed_onbox_source()
         bootstrap = _strip_shell_comments(self._bootstrap_script(region))
@@ -327,8 +360,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             + chunks["bootstrap"]
             + "dnf install -y awscli python3 python3-pip || true\n"
             "python3 -m pip install --ignore-installed 'boto3>=1.34' || true\n"
-            '[ "$MODE" = watch ] && python3 -m pip install --ignore-installed'
-            " 'streamlink>=6' || true\n"
+            '[ "$MODE" = watch ] && pip3 install -q streamlink || true\n'
             "command -v ffmpeg >/dev/null || {"
             " F=$(mktemp -d);"
             " curl -fsSL https://johnvansickle.com/ffmpeg/releases/"
@@ -339,17 +371,27 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             " rm -rf $F;}\n"
             "systemctl enable --now streamclip-agent || true\n"
             "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
-            'if [ "$MODE" = watch ] && [ -n "$CH" ] && [ -n "$WATCH_PATH" ]; then\n'
+            'if [ "$MODE" = watch ] && [ -n "$STREAM_URL" ] && [ -n "$WATCH_PATH" ]; then\n'
             '  /usr/local/bin/on "$WATCH_PATH" || true\n'
             "fi\n"
         )
 
     def _user_data_gzip(
-        self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
+        self,
+        *,
+        mode: str = "watch",
+        channel: str = "",
+        watch_path: str = "",
+        stream_url: str = "",
+        platform: str = "twitch",
     ) -> bytes:
         """Gzip for cloud-init. Reject anything over the 16 KiB EC2 raw limit."""
         raw = self._user_data_script(
-            mode=mode, channel=channel, watch_path=watch_path
+            mode=mode,
+            channel=channel,
+            watch_path=watch_path,
+            stream_url=stream_url,
+            platform=platform,
         ).encode("utf-8")
         packed = gzip.compress(raw, compresslevel=9, mtime=0)
         if len(packed) > USER_DATA_GZIP_LIMIT:
@@ -417,19 +459,25 @@ while true; do
   OUT="/var/lib/streamclip/segments/${{SAFE}}_$(printf %04d "$SEQ").mp4"
   ANALYZE="/var/lib/streamclip/segments/analyze_${{SAFE}}_$(printf %04d "$SEQ").mp4"
   rm -f "$PART" "$OUT" "$ANALYZE" "$PART.fifo"
-  SLPID=0
   INPUT="rtmp://127.0.0.1:1935/${{PATH_NAME}}"
   STARTED_AT=$(date +%s)
-  if [ "$MODE" = watch ] && [ -n "$CH" ]; then
-    mkfifo "$PART.fifo"
-    streamlink "twitch.tv/$CH" best -O > "$PART.fifo" 2>>"$LOG" &
-    SLPID=$!
-    INPUT="$PART.fifo"
+  SEEK=""; RWT="-rw_timeout 20000000"
+  if [ "$MODE" = watch ] && [ -n "$STREAM_URL" ]; then
+    WTS="/var/lib/streamclip/segments/${{SAFE}}.watch.ts"; WPF="/var/run/streamclip/watch_${{SAFE}}.pid"
+    _sl(){{ streamlink --hls-live-restart "$STREAM_URL" best -o "$WTS" --force >>"$LOG" 2>&1 & echo $!> "$WPF";}}
+    WPID=$(cat "$WPF" 2>/dev/null||true)
+    [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null || {{ rm -f "$WTS"; _sl; WPID=$(cat "$WPF"); }}
+    NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0
+    while [ "$WAIT" -lt $((RECORD_S+180)) ]; do
+      kill -0 "$WPID" 2>/dev/null||{{ _sl; WPID=$(cat "$WPF"); }}
+      SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break
+      sleep 2; WAIT=$((WAIT+2))
+    done
+    INPUT="$WTS"; SEEK="-ss $((SEQ*RECORD_S))"; RWT=""
   fi
-  ffmpeg -hide_banner -loglevel warning -y -threads 1 -rw_timeout 20000000 \\
-      -fflags +genpts+discardcorrupt -i "$INPUT" -t "$RECORD_S" \\
-      -map "0:v:0" -map "0:a:0?" -c copy -avoid_negative_ts make_zero \\
-      -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
+  ffmpeg -hide_banner -loglevel warning -y -threads 1 $RWT -fflags +genpts+discardcorrupt \\
+      $SEEK -i "$INPUT" -t "$RECORD_S" -map "0:v:0" -map "0:a:0?" -c copy \\
+      -avoid_negative_ts make_zero -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
       "$PART" >>"$LOG" 2>&1 &
   FF_PID=$!
   LAST_SIZE=0; STALL=0; STARTED=$SECONDS; LIMIT_S=$((RECORD_S + 45))
@@ -446,10 +494,8 @@ while true; do
           -d "{{\\"event\\":\\"tick\\",\\"path\\":\\"${{PATH_NAME}}\\",\\"protocol\\":\\"rtmp\\",\\"processed_ms\\":1}}" \\
           "$EVENT_URL" >/dev/null 2>&1 || true
       kill -TERM "$FF_PID" 2>/dev/null || true
-      [ "$SLPID" = 0 ] || kill -TERM "$SLPID" 2>/dev/null || true
       sleep 1
       kill -KILL "$FF_PID" 2>/dev/null || true
-      [ "$SLPID" = 0 ] || kill -KILL "$SLPID" 2>/dev/null || true
       break
     fi
   done
@@ -507,7 +553,6 @@ cat > /usr/local/bin/on <<'ONREADY'
 PATH_NAME="$1"
 SAFE=$(echo "$PATH_NAME" | tr '/:' '__')
 mkdir -p /var/run/streamclip /var/lib/streamclip/segments
-# shellcheck disable=SC1091
 [ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
 RESP=$(curl -fsS -X POST -H "Content-Type: application/json" \\
   -H "X-Streamclip-Ingest-Secret: $HOOK" \\
@@ -518,10 +563,7 @@ printf '%s\\n' "$PATH_NAME" > "/var/run/streamclip/seg_${{SAFE}}.path" || true
 if [ -n "$SESSION_ID" ]; then
   PREV=$(cat "/var/run/streamclip/seg_${{SAFE}}.session" 2>/dev/null | tr -d '[:space:]' || true)
   echo "$SESSION_ID" > "/var/run/streamclip/seg_${{SAFE}}.session"
-  # New live → new S3 folder and sequence counter (history stays under old ids).
-  if [ "$PREV" != "$SESSION_ID" ]; then
-    echo 0 > "/var/run/streamclip/seg_${{SAFE}}.seq"
-  fi
+  [ "$PREV" != "$SESSION_ID" ] && echo 0 > "/var/run/streamclip/seg_${{SAFE}}.seq"
 fi
 if ! curl -fsS -X POST -H "Content-Type: application/json" \\
     -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
@@ -534,16 +576,16 @@ chmod +x /usr/local/bin/on
 cat > /usr/local/bin/off <<'OFFREADY'
 #!/bin/bash
 PATH_NAME="$1"
+SAFE=$(echo "$PATH_NAME" | tr '/:' '__')
 [ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
 curl -fsS -X POST -H "Content-Type: application/json" \\
   -H "X-Streamclip-Ingest-Secret: $HOOK" \\
   -d "{{\\"event\\":\\"publisher_disconnect\\",\\"path\\":\\"$PATH_NAME\\",\\"protocol\\":\\"rtmp\\"}}" \\
   "$EVENT_URL" || true
-# Stop the local recorder. Leaving it running polls segment-gate forever and
-# used to keep the dashboard on "En direct" after OBS quit.
 curl -fsS -X POST -H "Content-Type: application/json" \\
   -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
   "http://127.0.0.1:8080/stop" || true
+WP="/var/run/streamclip/watch_${{SAFE}}.pid";[ -f "$WP" ]&&kill -TERM "$(cat "$WP" 2>/dev/null)" 2>/dev/null;rm -f "$WP"
 OFFREADY
 chmod +x /usr/local/bin/off
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'
@@ -610,9 +652,11 @@ systemctl enable --now mediamtx
         *,
         organization_id: uuid.UUID,
         node_name: str,
-        mode: str = "rtmp",
+        mode: str = "watch",
         channel: str = "",
         watch_path: str = "",
+        stream_url: str = "",
+        platform: str = "twitch",
     ) -> LaunchResult:
         settings = self._settings
         if not settings.ingest_launcher_configured:
@@ -626,7 +670,11 @@ systemctl enable --now mediamtx
             # must stay <= 16384. Hook and ASR keys stay in this payload,
             # not in the media bucket (every spot can read tmp/*).
             user_data_gz = self._user_data_gzip(
-                mode=mode, channel=channel, watch_path=watch_path
+                mode=mode,
+                channel=channel,
+                watch_path=watch_path,
+                stream_url=stream_url,
+                platform=platform,
             )
             kwargs: dict = {
                 "ImageId": settings.ingest_ec2_ami_id,

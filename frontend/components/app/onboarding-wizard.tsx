@@ -1,87 +1,78 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useMemo, useState, useTransition } from "react";
+import { useState, useTransition } from "react";
 
 import { checkoutAction } from "@/app/actions/billing";
-import { saveIngestSourceAction } from "@/app/actions/ingest";
+import { resolveIngestAction, saveIngestSourceAction } from "@/app/actions/ingest";
 import {
   completeOnboardingAction,
   saveOnboardingAction,
   type OnboardingPatch,
 } from "@/app/actions/onboarding";
-import { CopyField, StreamKeyManager } from "@/components/app/ingest-credentials";
 import { LiveDetector } from "@/components/app/live-detector";
-import {
-  PluginConnectStep,
-  PluginDownloadStep,
-  PluginInstallStep,
-  PluginVerifyStep,
-  StreamlabsConnectStep,
-  type Creds,
-} from "@/components/app/obs-rtmp-guide";
 import { PlanCard } from "@/components/plan-card";
 import { buttonClasses } from "@/components/ui/button";
-import { toast } from "@/components/ui/toast";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import { toast } from "@/components/ui/toast";
 import { idleState } from "@/lib/form-state";
 import { cx } from "@/lib/format";
-import type { BillingOverview, Onboarding, Plan, StreamKey, StreamSession } from "@/types/api";
+import type {
+  BillingOverview,
+  IngestPlatform,
+  Onboarding,
+  Plan,
+  StreamKey,
+  StreamSession,
+} from "@/types/api";
 
 type StepId =
   | "welcome"
   | "referral"
   | "usage"
   | "virality"
-  | "software"
   | "channel"
-  | "ingest-key"
-  | "plugin-ask"
-  | "plugin-download"
-  | "plugin-install"
-  | "plugin-verify"
-  | "plugin-connect"
-  | "streamlabs-setup"
   | "social"
   | "premium"
   | "live";
 
-function buildSteps(
-  software: "obs" | "streamlabs" | null,
-  hasPlugin: boolean | null,
-): StepId[] {
-  const head: StepId[] = [
-    "welcome",
-    "referral",
-    "usage",
-    "virality",
-    "software",
-    "channel",
-    "ingest-key",
-  ];
-  const tail: StepId[] = ["social", "premium", "live"];
+const STEPS: StepId[] = [
+  "welcome",
+  "referral",
+  "usage",
+  "virality",
+  "channel",
+  "social",
+  "premium",
+  "live",
+];
 
-  if (software === "streamlabs") {
-    return [...head, "streamlabs-setup", ...tail];
-  }
+const LEGACY_STEPS = new Set([
+  "software",
+  "ingest-key",
+  "plugin-ask",
+  "plugin-download",
+  "plugin-install",
+  "plugin-verify",
+  "plugin-connect",
+  "streamlabs-setup",
+  "obs-guide",
+  "obs-setup",
+]);
 
-  // OBS (default while software unknown: show ask only)
-  const mid: StepId[] = ["plugin-ask"];
-  if (hasPlugin === false) {
-    mid.push("plugin-download", "plugin-install", "plugin-verify");
-  }
-  if (hasPlugin !== null) {
-    mid.push("plugin-connect");
-  }
-  return [...head, ...mid, ...tail];
-}
-
-function resolveStep(raw: string, steps: StepId[]): StepId {
-  if (raw === "obs-guide" || raw === "obs-setup") return "ingest-key";
-  if (steps.includes(raw as StepId)) return raw as StepId;
+function resolveStep(raw: string): StepId {
+  if (LEGACY_STEPS.has(raw)) return "channel";
+  if (STEPS.includes(raw as StepId)) return raw as StepId;
   return "welcome";
 }
+
+const PLATFORMS: ReadonlyArray<{ id: IngestPlatform; label: string; placeholder: string }> = [
+  { id: "twitch", label: "Twitch", placeholder: "xqc" },
+  { id: "youtube", label: "YouTube", placeholder: "@pseudo" },
+  { id: "kick", label: "Kick", placeholder: "nom" },
+  { id: "tiktok", label: "TikTok", placeholder: "@pseudo" },
+];
 
 const REFERRALS = [
   { id: "youtube", label: "YouTube" },
@@ -190,20 +181,20 @@ const SOCIALS = [
   { id: "instagram" as const, label: "Instagram" },
 ];
 
-function Progress({ step, steps }: { step: StepId; steps: StepId[] }) {
-  const index = Math.max(0, steps.indexOf(step));
+function Progress({ step }: { step: StepId }) {
+  const index = Math.max(0, STEPS.indexOf(step));
   return (
     <div className="mb-8">
       <div className="flex items-center justify-between text-xs text-ink-400">
         <span>
-          Étape {index + 1} / {steps.length}
+          Étape {index + 1} / {STEPS.length}
         </span>
-        <span>{Math.round(((index + 1) / steps.length) * 100)} %</span>
+        <span>{Math.round(((index + 1) / STEPS.length) * 100)} %</span>
       </div>
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink-800">
         <div
           className="h-full rounded-full bg-gradient-to-r from-brand-500 to-flare-400 transition-all duration-500"
-          style={{ width: `${((index + 1) / steps.length) * 100}%` }}
+          style={{ width: `${((index + 1) / STEPS.length) * 100}%` }}
         />
       </div>
     </div>
@@ -268,33 +259,31 @@ function StepHeader({
   );
 }
 
-function WelcomeIcon({ kind }: { kind: "key" | "plugin" | "live" }) {
+function WelcomeIcon({ kind }: { kind: "channel" | "watch" | "live" }) {
   const common = "size-7 text-brand-200";
-  if (kind === "key") {
+  if (kind === "channel") {
     return (
       <svg viewBox="0 0 24 24" fill="none" aria-hidden className={common}>
-        <circle cx="8" cy="14" r="3.25" stroke="currentColor" strokeWidth="1.75" />
+        <circle cx="12" cy="8" r="3.25" stroke="currentColor" strokeWidth="1.75" />
         <path
-          d="M10.5 12.5 19 4.5M16.5 4.5h3v3"
+          d="M5.5 18.5c1.6-3 4-4.5 6.5-4.5s4.9 1.5 6.5 4.5"
           stroke="currentColor"
           strokeWidth="1.75"
           strokeLinecap="round"
-          strokeLinejoin="round"
         />
       </svg>
     );
   }
-  if (kind === "plugin") {
+  if (kind === "watch") {
     return (
       <svg viewBox="0 0 24 24" fill="none" aria-hidden className={common}>
-        <rect x="3.5" y="4.5" width="17" height="12" rx="2.5" stroke="currentColor" strokeWidth="1.75" />
-        <path d="M8 20.5h8M12 16.5v4" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" />
         <path
-          d="M8 9.5h3.5v3H8zM14 9.5h2.5M14 12.5h2.5"
+          d="M4 7.5h16v9H4z"
           stroke="currentColor"
           strokeWidth="1.75"
-          strokeLinecap="round"
+          strokeLinejoin="round"
         />
+        <path d="m10 10.5 5 2-5 2v-4Z" fill="currentColor" />
       </svg>
     );
   }
@@ -308,26 +297,25 @@ function WelcomeIcon({ kind }: { kind: "key" | "plugin" | "live" }) {
 
 const WELCOME_STEPS = [
   {
-    kind: "key" as const,
-    title: "Votre clé STREAMCLIP",
-    body: "On crée une clé secrète. Vous la collez une fois — elle identifie votre compte.",
+    kind: "channel" as const,
+    title: "Indiquez le live",
+    body: "Votre chaîne ou celle d’un autre — Twitch, YouTube, Kick ou TikTok. Nom ou URL.",
   },
   {
-    kind: "plugin" as const,
-    title: "Branchez OBS / Streamlabs",
-    body: "Ajoutez STREAMCLIP en destination supplémentaire. Votre live principal ne bouge pas.",
+    kind: "watch" as const,
+    title: "Du début jusqu’au live",
+    body: "On récupère le flux depuis le début disponible, on rattrape le direct, puis on continue.",
   },
   {
     kind: "live" as const,
-    title: "Diffusez — on s’occupe du reste",
-    body: "Dès que le live démarre, on détecte le signal et on prépare vos clips automatiquement.",
+    title: "Clips en automatique",
+    body: "Les highlights partent dès le début du flux, puis suivent le live en cours.",
   },
 ] as const;
 
 function WelcomeRoadmap() {
   return (
     <ol className="relative mt-8 grid gap-3 sm:grid-cols-3 sm:gap-0">
-      {/* Connector line (desktop) */}
       <div
         aria-hidden
         className="pointer-events-none absolute top-10 right-[16%] left-[16%] hidden h-px bg-gradient-to-r from-brand-500/0 via-brand-400/50 to-brand-500/0 sm:block"
@@ -359,10 +347,6 @@ function WelcomeRoadmap() {
 export function OnboardingWizard({
   initial,
   displayName,
-  canManage,
-  ingestOnline,
-  ingestRtmpUrl,
-  ingestKey,
   sessions,
   plans,
   overview,
@@ -387,36 +371,19 @@ export function OnboardingWizard({
       ? String(initial.highlight_min_score)
       : "0.25",
   );
-  const [software, setSoftware] = useState<"obs" | "streamlabs" | null>(initial.software);
-  const [hasPlugin, setHasPlugin] = useState<boolean | null>(null);
   const [socials, setSocials] = useState<Array<"youtube" | "tiktok" | "instagram">>(
     initial.social_platforms,
   );
-  /** Clear secret kept only in memory until onboarding ends. */
-  const [creds, setCreds] = useState<Creds | null>(null);
   const [liveDetected, setLiveDetected] = useState(initial.live_detected);
+  const [startingWatch, setStartingWatch] = useState(false);
   const slotCount = Math.max(1, Math.min(5, overview.plan.max_concurrent_streams || 1));
   const [channels, setChannels] = useState<string[]>(() => Array.from({ length: slotCount }, () => ""));
-  const [modes, setModes] = useState<Array<"rtmp" | "watch">>(() =>
-    Array.from({ length: slotCount }, () => "rtmp"),
+  const [platforms, setPlatforms] = useState<IngestPlatform[]>(() =>
+    Array.from({ length: slotCount }, () => "twitch"),
   );
-
-  const steps = useMemo(() => buildSteps(software, hasPlugin), [software, hasPlugin]);
   const [step, setStep] = useState<StepId>(() =>
-    initial.completed ? "live" : resolveStep(initial.step, buildSteps(initial.software, null)),
+    initial.completed ? "live" : resolveStep(initial.step),
   );
-
-  function captureKey(key: StreamKey) {
-    if (!key.stream_key) return;
-    setCreds({
-      server: key.rtmps_url || ingestRtmpUrl || "",
-      streamKey: key.stream_key,
-    });
-  }
-
-  function wipeSecret() {
-    setCreds(null);
-  }
 
   function persist(patch: OnboardingPatch, next?: StepId) {
     startTransition(async () => {
@@ -431,8 +398,8 @@ export function OnboardingWizard({
   }
 
   function goNext() {
-    const index = steps.indexOf(step);
-    const next = steps[Math.min(index + 1, steps.length - 1)] ?? "live";
+    const index = STEPS.indexOf(step);
+    const next = STEPS[Math.min(index + 1, STEPS.length - 1)] ?? "live";
 
     if (step === "welcome") {
       persist({ step: next }, next);
@@ -463,32 +430,25 @@ export function OnboardingWizard({
       persist({ step: next, highlight_min_score: chosen.score }, next);
       return;
     }
-    if (step === "software") {
-      if (!software) {
-        toast("Choisissez OBS ou Streamlabs.", "error");
-        return;
-      }
-      persist({ step: next, software }, next);
-      return;
-    }
     if (step === "channel") {
-      if (channels.some((name) => name.trim().replace(/^[@#]/, "").length < 3)) {
-        toast("Indiquez le nom Twitch de chaque live, sans le @.", "error");
+      if (channels.some((name) => name.trim().replace(/^[@#]/, "").length < 2)) {
+        toast("Indiquez le nom du live ou l’URL pour chaque slot.", "error");
         return;
       }
       const data = new FormData();
       data.set("slot_count", String(slotCount));
       channels.forEach((name, index) => {
-        data.set(`mode_${index}`, modes[index] ?? "rtmp");
+        data.set(`mode_${index}`, "watch");
+        data.set(`platform_${index}`, platforms[index] ?? "twitch");
         data.set(`channel_${index}`, name);
       });
       startTransition(async () => {
         const result = await saveIngestSourceAction(idleState, data);
         if (result.status === "error") {
-          toast(result.message ?? "Chaîne introuvable.", "error");
+          toast(result.message ?? "Live introuvable.", "error");
           return;
         }
-        const saved = await saveOnboardingAction({ step: next });
+        const saved = await saveOnboardingAction({ step: next, ingest_ready: true });
         if (saved.status === "error") {
           toast(saved.message ?? "Enregistrement impossible.", "error");
           return;
@@ -496,33 +456,6 @@ export function OnboardingWizard({
         setStep(next);
         router.refresh();
       });
-      return;
-    }
-    if (step === "ingest-key") {
-      if (!ingestKey && !creds) {
-        toast("Créez votre clé pour continuer.", "error");
-        return;
-      }
-      if (!creds) {
-        toast("Affichez le secret (créer ou régénérer) pour le garder sous la main.", "error");
-        return;
-      }
-      const afterKey: StepId = software === "streamlabs" ? "streamlabs-setup" : "plugin-ask";
-      persist({ step: afterKey, ingest_ready: true, software: software ?? "obs" }, afterKey);
-      return;
-    }
-    if (step === "plugin-ask") {
-      toast("Répondez oui ou non pour continuer.", "error");
-      return;
-    }
-    if (
-      step === "plugin-download" ||
-      step === "plugin-install" ||
-      step === "plugin-verify" ||
-      step === "plugin-connect" ||
-      step === "streamlabs-setup"
-    ) {
-      persist({ step: next, ingest_ready: true }, next);
       return;
     }
     if (step === "social") {
@@ -534,34 +467,20 @@ export function OnboardingWizard({
     }
   }
 
-  function answerPlugin(installed: boolean) {
-    setHasPlugin(installed);
-    const next: StepId = installed ? "plugin-connect" : "plugin-download";
-    persist({ step: next, ingest_ready: true }, next);
-  }
-
   function goBack() {
-    const index = steps.indexOf(step);
+    const index = STEPS.indexOf(step);
     if (index <= 0) return;
-    // Leaving plugin path resets the ask so progress recalculates cleanly
-    if (step === "plugin-connect" || step === "plugin-download") {
-      setHasPlugin(null);
-      setStep("plugin-ask");
-      return;
-    }
-    const previous = steps[index - 1];
+    const previous = STEPS[index - 1];
     if (!previous) return;
     setStep(previous);
   }
 
-  function finish(liveDetected = false) {
-    wipeSecret();
+  function finish(detected = false) {
     startTransition(async () => {
       const result = await completeOnboardingAction({
-        live_detected: liveDetected || initial.live_detected,
+        live_detected: detected || initial.live_detected,
         premium_choice: initial.premium_choice ?? "free",
         social_platforms: socials,
-        software: software ?? undefined,
         usage: usage ?? undefined,
         referral_source: referral ?? undefined,
         ingest_ready: true,
@@ -575,13 +494,31 @@ export function OnboardingWizard({
     });
   }
 
+  function startWatching() {
+    setStartingWatch(true);
+    startTransition(async () => {
+      const result = await resolveIngestAction(idleState, new FormData());
+      setStartingWatch(false);
+      if (result.status === "error") {
+        toast(result.message ?? "Impossible de démarrer le suivi.", "error");
+        return;
+      }
+      if (result.resolve?.status === "starting") {
+        toast("Serveur en démarrage — le rattrapage du live va suivre.", "success");
+      } else if (result.resolve?.status === "ready") {
+        toast("Suivi démarré. Rattrapage depuis le début, puis live.", "success");
+      }
+      router.refresh();
+    });
+  }
+
   const highlighted =
     plans.find((plan) => plan.code === "creator") ?? plans.find((p) => p.price_cents > 0);
   const freePlan = plans.find((plan) => plan.price_cents === 0);
 
   return (
     <div className="animate-fade-up">
-      <Progress step={step} steps={steps} />
+      <Progress step={step} />
 
       {step === "welcome" ? (
         <Card className="relative overflow-hidden">
@@ -590,7 +527,7 @@ export function OnboardingWizard({
           <StepHeader
             eyebrow="Bienvenue"
             title={displayName ? `Salut ${displayName}` : "Salut"}
-            hint="En quelques minutes, STREAMCLIP reçoit une copie de votre live et prépare vos clips. Twitch / YouTube ne changent pas."
+            hint="Entrez un live — on tire la vidéo avec Streamlink, on rattrape depuis le début disponible, puis on enchaîne sur le direct."
           />
           <WelcomeRoadmap />
         </Card>
@@ -659,44 +596,12 @@ export function OnboardingWizard({
         </Card>
       ) : null}
 
-      {step === "software" ? (
-        <Card>
-          <StepHeader eyebrow="Logiciel" title="Quel outil utilisez-vous ?" />
-          <div className="mt-6 grid gap-3 sm:grid-cols-2">
-            {(
-              [
-                { id: "obs" as const, title: "OBS Studio", body: "Plugin Multiple RTMP" },
-                { id: "streamlabs" as const, title: "Streamlabs", body: "Destination Custom RTMP" },
-              ] as const
-            ).map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => {
-                  setSoftware(option.id);
-                  setHasPlugin(null);
-                }}
-                className={cx(
-                  "rounded-3xl border p-5 text-left transition-all",
-                  software === option.id
-                    ? "border-brand-400/60 bg-brand-500/15"
-                    : "border-white/10 bg-ink-950/50 hover:border-white/20",
-                )}
-              >
-                <p className="text-lg font-semibold text-white">{option.title}</p>
-                <p className="mt-1 text-sm text-ink-400">{option.body}</p>
-              </button>
-            ))}
-          </div>
-        </Card>
-      ) : null}
-
       {step === "channel" ? (
         <Card>
           <StepHeader
-            eyebrow="Chaîne"
-            title={slotCount > 1 ? "Les chaînes de vos lives" : "Votre chaîne Twitch"}
-            hint="Le chat, la parole et le volume restent les mêmes. Seule la vidéo change : la vôtre en RTMP, ou celle de la chaîne via streamlink. Aucun compte à connecter."
+            eyebrow="Live"
+            title={slotCount > 1 ? "Les lives à suivre" : "Quel live suivre ?"}
+            hint="Nom de chaîne ou URL. Streamlink tire la vidéo (Twitch, YouTube, Kick, TikTok) depuis le début disponible jusqu’au direct. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
           />
           <div className="mt-6 space-y-4">
             {channels.map((name, index) => (
@@ -705,28 +610,38 @@ export function OnboardingWizard({
                   {slotCount > 1 ? `Live ${index + 1}` : "Ce live"}
                 </legend>
                 <label className="block text-sm font-medium text-ink-200">
-                  Vidéo
+                  Plateforme
                   <select
-                    value={modes[index] ?? "rtmp"}
+                    value={platforms[index] ?? "twitch"}
                     onChange={(event) => {
-                      const value = event.target.value === "watch" ? "watch" : "rtmp";
-                      setModes((current) => current.map((item, i) => (i === index ? value : item)));
+                      const value = event.target.value as IngestPlatform;
+                      setPlatforms((current) =>
+                        current.map((item, i) => (i === index ? value : item)),
+                      );
                     }}
                     className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100"
                   >
-                    <option value="rtmp">Mon live — vidéo OBS (RTMP)</option>
-                    <option value="watch">Pas mon live — vidéo streamlink</option>
+                    {PLATFORMS.map((option) => (
+                      <option key={option.id} value={option.id}>
+                        {option.label}
+                      </option>
+                    ))}
                   </select>
                 </label>
                 <label className="block text-sm font-medium text-ink-200">
-                  Nom de chaîne Twitch
+                  Nom du live ou URL
                   <input
                     value={name}
                     onChange={(event) => {
                       const value = event.target.value;
-                      setChannels((current) => current.map((item, i) => (i === index ? value : item)));
+                      setChannels((current) =>
+                        current.map((item, i) => (i === index ? value : item)),
+                      );
                     }}
-                    placeholder="xqc"
+                    placeholder={
+                      PLATFORMS.find((p) => p.id === (platforms[index] ?? "twitch"))
+                        ?.placeholder ?? "nom"
+                    }
                     autoComplete="off"
                     spellCheck={false}
                     className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100"
@@ -734,112 +649,6 @@ export function OnboardingWizard({
                 </label>
               </fieldset>
             ))}
-          </div>
-        </Card>
-      ) : null}
-
-      {step === "ingest-key" ? (
-        <Card>
-          <StepHeader
-            eyebrow="Clé STREAMCLIP"
-            title="Créez votre clé"
-            hint="Un clic. Le serveur et la clé restent visibles jusqu’à la fin de l’onboarding."
-          />
-          {creds ? (
-            <div className="mt-6 space-y-3 rounded-2xl border border-white/10 bg-ink-950/70 p-4">
-              <p className="text-sm font-medium text-white">Serveur et clé</p>
-              <CopyField label="Serveur RTMP" value={creds.server} />
-              <CopyField label="Clé secrète" value={creds.streamKey} />
-            </div>
-          ) : (
-            <div className="mt-6">
-              <StreamKeyManager
-                canManage={canManage}
-                ingestOnline={ingestOnline}
-                rtmpUrl={ingestRtmpUrl}
-                existingKey={ingestKey}
-                defaultLabel={software === "streamlabs" ? "Streamlabs" : "OBS"}
-                onIssued={captureKey}
-                compact
-              />
-            </div>
-          )}
-        </Card>
-      ) : null}
-
-      {step === "plugin-ask" ? (
-        <Card>
-          <StepHeader
-            eyebrow="Multiple RTMP"
-            title="Avez-vous déjà le plugin Multiple RTMP ?"
-            hint="Il s’appelle aussi « Multiple RTMP Outputs » dans OBS."
-          />
-          <div className="mt-6 grid gap-3 sm:grid-cols-2">
-            <button
-              type="button"
-              onClick={() => answerPlugin(true)}
-              className="rounded-3xl border border-white/10 bg-ink-950/50 p-5 text-left transition-all hover:border-brand-400/50 hover:bg-brand-500/10"
-            >
-              <p className="text-lg font-semibold text-white">Oui, déjà installé</p>
-              <p className="mt-1 text-sm text-ink-400">On passe direct à STREAMCLIP</p>
-            </button>
-            <button
-              type="button"
-              onClick={() => answerPlugin(false)}
-              className="rounded-3xl border border-white/10 bg-ink-950/50 p-5 text-left transition-all hover:border-brand-400/50 hover:bg-brand-500/10"
-            >
-              <p className="text-lg font-semibold text-white">Non, on l’installe</p>
-              <p className="mt-1 text-sm text-ink-400">3 étapes courtes + collage de la clé</p>
-            </button>
-          </div>
-        </Card>
-      ) : null}
-
-      {step === "plugin-download" ? (
-        <Card>
-          <StepHeader eyebrow="Installation · 1/3" title="Téléchargement" />
-          <div className="mt-6">
-            <PluginDownloadStep />
-          </div>
-        </Card>
-      ) : null}
-
-      {step === "plugin-install" ? (
-        <Card>
-          <StepHeader eyebrow="Installation · 2/3" title="Installation" />
-          <div className="mt-6">
-            <PluginInstallStep />
-          </div>
-        </Card>
-      ) : null}
-
-      {step === "plugin-verify" ? (
-        <Card>
-          <StepHeader eyebrow="Installation · 3/3" title="Vérification" />
-          <div className="mt-6">
-            <PluginVerifyStep />
-          </div>
-        </Card>
-      ) : null}
-
-      {step === "plugin-connect" ? (
-        <Card>
-          <StepHeader
-            eyebrow="Connexion"
-            title="Collez serveur + clé dans OBS"
-            hint="Le bandeau jaune ci-dessus reste disponible."
-          />
-          <div className="mt-6">
-            <PluginConnectStep creds={creds} />
-          </div>
-        </Card>
-      ) : null}
-
-      {step === "streamlabs-setup" ? (
-        <Card>
-          <StepHeader eyebrow="Streamlabs" title="Ajoutez STREAMCLIP" />
-          <div className="mt-6">
-            <StreamlabsConnectStep creds={creds} />
           </div>
         </Card>
       ) : null}
@@ -906,10 +715,7 @@ export function OnboardingWizard({
                     type="button"
                     className={buttonClasses({ variant: "secondary", className: "w-full" })}
                     disabled={pending}
-                    onClick={() => {
-                      wipeSecret();
-                      persist({ premium_choice: "free", step: "live" }, "live");
-                    }}
+                    onClick={() => persist({ premium_choice: "free", step: "live" }, "live")}
                   >
                     Rester gratuit
                   </button>
@@ -927,10 +733,7 @@ export function OnboardingWizard({
                       type="button"
                       className={buttonClasses({ variant: "secondary", className: "w-full" })}
                       disabled={pending}
-                      onClick={() => {
-                        wipeSecret();
-                        persist({ premium_choice: "free", step: "live" }, "live");
-                      }}
+                      onClick={() => persist({ premium_choice: "free", step: "live" }, "live")}
                     >
                       Continuer
                     </button>
@@ -939,7 +742,6 @@ export function OnboardingWizard({
                       action={checkoutAction}
                       className="space-y-2"
                       onSubmit={() => {
-                        wipeSecret();
                         void saveOnboardingAction({ premium_choice: "premium", step: "premium" });
                       }}
                     >
@@ -956,10 +758,7 @@ export function OnboardingWizard({
           <button
             type="button"
             className="text-sm text-ink-400 underline-offset-2 hover:text-ink-200 hover:underline"
-            onClick={() => {
-              wipeSecret();
-              persist({ premium_choice: "free", step: "live" }, "live");
-            }}
+            onClick={() => persist({ premium_choice: "free", step: "live" }, "live")}
           >
             Continuer gratuitement
           </button>
@@ -970,10 +769,18 @@ export function OnboardingWizard({
         <Card>
           <StepHeader
             eyebrow="Go live"
-            title="Lancez votre live"
-            hint="Démarrez dans votre logiciel. On détecte le signal automatiquement."
+            title="Démarrez le suivi"
+            hint="On rattrape depuis le début du flux disponible, on produit des highlights en chemin, puis on continue sur le direct."
           />
-          <div className="mt-6">
+          <div className="mt-6 space-y-3">
+            <button
+              type="button"
+              disabled={pending || startingWatch}
+              className={buttonClasses({ variant: "secondary" })}
+              onClick={startWatching}
+            >
+              {startingWatch || pending ? "Démarrage…" : "Lancer le suivi Streamlink"}
+            </button>
             <LiveDetector sessions={sessions} onDetected={() => setLiveDetected(true)} />
           </div>
           <div className="mt-6 flex flex-wrap gap-3">
@@ -997,7 +804,7 @@ export function OnboardingWizard({
         </Card>
       ) : null}
 
-      {step !== "live" && step !== "premium" && step !== "plugin-ask" ? (
+      {step !== "live" && step !== "premium" ? (
         <div className="mt-8 flex flex-wrap items-center justify-between gap-3">
           <button
             type="button"
@@ -1018,23 +825,13 @@ export function OnboardingWizard({
               : step === "welcome"
                 ? "C’est parti"
                 : step === "channel"
-                  ? "Vérifier la chaîne"
-                  : step === "ingest-key"
-                    ? "Continuer avec cette clé"
-                  : step === "plugin-connect" || step === "streamlabs-setup"
-                    ? "C’est branché"
-                    : step === "plugin-download"
-                      ? "Fichier téléchargé"
-                      : step === "plugin-install"
-                        ? "Plugin installé"
-                        : step === "plugin-verify"
-                          ? "Panneau OK"
-                          : "Continuer"}
+                  ? "Enregistrer le live"
+                  : "Continuer"}
           </button>
         </div>
       ) : null}
 
-      {step === "premium" || step === "plugin-ask" ? (
+      {step === "premium" ? (
         <div className="mt-6">
           <button
             type="button"

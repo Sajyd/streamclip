@@ -115,6 +115,13 @@ function IssueOrRotateForm({
 const selectClass =
   "mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100";
 
+const PLATFORM_OPTIONS = [
+  { id: "twitch", label: "Twitch" },
+  { id: "youtube", label: "YouTube" },
+  { id: "kick", label: "Kick" },
+  { id: "tiktok", label: "TikTok" },
+] as const;
+
 /** Channel name and video source for each live the plan allows. */
 export function IngestSourceForm({ source }: { source: IngestSource }) {
   const problems = source.slots.flatMap((slot, index) => {
@@ -137,12 +144,11 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
     <Form action={saveIngestSourceAction} className="space-y-4">
       <input type="hidden" name="slot_count" value={source.slot_count} />
       <p className="text-sm text-ink-400">
-        Le chat, la parole et le volume décident du clip sur chaque live. Seule la vidéo
-        change : OBS en RTMP, ou streamlink si ce n&apos;est pas votre live. Aucun compte
-        Twitch à connecter. Un nom introuvable ou un chat muet s&apos;affiche ici pour que
-        vous corrigiez.
+        Entrez le nom du live (ou l&apos;URL). Streamlink tire la vidéo automatiquement —
+        Twitch, YouTube, Kick ou TikTok. Aucun compte à connecter. RTMP / OBS reste
+        disponible en option.
         {source.slot_count > 1
-          ? ` Votre offre a ${source.slot_count} lives : chacun a son nom et sa source. Le second ouvre un second serveur RTMP, ou un second streamlink.`
+          ? ` Votre offre a ${source.slot_count} lives : chacun a sa plateforme et son nom.`
           : " Pris en compte au prochain démarrage du serveur."}
       </p>
       {source.slots.map((slot, index) => (
@@ -151,21 +157,35 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
             {source.slot_count > 1 ? `Live ${index + 1}` : "Ce live"}
           </legend>
           <label className="block text-sm font-medium text-ink-200">
-            Vidéo
-            <select name={`mode_${index}`} defaultValue={slot.mode} className={selectClass}>
-              <option value="rtmp">Mon live — vidéo OBS (RTMP)</option>
-              <option value="watch">Pas mon live — vidéo streamlink</option>
+            Plateforme
+            <select
+              name={`platform_${index}`}
+              defaultValue={slot.platform || "twitch"}
+              className={selectClass}
+            >
+              {PLATFORM_OPTIONS.map((option) => (
+                <option key={option.id} value={option.id}>
+                  {option.label}
+                </option>
+              ))}
             </select>
           </label>
           <Field
             name={`channel_${index}`}
-            label="Nom de chaîne Twitch"
+            label="Nom du live ou URL"
             defaultValue={slot.channel}
-            placeholder="xqc"
+            placeholder="xqc ou https://kick.com/…"
             autoComplete="off"
             spellCheck={false}
             required
           />
+          <label className="block text-sm font-medium text-ink-200">
+            Source vidéo
+            <select name={`mode_${index}`} defaultValue={slot.mode || "watch"} className={selectClass}>
+              <option value="watch">Streamlink (recommandé)</option>
+              <option value="rtmp">OBS / Streamlabs (RTMP)</option>
+            </select>
+          </label>
         </fieldset>
       ))}
       <SubmitButton pendingLabel="Vérification…" variant="secondary">

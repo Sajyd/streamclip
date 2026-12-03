@@ -1,25 +1,42 @@
-"""Per-live source: RTMP or streamlink, plus the Twitch login used for chat.
+"""Per-live source: Streamlink (default) or RTMP, plus the channel used for chat.
 
 A plan stores one slot per simultaneous live. Slot 0 is the first server.
 The next live uses the next slot, so two lives mean two channel names and
-two video sources. The analysis (chat, speech, loudness) is the same on each.
+two video sources. Analysis (speech, loudness; Twitch chat when applicable)
+is the same shape on each.
 """
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
+from app.services.stream_source import (
+    DEFAULT_PLATFORM,
+    PLATFORMS,
+    channel_ok,
+    clean_handle,
+    empty_slot,
+    slot_stream_url,
+)
+
 SLOT_CAP = 5
-_LOGIN = re.compile(r"[a-z0-9_]{3,25}")
+
+# Re-export for callers that imported these from here.
+__all__ = [
+    "SLOT_CAP",
+    "channel_ok",
+    "clean_channel",
+    "empty_slot",
+    "pad_slots",
+    "pick_slot",
+    "read_slots",
+    "slot_from_path",
+    "slot_stream_url",
+]
 
 
 def clean_channel(raw: str) -> str:
-    return raw.strip().lstrip("#@").lower()
-
-
-def channel_ok(login: str) -> bool:
-    return bool(_LOGIN.fullmatch(login))
+    return clean_handle(raw).lower()
 
 
 def read_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
@@ -31,11 +48,22 @@ def read_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
         for item in raw[:SLOT_CAP]:
             if not isinstance(item, dict):
                 continue
-            mode = item.get("mode") if item.get("mode") in ("rtmp", "watch") else "rtmp"
+            mode = item.get("mode") if item.get("mode") in ("rtmp", "watch") else "watch"
+            platform = (
+                item.get("platform")
+                if item.get("platform") in PLATFORMS
+                else DEFAULT_PLATFORM
+            )
+            channel = str(item.get("channel") or "")
+            stream_url = str(item.get("stream_url") or "") or slot_stream_url(
+                {"platform": platform, "channel": channel}
+            )
             slots.append(
                 {
                     "mode": mode,
-                    "channel": str(item.get("channel") or ""),
+                    "platform": platform,
+                    "channel": channel,
+                    "stream_url": stream_url,
                     "channel_error": str(item.get("channel_error") or ""),
                     "chat_error": str(item.get("chat_error") or ""),
                 }
@@ -44,8 +72,22 @@ def read_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
         return slots
     legacy = str(data.get("twitch_channel") or "")
     if legacy or data.get("ingest_mode") in ("rtmp", "watch"):
-        mode = data.get("ingest_mode") if data.get("ingest_mode") in ("rtmp", "watch") else "rtmp"
-        return [{"mode": mode, "channel": legacy, "channel_error": "", "chat_error": ""}]
+        mode = data.get("ingest_mode") if data.get("ingest_mode") in ("rtmp", "watch") else "watch"
+        platform = (
+            data.get("ingest_platform")
+            if data.get("ingest_platform") in PLATFORMS
+            else DEFAULT_PLATFORM
+        )
+        return [
+            {
+                "mode": mode,
+                "platform": platform,
+                "channel": legacy,
+                "stream_url": slot_stream_url({"platform": platform, "channel": legacy}),
+                "channel_error": "",
+                "chat_error": "",
+            }
+        ]
     return []
 
 
@@ -60,7 +102,7 @@ def slot_from_path(path: str) -> int:
 def pick_slot(profile: dict[str, Any] | None, index: int) -> dict[str, str]:
     slots = read_slots(profile)
     if not slots:
-        return {"mode": "rtmp", "channel": "", "channel_error": "", "chat_error": ""}
+        return empty_slot("watch")
     if index < 0:
         index = 0
     if index >= len(slots):
@@ -73,5 +115,5 @@ def pad_slots(slots: list[dict[str, str]], count: int) -> list[dict[str, str]]:
     count = max(1, min(SLOT_CAP, count))
     out = [dict(item) for item in slots[:count]]
     while len(out) < count:
-        out.append({"mode": "rtmp", "channel": "", "channel_error": "", "chat_error": ""})
+        out.append(empty_slot("watch"))
     return out
