@@ -46,6 +46,7 @@ export function HighlightPlayer({
   const sessionId = liveId ?? highlight.stream_session_id;
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [playableEndMs, setPlayableEndMs] = useState(highlight.relative_end_ms);
   const [style, setStyle] = useState<HighlightStyle>(DEFAULT_HIGHLIGHT_STYLE);
   const [renderState, renderAction, renderPending] = useActionState(
     renderHighlightAction,
@@ -59,9 +60,9 @@ export function HighlightPlayer({
   const galleryMode = !styleControl;
 
   const durationInFrames = useMemo(() => {
-    const ms = Math.max(1000, highlight.relative_end_ms - highlight.relative_start_ms);
+    const ms = Math.max(1000, playableEndMs - highlight.relative_start_ms);
     return Math.round((ms / 1000) * COMPOSITION.fps);
-  }, [highlight.relative_end_ms, highlight.relative_start_ms]);
+  }, [playableEndMs, highlight.relative_start_ms]);
 
   async function loadMedia() {
     setLoading(true);
@@ -73,6 +74,28 @@ export function HighlightPlayer({
     }
     setSrc(result.url);
   }
+
+  useEffect(() => {
+    setPlayableEndMs(highlight.relative_end_ms);
+  }, [highlight.id, highlight.relative_end_ms]);
+
+  useEffect(() => {
+    if (!src) {
+      return;
+    }
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.src = src;
+    video.onloadedmetadata = () => {
+      const mediaMs = Math.floor(video.duration * 1000);
+      if (Number.isFinite(mediaMs) && mediaMs > 0) {
+        setPlayableEndMs((end) => Math.min(end, mediaMs));
+      }
+    };
+    return () => {
+      video.src = "";
+    };
+  }, [src]);
 
   useEffect(() => {
     if (highlight.media_available && !src) {
@@ -103,7 +126,7 @@ export function HighlightPlayer({
       inputProps={{
         src,
         relativeStartMs: highlight.relative_start_ms,
-        relativeEndMs: highlight.relative_end_ms,
+        relativeEndMs: playableEndMs,
         words: highlight.words,
         camera: highlight.camera,
         title: highlight.title,

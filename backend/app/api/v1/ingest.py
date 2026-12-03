@@ -1413,7 +1413,12 @@ async def segment_analysis_persist(
     _require_hook_secret(request, ctx)
     from app.services.bedrock_luna import CameraBox, ViralMoment
     from app.services.segment_pipeline import WINDOW_MS, persist_segment_analysis
-    from app.services.spike_signals import enrich_moments, fuse_moments, keep_visible_video
+    from app.services.spike_signals import (
+        enrich_moments,
+        fit_moments_to_media,
+        fuse_moments,
+        keep_visible_video,
+    )
 
     diagnostics = body.diagnostics or {}
     spikes = list(diagnostics.get("spikes") or [])
@@ -1423,14 +1428,13 @@ async def segment_analysis_persist(
         reported_ms = int(raw_duration) if raw_duration is not None else 0
     except (TypeError, ValueError):
         reported_ms = 0
-    # Moment times are relative to the segment. A broken probe (a few ms on a
-    # multi-megabyte file) must not clip or under-bill that segment.
-    duration_ms = (
-        ingest_service.analysis_bill_ms(
+    # Billing may inflate a short probe; moment windows must track playable media
+    # or Remotion freezes the last frame past EOF with no audio.
+    media_ms = (
+        ingest_service.analysis_media_ms(
             reported_ms=reported_ms,
             size_bytes=body.size_bytes,
             frames=body.frames,
-            remaining_ms=WINDOW_MS,
             window_ms=WINDOW_MS,
         )
         or WINDOW_MS
@@ -1438,21 +1442,24 @@ async def segment_analysis_persist(
     segment_camera = (
         diagnostics.get("camera") if isinstance(diagnostics.get("camera"), dict) else None
     )
-    fused = enrich_moments(
-        keep_visible_video(
-            fuse_moments(
-                [item.model_dump() for item in body.moments],
-                spikes,
-                words,
-                duration_ms,
+    fused = fit_moments_to_media(
+        enrich_moments(
+            keep_visible_video(
+                fuse_moments(
+                    [item.model_dump() for item in body.moments],
+                    spikes,
+                    words,
+                    media_ms,
+                ),
+                frames=body.frames,
+                words=words,
+                spikes=spikes,
+                duration_ms=media_ms,
             ),
-            frames=body.frames,
-            words=words,
-            spikes=spikes,
-            duration_ms=duration_ms,
+            words,
+            camera=segment_camera,
         ),
-        words,
-        camera=segment_camera,
+        media_ms,
     )
     moments: list[ViralMoment] = []
     for raw in fused:
@@ -1555,6 +1562,7 @@ async def segment_analysis_persist(
         analysis_log = _segment_analysis_details(body, moments)
         analysis_log["highlight_min_score"] = min_score
         analysis_log["billed_ms"] = snapshot.consumed_ms - before_consumed
+        analysis_log["media_duration_ms"] = media_ms
         if dropped_score:
             analysis_log["dropped_below_min_score"] = dropped_score
         if dropped_quota:

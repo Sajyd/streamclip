@@ -7,7 +7,7 @@ cd "$(dirname "$0")"
 REGION="${REMOTION_AWS_REGION:-eu-north-1}"
 SITE="${REMOTION_SITE_NAME:-viral-highlight}"
 ENTRY="${REMOTION_ENTRY:-../frontend/remotion/index.ts}"
-export AWS_PROFILE="${AWS_PROFILE:-streamclip}"
+export AWS_PROFILE="${AWS_PROFILE:-streamclip-deploy}"
 export REMOTION_AWS_REGION="$REGION"
 
 PUBLIC_DIR="${REMOTION_PUBLIC_DIR:-../frontend/public}"

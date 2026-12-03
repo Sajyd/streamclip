@@ -8,6 +8,33 @@ from __future__ import annotations
 
 from typing import Any
 
+# Shorter than this is not a usable export (and avoids 0-length windows).
+_MIN_PLAYABLE_MS = 1_000
+
+
+def fit_moments_to_media(
+    moments: list[dict[str, Any]], media_ms: int
+) -> list[dict[str, Any]]:
+    """Trim highlight windows to the playable media length.
+
+    A moment stretched past EOF becomes a frozen last frame with silent audio.
+    """
+    if media_ms <= 0:
+        return moments
+    fitted: list[dict[str, Any]] = []
+    for moment in moments:
+        start = max(0, int(moment["start_ms"]))
+        if start >= media_ms:
+            continue
+        end = min(int(moment["end_ms"]), media_ms)
+        if end - start < _MIN_PLAYABLE_MS:
+            continue
+        item = dict(moment)
+        item["start_ms"] = start
+        item["end_ms"] = end
+        fitted.append(item)
+    return fitted
+
 
 def keep_visible_video(
     moments: list[dict[str, Any]],

@@ -336,6 +336,11 @@ async def start_highlight_render(
         relative_end = int(
             breakdown.get("relative_end_ms") or (candidate.end_ms - candidate.start_ms)
         )
+        # Never schedule the composition past playable EOF (frozen frame + mute).
+        media_ms = int(breakdown.get("media_duration_ms") or 0)
+        if media_ms > 0:
+            relative_start = min(relative_start, max(0, media_ms - 1000))
+            relative_end = min(relative_end, media_ms)
         style = dict(style_props or {})
         style.setdefault("gameplayFit", fit)
         input_props = {

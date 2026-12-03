@@ -10,6 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit"
   },
   "dependencies": {
+    "@remotion/media-utils": "^4.0.314",
     "@remotion/player": "^4.0.314",
     "framer-motion": "^12.43.0",
     "hls.js": "^1.6.14",

@@ -247,6 +247,11 @@ async def persist_segment_analysis(
                     "transcript_words": stored_words,
                     "relative_start_ms": moment.start_ms,
                     "relative_end_ms": moment.end_ms,
+                    "media_duration_ms": int(
+                        (diagnostics or {}).get("media_duration_ms")
+                        or (diagnostics or {}).get("duration_ms")
+                        or 0
+                    ),
                     "segment_sequence": sequence,
                     "storage_key": storage_key,
                     "triggers": list(moment.triggers),

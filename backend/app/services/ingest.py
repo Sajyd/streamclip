@@ -409,6 +409,35 @@ def analysis_bill_ms(
     return min(heard, remaining_ms)
 
 
+# Frame seeks are every 10s on-box. ≥6 stills ≈ a ≥50s cut — strong evidence the
+# short probe is a broken duration atom, not a genuinely short file.
+_LONG_SEGMENT_FRAME_HINT = 6
+
+
+def analysis_media_ms(
+    *,
+    reported_ms: int,
+    size_bytes: int,
+    frames: int,
+    window_ms: int,
+) -> int:
+    """Playable span used to window highlights (not billing).
+
+    Billing may treat a short probe on a large file as a full window. Moment
+    windows must not: stretching a 3s file to 60s freezes the last frame with
+    no audio in Remotion. Inflate only when many frame seeks prove a long cut.
+    """
+    if reported_ms >= _UNTRUSTED_DURATION_MS:
+        return min(reported_ms, window_ms)
+    if frames >= _LONG_SEGMENT_FRAME_HINT:
+        return window_ms
+    if reported_ms > 0:
+        return min(reported_ms, window_ms)
+    if size_bytes >= _SUBSTANTIAL_SEGMENT_BYTES or frames > 0:
+        return window_ms
+    return 0
+
+
 async def recording_session_for_gate(
     session: AsyncSession,
     *,

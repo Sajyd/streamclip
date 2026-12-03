@@ -1,5 +1,6 @@
 import type { FC } from "react";
 import { Composition } from "remotion";
+import { getVideoMetadata } from "@remotion/media-utils";
 
 import { COMPOSITION, ViralHighlight, type ViralHighlightProps } from "./ViralHighlight";
 
@@ -26,6 +27,21 @@ const defaultProps: ViralHighlightProps = {
   cameraOffsetY: 0,
 };
 
+async function playableWindowMs(props: ViralHighlightProps): Promise<number> {
+  const requested = Math.max(1000, props.relativeEndMs - props.relativeStartMs);
+  if (!props.src) {
+    return requested;
+  }
+  try {
+    const meta = await getVideoMetadata(props.src);
+    const mediaMs = Math.floor(meta.durationInSeconds * 1000);
+    // Past EOF Remotion holds the last frame and Audio goes silent.
+    return Math.max(1000, Math.min(requested, mediaMs - props.relativeStartMs));
+  } catch {
+    return requested;
+  }
+}
+
 /** Entry composition for the deployed Remotion renderer. */
 export const RemotionRoot: FC = () => {
   return (
@@ -37,10 +53,14 @@ export const RemotionRoot: FC = () => {
       width={COMPOSITION.width}
       height={COMPOSITION.height}
       defaultProps={defaultProps}
-      calculateMetadata={({ props }) => {
-        const ms = Math.max(1000, props.relativeEndMs - props.relativeStartMs);
+      calculateMetadata={async ({ props }) => {
+        const ms = await playableWindowMs(props);
         return {
           durationInFrames: Math.max(1, Math.round((ms / 1000) * COMPOSITION.fps)),
+          props: {
+            ...props,
+            relativeEndMs: props.relativeStartMs + ms,
+          },
         };
       }}
     />
