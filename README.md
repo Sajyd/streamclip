@@ -4,7 +4,7 @@ SaaS multi-tenant : collez l’URL de votre live Twitch, YouTube, Kick ou TikTok
 (ou branchez OBS en RTMP), STREAMCLIP suit le direct et prépare des clips
 verticaux sous-titrés prêts à poster.
 
-> **Production.** Suivi par URL (Streamlink) + RTMP optionnel
+> **Production.** Suivi par URL + RTMP optionnel
 > (`rtmp://rtmp.streamclip.fr/live`), détection de moments forts, rendu 9:16,
 > publication YouTube / TikTok / Instagram, abonnements Stripe, stockage S3,
 > export / suppression RGPD. Remplacez les clés Stripe `sk_test_` / `pk_test_`

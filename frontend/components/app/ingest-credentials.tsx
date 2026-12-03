@@ -172,10 +172,10 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
       <input type="hidden" name="slot_count" value={source.slot_count} />
       <p className="text-sm text-ink-400">
         Collez l&apos;URL complète du live (ex. https://www.twitch.tv/…) — la plateforme
-        est détectée automatiquement. Un pseudo seul fonctionne aussi. Streamlink tire
-        la vidéo (Twitch, YouTube, Kick, TikTok). Quand un replay du live existe, on
-        repart du début, on rattrape, puis on suit le direct. RTMP / OBS reste disponible
-        en option.
+        est détectée automatiquement. Un pseudo seul fonctionne aussi. On tire la
+        vidéo depuis l&apos;URL (Twitch, YouTube, Kick, TikTok). Quand un replay du live
+        existe, on repart du début, on rattrape, puis on suit le direct. RTMP / OBS reste
+        disponible en option.
         {source.slot_count > 1
           ? ` Votre offre a ${source.slot_count} lives : chacun a sa plateforme et son URL.`
           : " Pris en compte au prochain démarrage du serveur."}
@@ -235,7 +235,7 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
             <label className="block text-sm font-medium text-ink-200">
               Source vidéo
               <select name={`mode_${index}`} defaultValue={slot.mode || "watch"} className={selectClass}>
-                <option value="watch">Streamlink (recommandé)</option>
+                <option value="watch">Suivi par URL (recommandé)</option>
                 <option value="rtmp">OBS / Streamlabs (RTMP)</option>
               </select>
             </label>

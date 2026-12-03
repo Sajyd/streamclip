@@ -547,7 +547,7 @@ export function OnboardingWizard({
           <StepHeader
             eyebrow="Bienvenue"
             title={displayName ? `Salut ${displayName}` : "Salut"}
-            hint="Entrez un live — on tire la vidéo avec Streamlink, on rattrape depuis le début disponible, puis on enchaîne sur le direct."
+            hint="Entrez un live — on tire la vidéo depuis l’URL, on rattrape depuis le début disponible, puis on enchaîne sur le direct."
           />
           <WelcomeRoadmap />
         </Card>
@@ -621,7 +621,7 @@ export function OnboardingWizard({
           <StepHeader
             eyebrow="Live"
             title={slotCount > 1 ? "Les lives à suivre" : "Quel live suivre ?"}
-            hint="Collez l’URL complète (ex. https://www.twitch.tv/…) — la plateforme est détectée automatiquement. Un pseudo seul fonctionne aussi. Streamlink tire la vidéo depuis le début disponible jusqu’au direct. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
+            hint="Collez l’URL complète (ex. https://www.twitch.tv/…) — la plateforme est détectée automatiquement. Un pseudo seul fonctionne aussi. On tire la vidéo depuis le début disponible jusqu’au direct. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
           />
           <div className="mt-6 space-y-4">
             {channels.map((name, index) => {
@@ -819,7 +819,7 @@ export function OnboardingWizard({
               className={buttonClasses({ variant: "secondary" })}
               onClick={startWatching}
             >
-              {startingWatch || pending ? "Démarrage…" : "Lancer le suivi Streamlink"}
+              {startingWatch || pending ? "Démarrage…" : "Lancer le suivi"}
             </button>
             <LiveDetector sessions={sessions} onDetected={() => setLiveDetected(true)} />
           </div>

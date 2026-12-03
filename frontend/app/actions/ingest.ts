@@ -45,7 +45,7 @@ export async function saveIngestSourceAction(
   refresh();
   const saved = result.data.slots
     .map((slot, index) => {
-      const video = slot.mode === "watch" ? "streamlink" : "RTMP";
+      const video = slot.mode === "watch" ? "URL" : "RTMP";
       const problem = slot.chat_error ? ` — ${slot.chat_error}` : "";
       return `Live ${index + 1} : ${video} (${slot.platform}) · ${slot.channel}${problem}`;
     })
