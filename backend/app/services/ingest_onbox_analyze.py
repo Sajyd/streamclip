@@ -48,9 +48,19 @@ Règles strictes:
 - Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Utilise ces
   horodatages pour détecter et caler les highlights sur la réaction parlée.
 - Le JSON frames donne time_ms de chaque image. Même horloge que words (ms depuis le début).
-- Place le moment sur les mots de la réaction (cri, let's go, rire, punchline).
-- S'il n'y a pas de réaction claire: moments: [].
-- Score de viralité entre 0 et 1.
+- Priorité visuelle: ne garde un moment QUE s'il y a du mouvement / gameplay / action
+  à l'écran (jeu qui avance, cutscene, interaction, changement de plan net).
+- Rejette: streamer AFK (facecam vide, dos tourné, hors cadre longtemps), écran BRB,
+  menu / lobby figé, image quasi identique sur plusieurs frames, contenu statique
+  prolongé. Une réaction audio seule ne suffit PAS si l'image ne bouge pas.
+- Chat en feu / spam / emotes sur un live vide ou AFK: moments: []. Le chat n'est
+  jamais un signal suffisant sans action visuelle à l'écran.
+- Les labels "unchanged" sur une frame indiquent une image identique à une précédente:
+  traite ces plages comme statiques.
+- Place le moment sur les mots de la réaction (cri, let's go, rire, punchline) ET sur
+  une fenêtre où les frames montrent de l'action.
+- S'il n'y a pas de réaction claire OU pas d'action visuelle: moments: [].
+- Score de viralité entre 0 et 1 (baisse fort si peu de mouvement à l'écran).
 - Titre accrocheur + description avec hashtags.
 - Ne renvoie PAS de words dans les moments (les timings ASR sont déjà fournis).
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
@@ -658,6 +668,8 @@ def _luna_content(
     for _path, time_ms in frames:
         data = _path.read_bytes()
         if data in seen:
+            # Tell Luna this timestamp is a freeze / no visual change.
+            content.append({"text": f"frame at {time_ms} ms unchanged"})
             continue
         seen.add(data)
         content.append({"text": f"frame at {time_ms} ms"})

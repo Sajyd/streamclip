@@ -56,6 +56,12 @@ def test_luna_timeline_keeps_word_and_frame_clocks(tmp_path: Path) -> None:
     assert timeline["words"][1] == {"text": "gooooo", "start_ms": 180_000, "end_ms": 181_000}
     images = [block for block in content if "image" in block]
     assert len(images) == 2
+    labels = [block["text"] for block in content if "text" in block and block["text"].startswith("frame at")]
+    assert labels == [
+        "frame at 0 ms",
+        "frame at 10000 ms unchanged",
+        "frame at 20000 ms",
+    ]
 
 
 def test_transcribe_reads_spot_word_times(monkeypatch) -> None:
@@ -508,7 +514,7 @@ def test_fuse_keeps_luna_title_when_spike_overlaps() -> None:
     assert kept[0]["triggers"] == ["audio", "chat"]
 
 
-def test_fuse_keeps_a_shout_and_a_chat_burst() -> None:
+def test_fuse_keeps_a_shout_but_not_a_chat_only_burst() -> None:
     words = [
         {"text": "let's", "start_ms": 120_000, "end_ms": 120_400},
         {"text": "go", "start_ms": 120_400, "end_ms": 120_800},
@@ -519,22 +525,19 @@ def test_fuse_keeps_a_shout_and_a_chat_burst() -> None:
         words,
         180_000,
     )
-    assert [item["triggers"] for item in kept] == [["audio"], ["chat"]]
+    # Chat-only spikes never invent clips (AFK / empty stream with hype chat).
+    assert [item["triggers"] for item in kept] == [["audio"]]
     assert kept[0]["title"] == "Bruit fort détecté"
-    assert kept[1]["title"] == "let's go"
-    assert kept[1]["words"] == words
 
 
-def test_chat_without_a_transcript_is_still_a_moment() -> None:
+def test_chat_on_fire_without_visuals_is_not_a_moment() -> None:
     kept = fuse_moments(
         [],
         [{"kind": "chat", "time_ms": 90_000}],
         [],
         180_000,
     )
-    assert len(kept) == 1
-    assert kept[0]["title"] == "Chat"
-    assert kept[0]["words"] == []
+    assert kept == []
 
 
 def test_fuse_boosts_a_luna_moment_instead_of_duplicating_it() -> None:
@@ -600,7 +603,7 @@ def test_enrich_fills_transcript_camera_and_hashtags_for_audio_moments() -> None
 def test_enrich_uses_segment_camera_when_moments_miss_it() -> None:
     moments = fuse_moments(
         [],
-        [{"kind": "chat", "time_ms": 50_000}],
+        [{"kind": "audio", "time_ms": 50_000}],
         [{"text": "gg", "start_ms": 40_000, "end_ms": 40_400}],
         120_000,
     )
@@ -611,6 +614,30 @@ def test_enrich_uses_segment_camera_when_moments_miss_it() -> None:
     )
     assert kept[0]["camera"] == {"detected": True, "x": 300, "y": 180}
     assert kept[0]["words"][0]["text"] == "gg"
+
+
+def test_hot_chat_still_boosts_an_existing_luna_moment() -> None:
+    moment = {
+        "start_ms": 60_000,
+        "end_ms": 120_000,
+        "score": 0.55,
+        "title": "Clutch",
+        "description": "Action #live",
+        "hashtags": ["#live"],
+        "category": "reaction",
+        "words": [],
+        "camera": {"detected": False, "x": 960, "y": 200},
+    }
+    kept = fuse_moments(
+        [moment],
+        [{"kind": "chat", "time_ms": 90_000}],
+        [],
+        180_000,
+    )
+    assert len(kept) == 1
+    assert kept[0]["title"] == "Clutch"
+    assert kept[0]["triggers"] == ["chat"]
+    assert kept[0]["score"] > 0.55
 
 
 def test_attach_words_uses_only_fastwhisper_timings() -> None:

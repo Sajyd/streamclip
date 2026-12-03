@@ -52,8 +52,9 @@ def fuse_moments(
 ) -> list[dict[str, Any]]:
     """Merge post-Luna loudness/chat peaks onto moments.
 
-    Title and description always prefer Luna when present. Spike-only windows
-    are a last-resort fallback (no second Luna pass).
+    Title and description always prefer Luna when present. Chat spikes only
+    boost existing Luna moments — never invent a clip for chat-on-fire on an
+    AFK / empty stream. Audio spike-only windows remain a last-resort fallback.
     """
     groups: list[dict[str, Any]] = []
     for spike in sorted(spikes, key=lambda item: int(item["time_ms"])):
@@ -89,11 +90,15 @@ def fuse_moments(
         at = int(group["time_ms"])
         if any(int(moment["start_ms"]) <= at <= int(moment["end_ms"]) for moment in moments):
             continue
+        kinds = sorted(group["kinds"])
+        # Chat-on-fire during AFK / empty / static streams must not invent clips.
+        # Chat may only boost an existing Luna moment that already has visuals.
+        if kinds == ["chat"]:
+            continue
         start = max(0, at - 30_000)
         end = min(duration_ms, start + 60_000)
         start = max(0, end - 60_000)
         quote = _words_in_range(words, start, end)
-        kinds = sorted(group["kinds"])
         # Fallback only — on-box should already have asked Luna for copy.
         title = " ".join(str(word["text"]) for word in quote[:8])[:80]
         if not title:

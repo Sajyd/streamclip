@@ -76,7 +76,11 @@ Règles strictes:
 - Timestamps relatifs à l'extrait (0 = début des 5 minutes), en millisecondes.
 - Inclus les timings mot à mot couvrant le moment.
 - Pour CHAQUE signal audio/chat fourni, produis un moment qui couvre ce time_ms avec titre + description.
-- Score de viralité entre 0 et 1.
+- Priorité visuelle: garde un moment seulement s'il y a du mouvement / gameplay / action
+  à l'écran. Rejette AFK (facecam vide), BRB, menus figés, image quasi statique longtemps.
+  Une réaction audio seule ne suffit pas si l'écran ne bouge pas. Chat en feu sur un
+  live vide / AFK: moments: [] — le chat ne suffit jamais sans action visuelle.
+- Score de viralité entre 0 et 1 (baisse fort si peu de mouvement à l'écran).
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
   Cherche le petit cadre facecam (souvent coin haut-droit ou haut-gauche). Si visible,
