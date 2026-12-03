@@ -29,9 +29,12 @@ from app.tasks.queue import enqueue
 log = structlog.get_logger(__name__)
 
 # How often each org is eligible for a background ping.
-POLL_EVERY = timedelta(minutes=5)
+# Keep this low enough that ~1000 watch orgs rotate within a couple of minutes
+# when the cron drains every minute (batch size below).
+POLL_EVERY = timedelta(minutes=2)
 # Cap work per cron tick so the serverless drain stays under the time budget.
-MAX_ORGS_PER_TICK = 40
+# Probes are HTTP-only (no EC2); ensure_node is enqueued, not run inline.
+MAX_ORGS_PER_TICK = 200
 
 
 def _watch_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:

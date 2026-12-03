@@ -36,10 +36,15 @@ RTMP_PORT = 1935
 ANALYSIS_PORT = 8080
 IDLE_TERMINATE_MARGIN = timedelta(minutes=5)
 # Reclaim a stuck STARTING row so a new live can relaunch the spot.
+# Full window only applies once RunInstances returned an instance_id (cloud-init).
 STARTING_STALE_AFTER = timedelta(minutes=8)
-# Launch failures / crashes often leave STARTING with no instance_id — don't
-# wait the full boot window before retrying.
-STARTING_NO_INSTANCE_STALE_AFTER = timedelta(seconds=90)
+# Before instance_id exists, only wait long enough for RunInstances to return —
+# not the full boot — so a failed launch cannot block that user's next retry.
+# Keep a short exclusive window to avoid double-launch under concurrent ensure.
+STARTING_NO_INSTANCE_STALE_AFTER = timedelta(seconds=60)
+# READY hosts with no agent heartbeat are treated as dead and replaced — required
+# so one bad spot cannot block a user while we scale to thousands of dedicated IPs.
+READY_HEARTBEAT_STALE_AFTER = timedelta(minutes=10)
 
 
 def rtmp_port_open(host: str, *, port: int = RTMP_PORT, timeout: float = 1.5) -> bool:
@@ -216,8 +221,6 @@ async def get_dedicated_node_row(
 
 def _starting_is_stale(node: IngestNode, *, now: datetime) -> bool:
     details = _details(node)
-    # Failed launches set launch_error + LOST; if we still see STARTING with an
-    # error (or never got an instance), reclaim quickly so watch can retry.
     if details.get("launch_error") and not node.instance_id:
         return True
     limit = (
@@ -241,6 +244,18 @@ def _starting_is_stale(node: IngestNode, *, now: datetime) -> bool:
     if anchor.tzinfo is None:
         anchor = anchor.replace(tzinfo=UTC)
     return now - anchor > limit
+
+
+def _ready_is_stale(node: IngestNode, *, now: datetime) -> bool:
+    """True when a READY/DRAINING row should be replaced with a fresh spot."""
+    if not node.instance_id or not node.public_hostname:
+        return True
+    anchor = node.last_heartbeat_at or node.launched_at
+    if anchor is None:
+        return True
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=UTC)
+    return now - anchor > READY_HEARTBEAT_STALE_AFTER
 
 
 async def plan_live_cap(session: AsyncSession, organization_id: uuid.UUID) -> int:
@@ -417,17 +432,18 @@ async def _ensure_extra_slot(
     for node in await list_active_dedicated_nodes(session, organization_id):
         if int(_details(node).get("slot") or 0) != wanted:
             continue
-        if node.id in busy and node.status is IngestNodeStatus.READY:
+        if node.id in busy and node.status is IngestNodeStatus.READY and not _ready_is_stale(
+            node, now=now
+        ):
             return node
-        if node.public_hostname and node.status in (
-            IngestNodeStatus.READY,
-            IngestNodeStatus.DRAINING,
+        if (
+            node.status in (IngestNodeStatus.READY, IngestNodeStatus.DRAINING)
+            and not _ready_is_stale(node, now=now)
         ):
             details = _details(node)
             details.pop("terminate_after", None)
             node.details = details
             node.status = IngestNodeStatus.READY
-            node.last_heartbeat_at = now
             await session.flush()
             return node
         if node.status is IngestNodeStatus.STARTING and not _starting_is_stale(node, now=now):
@@ -472,16 +488,17 @@ async def ensure_dedicated_node(
     existing = await get_dedicated_node(session, organization_id)
     if (
         existing is not None
-        and existing.public_hostname
         and existing.status in (IngestNodeStatus.READY, IngestNodeStatus.DRAINING)
+        and not _ready_is_stale(existing, now=now)
     ):
         # Resume within the idle margin: cancel shutdown, keep the same unique host.
+        # Do not touch last_heartbeat_at — only the agent may refresh it, otherwise
+        # a dead spot would look forever healthy under per-user ensure traffic.
         details = _details(existing)
         details.pop("terminate_after", None)
         details.pop("starting_since", None)
         existing.details = details
         existing.status = IngestNodeStatus.READY
-        existing.last_heartbeat_at = now
         await session.flush()
         return existing
     if (
@@ -489,6 +506,7 @@ async def ensure_dedicated_node(
         and existing.status is IngestNodeStatus.STARTING
         and not _starting_is_stale(existing, now=now)
     ):
+        # Only skip while cloud-init is in flight on a real instance_id.
         return existing
     if not start:
         if existing is not None:
