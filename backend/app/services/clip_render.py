@@ -336,16 +336,22 @@ async def start_highlight_render(
         relative_end = int(
             breakdown.get("relative_end_ms") or (candidate.end_ms - candidate.start_ms)
         )
-        # Never schedule the composition past playable EOF (frozen frame + mute).
+        # Never schedule past EOF, and never render under a full minute.
         media_ms = int(breakdown.get("media_duration_ms") or 0)
         if media_ms > 0:
-            relative_start = min(relative_start, max(0, media_ms - 1000))
+            relative_start = min(relative_start, max(0, media_ms - 60_000))
             relative_end = min(relative_end, media_ms)
+        if relative_end - relative_start < 60_000 or (media_ms > 0 and media_ms < 60_000):
+            raise NotFoundError(
+                "Extrait trop court pour un highlight (60 secondes minimum).",
+                code="segment_too_short",
+            )
+        relative_end = relative_start + 60_000
         style = dict(style_props or {})
         style.setdefault("gameplayFit", fit)
         input_props = {
             "relativeStartMs": relative_start,
-            "relativeEndMs": max(relative_start + 1000, relative_end),
+            "relativeEndMs": relative_end,
             "words": list(breakdown.get("words") or []),
             "camera": {
                 "detected": camera_detected,

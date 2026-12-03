@@ -8,26 +8,27 @@ from __future__ import annotations
 
 from typing import Any
 
-# Shorter than this is not a usable export (and avoids 0-length windows).
-_MIN_PLAYABLE_MS = 1_000
+# Highlights are always a full minute. Shorter media must not create a moment.
+MIN_MOMENT_MS = 60_000
 
 
 def fit_moments_to_media(
     moments: list[dict[str, Any]], media_ms: int
 ) -> list[dict[str, Any]]:
-    """Trim highlight windows to the playable media length.
+    """Keep only full-minute windows that fit inside playable media.
 
-    A moment stretched past EOF becomes a frozen last frame with silent audio.
+    Media under 60s yields no moments — stretching past EOF freezes the last
+    frame with silent audio.
     """
-    if media_ms <= 0:
-        return moments
+    if media_ms < MIN_MOMENT_MS:
+        return []
     fitted: list[dict[str, Any]] = []
     for moment in moments:
         start = max(0, int(moment["start_ms"]))
         if start >= media_ms:
             continue
         end = min(int(moment["end_ms"]), media_ms)
-        if end - start < _MIN_PLAYABLE_MS:
+        if end - start < MIN_MOMENT_MS:
             continue
         item = dict(moment)
         item["start_ms"] = start
@@ -53,8 +54,12 @@ def keep_visible_video(
         return moments
     if any(str(item.get("kind") or "") == "chat" for item in spikes):
         return moments
+    if duration_ms < MIN_MOMENT_MS:
+        return moments
     span = duration_ms if duration_ms > 1_000 else min(max(frames, 1), 6) * 10_000
-    end = min(span, 60_000)
+    end = min(span, MIN_MOMENT_MS)
+    if end < MIN_MOMENT_MS:
+        return moments
     return [
         {
             "start_ms": 0,
@@ -122,9 +127,13 @@ def fuse_moments(
         # Chat may only boost an existing Luna moment that already has visuals.
         if kinds == ["chat"]:
             continue
+        if duration_ms < MIN_MOMENT_MS:
+            continue
         start = max(0, at - 30_000)
-        end = min(duration_ms, start + 60_000)
-        start = max(0, end - 60_000)
+        end = min(duration_ms, start + MIN_MOMENT_MS)
+        start = max(0, end - MIN_MOMENT_MS)
+        if end - start < MIN_MOMENT_MS:
+            continue
         quote = _words_in_range(words, start, end)
         # Fallback only — on-box should already have asked Luna for copy.
         title = " ".join(str(word["text"]) for word in quote[:8])[:80]

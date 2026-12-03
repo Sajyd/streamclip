@@ -1,9 +1,9 @@
-"""Highlight windows must not extend past playable media (frozen mute exports)."""
+"""Highlights require a full minute of playable media."""
 
 from __future__ import annotations
 
 from app.services.ingest import analysis_bill_ms, analysis_media_ms
-from app.services.spike_signals import fit_moments_to_media
+from app.services.spike_signals import fit_moments_to_media, keep_visible_video
 
 
 def test_short_file_keeps_reported_media_for_moments() -> None:
@@ -30,13 +30,42 @@ def test_broken_probe_with_many_frames_inflates_media() -> None:
     )
 
 
-def test_fit_moments_trims_past_eof() -> None:
+def test_fit_moments_drops_media_under_one_minute() -> None:
+    assert (
+        fit_moments_to_media(
+            [{"start_ms": 0, "end_ms": 60_000, "score": 0.9, "title": "x"}],
+            3_000,
+        )
+        == []
+    )
+
+
+def test_fit_moments_keeps_full_minute_inside_media() -> None:
     fitted = fit_moments_to_media(
         [{"start_ms": 0, "end_ms": 60_000, "score": 0.9, "title": "x"}],
-        3_000,
+        120_000,
     )
-    assert fitted == [{"start_ms": 0, "end_ms": 3_000, "score": 0.9, "title": "x"}]
+    assert fitted == [{"start_ms": 0, "end_ms": 60_000, "score": 0.9, "title": "x"}]
 
 
-def test_fit_moments_drops_windows_past_media() -> None:
-    assert fit_moments_to_media([{"start_ms": 5_000, "end_ms": 60_000}], 3_000) == []
+def test_fit_moments_drops_partial_minute_at_eof() -> None:
+    assert (
+        fit_moments_to_media(
+            [{"start_ms": 90_000, "end_ms": 150_000, "score": 0.9}],
+            120_000,
+        )
+        == []
+    )
+
+
+def test_quiet_video_under_one_minute_stays_empty() -> None:
+    assert (
+        keep_visible_video(
+            [],
+            frames=3,
+            words=[],
+            spikes=[],
+            duration_ms=3_000,
+        )
+        == []
+    )

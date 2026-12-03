@@ -32,7 +32,7 @@ from typing import Any
 FRAME_EVERY_SEC = 10
 MAX_FRAMES = 30
 EXTRACT_TIMEOUT_S = 20
-MIN_MOMENT_MS = 30_000
+MIN_MOMENT_MS = 60_000
 MAX_MOMENT_MS = 60_000
 TARGET_MOMENT_MS = 60_000
 DEFAULT_MODEL = "global.openai.gpt-6-luna"
@@ -42,7 +42,7 @@ SYSTEM_PROMPT = """Tu analyses un extrait de live de 5 minutes (images + transcr
 Repère les moments viraux pour Shorts/TikTok/Reels.
 
 Règles strictes:
-- Chaque moment dure entre 30 et 60 secondes (préfère 60).
+- Chaque moment dure exactement 60 secondes.
 - Les moments ne se chevauchent pas.
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
 - Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Utilise ces

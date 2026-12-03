@@ -41,7 +41,7 @@ def bedrock_model_id(model: str | None, region: str) -> str:
     if region == "eu-north-1" and chosen.startswith("us."):
         return "global." + chosen[3:]
     return chosen
-MIN_MOMENT_MS = 30_000
+MIN_MOMENT_MS = 60_000
 MAX_MOMENT_MS = 60_000
 TARGET_MOMENT_MS = 60_000
 
@@ -71,7 +71,7 @@ SYSTEM_PROMPT = """Tu analyses un extrait de live de 5 minutes (images + transcr
 Repère les moments viraux pour Shorts/TikTok/Reels.
 
 Règles strictes:
-- Chaque moment dure entre 30 et 60 secondes (préfère 60).
+- Chaque moment dure exactement 60 secondes.
 - Les moments ne se chevauchent pas.
 - Timestamps relatifs à l'extrait (0 = début des 5 minutes), en millisecondes.
 - Inclus les timings mot à mot couvrant le moment.
