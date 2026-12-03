@@ -31,8 +31,8 @@ USER_DATA_GZIP_LIMIT = 16384
 # Keep this tiny — every byte counts against EC2's 16 KiB gzip user-data cap.
 _PACKED_SYSTEM_PROMPT = (
     # Keep this short — AFK + facecam rules must fit the 16 KiB gzip cap.
-    'SYSTEM_PROMPT="""5m motion; no AFK/chat. cam JSON:'
-    '{"camera":{"detected":true,"x":1600,"y":220},'
+    'SYSTEM_PROMPT="""5m motion;no AFK.cam xy anywhere:'
+    '{"camera":{"detected":true,"x":1400,"y":480},'
     '"moments":[{"start_ms":0,"end_ms":60000,"score":1,"title":"t",'
     '"description":"d","hashtags":["t"],"category":"c"}]}"""\n'
 )

@@ -64,11 +64,11 @@ Règles strictes:
 - Titre accrocheur + description avec hashtags.
 - Ne renvoie PAS de words dans les moments (les timings ASR sont déjà fournis).
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
-  Cherche le petit cadre facecam (souvent coin haut-droit ou haut-gauche). Si visible,
-  camera.detected=true et (x,y)=centre sur un cadre 1920x1080. Sinon detected=false.
+  Localise le cadre facecam où qu'il soit (coin, centre-droit…). Si visible,
+  camera.detected=true et (x,y)=centre exact du cadre sur 1920x1080. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
-  "camera": {"detected": true, "x": 1600, "y": 220},
+  "camera": {"detected": true, "x": 1400, "y": 480},
   "moments": [
     {
       "start_ms": 0,
@@ -78,7 +78,7 @@ Règles strictes:
       "description": "... #tag",
       "hashtags": ["#tag"],
       "category": "punchline",
-      "camera": {"detected": true, "x": 1600, "y": 220}
+      "camera": {"detected": true, "x": 1400, "y": 480}
     }
   ]
 }

@@ -83,11 +83,11 @@ Règles strictes:
 - Score de viralité entre 0 et 1 (baisse fort si peu de mouvement à l'écran).
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
-  Cherche le petit cadre facecam (souvent coin haut-droit ou haut-gauche). Si visible,
-  camera.detected=true et (x,y)=centre sur un cadre 1920x1080. Sinon detected=false.
+  Localise le cadre facecam où qu'il soit (coin, centre-droit…). Si visible,
+  camera.detected=true et (x,y)=centre exact du cadre sur 1920x1080. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
-  "camera": {"detected": true, "x": 1600, "y": 220},
+  "camera": {"detected": true, "x": 1400, "y": 480},
   "moments": [
     {
       "start_ms": 0,
@@ -98,7 +98,7 @@ Règles strictes:
       "hashtags": ["#tag"],
       "category": "punchline",
       "words": [{"text":"mot","start_ms":0,"end_ms":200}],
-      "camera": {"detected": true, "x": 1600, "y": 220}
+      "camera": {"detected": true, "x": 1400, "y": 480}
     }
   ]
 }
