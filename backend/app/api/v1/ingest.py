@@ -33,6 +33,8 @@ from app.models.enums import (
 from app.models.identity import OrganizationSettings
 from app.models.media import StreamKey, StreamSession
 from app.schemas.api import (
+    AsrSpotOut,
+    AsrStatusIn,
     IngestAuthHookRequest,
     IngestEventHookOut,
     IngestEventHookRequest,
@@ -45,7 +47,6 @@ from app.schemas.api import (
     IngestSourceUpdate,
     LivePlaybackOut,
     Message,
-    AsrSpotOut,
     SegmentAnalysisHookOut,
     SegmentAnalysisHookRequest,
     SegmentGateOut,
@@ -54,9 +55,8 @@ from app.schemas.api import (
     StreamSessionList,
     StreamSessionOut,
 )
-from app.services import asr_spot
+from app.services import asr_spot, ingest_nodes
 from app.services import ingest as ingest_service
-from app.services import ingest_nodes
 from app.services import playback as playback_service
 from app.services.audit import RequestMeta, audit
 from app.services.rtmp_resolve_page import render_resolve_page
@@ -135,9 +135,7 @@ def _segment_analysis_details(
         details[key] = value
     dropped = diag.get("dropped")
     if isinstance(dropped, list) and dropped:
-        details["dropped"] = [
-            item for item in dropped[:8] if isinstance(item, dict)
-        ]
+        details["dropped"] = [item for item in dropped[:8] if isinstance(item, dict)]
     if not (body.transcript_text or "").strip() and "asr_error" not in details:
         details["asr_error"] = "transcript_missing"
     if "empty_reason" not in details:
@@ -185,6 +183,7 @@ def _pipeline_audit(
         meta=_hook_meta(request),
         details=details or {},
     )
+
 
 router = APIRouter(tags=["ingest"])
 # Memorable public URL mounted at app root: GET /rtmp?key=…
@@ -541,9 +540,7 @@ async def _resolve(
         if stream_key:
             parsed = ingest_service.parse_obs_key(stream_key)
             if parsed is None:
-                raise PermissionDeniedError(
-                    "Clé d'ingestion invalide.", code="invalid_stream_key"
-                )
+                raise PermissionDeniedError("Clé d'ingestion invalide.", code="invalid_stream_key")
             public_id, secret = parsed
             key = await ingest_service.authenticate_publisher(
                 session, public_id=public_id, secret=secret
@@ -552,9 +549,7 @@ async def _resolve(
         elif organization_id is not None:
             active = await ingest_service.get_active_key(session, organization_id)
             if active is None:
-                raise NotFoundError(
-                    "Aucune clé d'ingestion active.", code="stream_key_not_found"
-                )
+                raise NotFoundError("Aucune clé d'ingestion active.", code="stream_key_not_found")
             org_id = organization_id
         else:
             raise AuthenticationError(
@@ -673,9 +668,7 @@ async def get_live_playback(principal: CurrentPrincipal, ctx: Ctx) -> LivePlayba
 
 
 @router.get("/ingest/playback/hls/{file_path:path}")
-async def proxy_live_hls(
-    file_path: str, principal: CurrentPrincipal, ctx: Ctx
-) -> Response:
+async def proxy_live_hls(file_path: str, principal: CurrentPrincipal, ctx: Ctx) -> Response:
     """Authenticated HLS proxy for the org's live (session → dedicated agent)."""
     _require_ingest_keys()
     if not file_path or ".." in file_path:
@@ -724,8 +717,10 @@ async def mediamtx_auth(body: IngestAuthHookRequest, request: Request, ctx: Ctx)
         if body.query:
             values = parse_qs(body.query.lstrip("?"))
             token = (values.get("token") or [None])[0]
-        if public_id and token and playback_service.verify_preview_token(
-            ctx.settings, token, public_id=public_id
+        if (
+            public_id
+            and token
+            and playback_service.verify_preview_token(ctx.settings, token, public_id=public_id)
         ):
             return Response(status_code=200)
         return Response(status_code=200)
@@ -826,6 +821,7 @@ async def relay_target(
     def _finish(message: str) -> IngestRelayTargetOut:
         ingest_nodes.kick_publishers(ctx.settings, kicks)
         return _disconnect(message)
+
     public_id = _public_id_from_path(path)
     if public_id is None:
         return _disconnect("Chemin RTMP invalide.")
@@ -1051,9 +1047,7 @@ async def mediamtx_event(
         )
         if node is not None:
             bound = (
-                await session.execute(
-                    stream_query.where(StreamSession.ingest_node_id == node.id)
-                )
+                await session.execute(stream_query.where(StreamSession.ingest_node_id == node.id))
             ).scalar_one_or_none()
             stream = bound
         else:
@@ -1221,9 +1215,19 @@ async def asr_spot_hook(request: Request, ctx: Ctx) -> AsrSpotOut:
     async with ctx.db.system_tx() as session:
         await asr_spot.reconcile(session, ctx.settings)
         url = await asr_spot.current_url(session)
-        return AsrSpotOut(
-            url=url, error="" if url else await asr_spot.current_error(session)
-        )
+        return AsrSpotOut(url=url, error="" if url else await asr_spot.current_error(session))
+
+
+@router.post("/ingest/hooks/asr-status", status_code=status.HTTP_204_NO_CONTENT)
+async def asr_status_hook(body: AsrStatusIn, request: Request, ctx: Ctx) -> Response:
+    """Speech box log: boot, weight download, CUDA load, or the error that stopped it."""
+    _require_hook_secret(request, ctx)
+    async with ctx.db.system_tx() as session:
+        node = await asr_spot._node(session)
+        if node is not None:
+            asr_spot.apply_report(node, body.model_dump())
+            await session.flush()
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/ingest/hooks/segment-gate", response_model=SegmentGateOut)
@@ -1283,9 +1287,7 @@ async def segment_gate(
                         session, organization_id=key.organization_id
                     )
                     await asr_spot.reconcile(session, ctx.settings)
-                    result = SegmentGateOut(
-                        stop=False, record_seconds=min(300, remaining // 1000)
-                    )
+                    result = SegmentGateOut(stop=False, record_seconds=min(300, remaining // 1000))
     ingest_nodes.kick_publishers(ctx.settings, kicks)
     return result
 
@@ -1313,14 +1315,19 @@ async def segment_analysis_persist(
         reported_ms = 0
     # Moment times are relative to the segment. A broken probe (a few ms on a
     # multi-megabyte file) must not clip or under-bill that segment.
-    duration_ms = ingest_service.analysis_bill_ms(
-        reported_ms=reported_ms,
-        size_bytes=body.size_bytes,
-        frames=body.frames,
-        remaining_ms=WINDOW_MS,
-        window_ms=WINDOW_MS,
-    ) or WINDOW_MS
-    segment_camera = diagnostics.get("camera") if isinstance(diagnostics.get("camera"), dict) else None
+    duration_ms = (
+        ingest_service.analysis_bill_ms(
+            reported_ms=reported_ms,
+            size_bytes=body.size_bytes,
+            frames=body.frames,
+            remaining_ms=WINDOW_MS,
+            window_ms=WINDOW_MS,
+        )
+        or WINDOW_MS
+    )
+    segment_camera = (
+        diagnostics.get("camera") if isinstance(diagnostics.get("camera"), dict) else None
+    )
     fused = enrich_moments(
         keep_visible_video(
             fuse_moments(
@@ -1341,9 +1348,7 @@ async def segment_analysis_persist(
     for raw in fused:
         cam = raw.get("camera") or {}
         triggers = [
-            item
-            for item in (raw.get("triggers") or [])
-            if item in ("chat", "audio", "video")
+            item for item in (raw.get("triggers") or []) if item in ("chat", "audio", "video")
         ]
         moments.append(
             ViralMoment(

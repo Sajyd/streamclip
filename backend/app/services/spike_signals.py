@@ -97,7 +97,7 @@ def fuse_moments(
         # Fallback only — on-box should already have asked Luna for copy.
         title = " ".join(str(word["text"]) for word in quote[:8])[:80]
         if not title:
-            title = "Cri" if "audio" in kinds else "Chat"
+            title = "Bruit fort détecté" if "audio" in kinds else "Chat"
         moments.append(
             {
                 "start_ms": start,

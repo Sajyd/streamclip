@@ -88,6 +88,11 @@ def test_asr_user_data_stays_under_the_ec2_cap() -> None:
     assert "faster-whisper" in script
     assert "threading.Event" in script
     assert "s3 cp" not in script
+    assert "s3 sync" in script
+    assert "shutdown -h now" in script
+    assert "os._exit(0)" in script
+    assert "HF_HUB_OFFLINE" in script
+    assert ".ready" in script
     assert "HOOK=" in script
     server = asr_spot._asr_server_source()
     compile(server, "streamclip-asr.py", "exec")
@@ -106,6 +111,7 @@ def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     assert params["InstanceMarketOptions"]["MarketType"] == "spot"
     assert spot["SpotInstanceType"] == "persistent"
     assert spot["InstanceInterruptionBehavior"] == "stop"
+    assert params["InstanceInitiatedShutdownBehavior"] == "stop"
     assert params["NetworkInterfaces"][0]["AssociatePublicIpAddress"] is True
     assert params["NetworkInterfaces"][0]["SubnetId"] == "subnet-b"
     assert isinstance(params["UserData"], bytes)
@@ -164,13 +170,13 @@ def test_three_launch_failures_wait_then_try_again() -> None:
     assert "retry_after" not in details
 
 
-def test_idle_window_is_twenty_minutes() -> None:
+def test_idle_window_is_thirty_minutes() -> None:
     now = datetime(2026, 6, 1, tzinfo=UTC)
-    assert asr_spot.ASR_IDLE_SECONDS == 20 * 60
+    assert asr_spot.ASR_IDLE_SECONDS == 30 * 60
     assert asr_spot.ASR_START_ATTEMPTS == 3
     assert asr_spot._idle_due(None, now) is False
-    assert asr_spot._idle_due(now - timedelta(minutes=19), now) is False
-    assert asr_spot._idle_due(now - timedelta(minutes=20), now) is True
+    assert asr_spot._idle_due(now - timedelta(minutes=29), now) is False
+    assert asr_spot._idle_due(now - timedelta(minutes=30), now) is True
 
 
 class _Fleet:
@@ -279,3 +285,92 @@ async def test_whisper_stays_through_the_idle_window_then_stops_and_restarts(
         assert fleet.started == ["i-warm"]
         assert node.status is IngestNodeStatus.STARTING
         assert node.instance_id == "i-warm"
+
+
+@pytest.mark.asyncio
+async def test_a_failed_model_load_retries_three_times_then_the_next_live(
+    client, ctx, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    account = await register(client, email="asr-fatal@example.com")
+    fleet = _Fleet()
+    _install_fleet(monkeypatch, fleet)
+    settings = _Settings()
+
+    async with ctx.db.system_tx() as session:
+        session.add(
+            StreamSession(
+                id=uuid.uuid4(),
+                organization_id=account.organization_id,
+                status=StreamSessionStatus.LIVE,
+                protocol=IngestProtocol.RTMP,
+                processing_profile="standard",
+            )
+        )
+        await session.flush()
+        await asr_spot._reconcile(session, settings)
+        node = await session.scalar(
+            select(IngestNode).where(IngestNode.name == asr_spot.ASR_NODE_NAME)
+        )
+        assert node is not None
+        asr_spot.apply_report(
+            node,
+            {
+                "phase": "downloading",
+                "progress": 40,
+                "detail": "weights",
+                "fatal": False,
+                "lines": ["12:00:01 downloading 40 weights"],
+            },
+        )
+        await session.flush()
+        assert node.details["load_progress"] == 40
+
+        for attempt in range(1, 4):
+            fleet.state = "stopped"
+            asr_spot.apply_report(
+                node,
+                {
+                    "phase": "error",
+                    "progress": 40,
+                    "detail": "CUDA out of memory",
+                    "fatal": True,
+                    "lines": [f"12:00:0{attempt} error CUDA out of memory"],
+                },
+            )
+            await session.flush()
+            await asr_spot._reconcile(session, settings)
+            await session.refresh(node)
+            assert fleet.started == ["i-warm"] * attempt
+            assert node.details["load_failures"] == attempt
+
+        fleet.state = "stopped"
+        fleet.started.clear()
+        asr_spot.apply_report(
+            node,
+            {
+                "phase": "error",
+                "progress": 40,
+                "detail": "CUDA out of memory",
+                "fatal": True,
+                "lines": ["12:00:09 error CUDA out of memory"],
+            },
+        )
+        await session.flush()
+        await asr_spot._reconcile(session, settings)
+        await session.refresh(node)
+        assert fleet.started == []
+        assert node.status is IngestNodeStatus.TERMINATED
+        assert node.details["log"] == ["12:00:09 error CUDA out of memory"]
+        assert await asr_spot.current_url(session) == ""
+
+        stream = (await session.scalars(select(StreamSession))).one()
+        stream.status = StreamSessionStatus.COMPLETED
+        await session.flush()
+        await asr_spot._reconcile(session, settings)
+        stream.status = StreamSessionStatus.LIVE
+        await session.flush()
+        fleet.state = "stopped"
+        await asr_spot._reconcile(session, settings)
+        await session.refresh(node)
+        assert fleet.started == ["i-warm"]
+        assert node.details["load_failures"] == 0

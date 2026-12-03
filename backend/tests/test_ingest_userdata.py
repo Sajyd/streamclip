@@ -41,8 +41,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
 
     assert blob[:2] == b"\x1f\x8b"
     assert len(blob) <= USER_DATA_GZIP_LIMIT
-    # Packing target under the 16 KiB decoded AWS cap (base64 ceiling ~25600).
-    assert len(blob) <= 16000
+    assert len(blob) <= 16384
     params = {"UserData": blob}
     base64_encode_user_data(params)
     encoded = params["UserData"].encode("ascii")

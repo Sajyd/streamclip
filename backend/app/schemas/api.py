@@ -603,6 +603,11 @@ class AdminSpeechSpotOut(ApiModel):
     error: str | None = None
     power: str | None = None
     launched_at: datetime | None = None
+    # booting | downloading | loading | ready | error. Empty when no report yet.
+    load_phase: str | None = None
+    load_progress: int | None = None
+    load_detail: str | None = None
+    log: list[str] = Field(default_factory=list)
 
 
 class AdminEdgeOut(ApiModel):
@@ -848,6 +853,18 @@ class AsrSpotOut(ApiModel):
 
     url: str = ""
     error: str = ""
+
+
+class AsrStatusIn(ApiModel):
+    """Progress report from the shared speech box. The hook secret is the auth."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    phase: str = Field(default="", max_length=32)
+    progress: int | None = Field(default=None, ge=0, le=100)
+    detail: str = Field(default="", max_length=300)
+    fatal: bool = False
+    lines: list[str] = Field(default_factory=list, max_length=80)
 
 
 class SegmentAnalysisMomentIn(ApiModel):

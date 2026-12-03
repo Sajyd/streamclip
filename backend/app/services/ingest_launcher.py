@@ -23,9 +23,9 @@ from app.core.config import Settings
 
 log = structlog.get_logger(__name__)
 
-# Packing target is ≤16000 gzipped. Cap matches the base64-encoded EC2 ceiling
-# (~25600); decoded gzip must still stay under AWS's 16384-byte raw limit.
-USER_DATA_GZIP_LIMIT = 25000
+# Gzipped user-data must stay under EC2's 16 KiB raw limit. botocore
+# base64-encodes it; the encoded form must also stay under 25600 bytes.
+USER_DATA_GZIP_LIMIT = 16384
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
 _PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min live. Moments 30-60s. Use ASR word timings to place highlights. Score 0-1, tags, cam 1920x1080. No words in output. JSON:
@@ -347,7 +347,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
     def _user_data_gzip(
         self, *, mode: str = "rtmp", channel: str = "", watch_path: str = ""
     ) -> bytes:
-        """Gzip for cloud-init. Pack ≤16000; reject only past USER_DATA_GZIP_LIMIT."""
+        """Gzip for cloud-init. Reject anything over the 16 KiB EC2 raw limit."""
         raw = self._user_data_script(
             mode=mode, channel=channel, watch_path=watch_path
         ).encode("utf-8")

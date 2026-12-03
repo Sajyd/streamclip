@@ -76,7 +76,7 @@ def test_transcribe_reads_spot_word_times(monkeypatch) -> None:
         def __exit__(self, *_args: object) -> bool:
             return False
 
-    def urlopen(req, timeout=0):  # noqa: ANN001
+    def urlopen(req, timeout=0):
         _ = timeout
         url = req.full_url
         if url.endswith("/asr"):
@@ -162,7 +162,7 @@ def test_transcribe_asks_to_start_at_most_twice_without_s3(monkeypatch) -> None:
         def __exit__(self, *_args: object) -> bool:
             return False
 
-    def urlopen(req, timeout=0):  # noqa: ANN001
+    def urlopen(req, timeout=0):
         _ = timeout
         assert req.full_url.endswith("/asr")
         calls["asr"] += 1
@@ -198,7 +198,7 @@ def test_transcribe_falls_back_to_aws_when_spot_is_cold(monkeypatch) -> None:
         def __exit__(self, *_args: object) -> bool:
             return False
 
-    def urlopen(req, timeout=0):  # noqa: ANN001
+    def urlopen(req, timeout=0):
         _ = timeout
         url = req if isinstance(req, str) else req.full_url
         if url.endswith("/asr"):
@@ -230,9 +230,7 @@ def test_transcribe_falls_back_to_aws_when_spot_is_cold(monkeypatch) -> None:
             return {
                 "TranscriptionJob": {
                     "TranscriptionJobStatus": "COMPLETED",
-                    "Transcript": {
-                        "TranscriptFileUri": "https://example.com/transcript.json"
-                    },
+                    "Transcript": {"TranscriptFileUri": "https://example.com/transcript.json"},
                 }
             }
 
@@ -254,9 +252,7 @@ def test_transcribe_falls_back_to_aws_when_spot_is_cold(monkeypatch) -> None:
     monkeypatch.setattr(onbox.urllib.request, "urlopen", urlopen)
     monkeypatch.setattr(onbox, "_boto3", lambda: _Boto3())
 
-    text, words = onbox.transcribe(
-        b"RIFFwav", "tmp/lives/session/seg_0001.mp4"
-    )
+    text, words = onbox.transcribe(b"RIFFwav", "tmp/lives/session/seg_0001.mp4")
 
     assert seen["asr_lookups"] == 1
     assert seen["client"] == "transcribe"
@@ -266,6 +262,87 @@ def test_transcribe_falls_back_to_aws_when_spot_is_cold(monkeypatch) -> None:
     assert seen["deleted"] is True
     assert text == "let's go"
     assert words == [{"text": "go", "start_ms": 180_000, "end_ms": 181_000}]
+    assert onbox._ASR_ERROR == ""
+
+
+def test_transcribe_falls_back_when_whisper_is_unhealthy(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    class _Resp:
+        status = 200
+
+        def __init__(self, payload: dict) -> None:
+            self._raw = json.dumps(payload).encode()
+
+        def read(self) -> bytes:
+            return self._raw
+
+        def __enter__(self) -> _Resp:
+            return self
+
+        def __exit__(self, *_args: object) -> bool:
+            return False
+
+    def urlopen(req, timeout=0):
+        _ = timeout
+        url = req if isinstance(req, str) else req.full_url
+        if url.endswith("/asr"):
+            return _Resp({"url": "http://10.0.0.8:8081"})
+        if url.endswith("/health"):
+            raise OSError("connection refused")
+        seen["transcript_url"] = url
+        return _Resp(
+            {
+                "results": {
+                    "transcripts": [{"transcript": "c'est trop cher"}],
+                    "items": [
+                        {
+                            "type": "pronunciation",
+                            "start_time": "12.0",
+                            "end_time": "12.4",
+                            "alternatives": [{"content": "cher"}],
+                        }
+                    ],
+                }
+            }
+        )
+
+    class _Transcribe:
+        def start_transcription_job(self, **kwargs):
+            seen["start"] = kwargs
+            return {}
+
+        def get_transcription_job(self, **_kwargs):
+            return {
+                "TranscriptionJob": {
+                    "TranscriptionJobStatus": "COMPLETED",
+                    "Transcript": {"TranscriptFileUri": "https://example.com/transcript.json"},
+                }
+            }
+
+        def delete_transcription_job(self, **_kwargs):
+            seen["deleted"] = True
+
+    class _Boto3:
+        def client(self, name, region_name=None):
+            seen["client"] = name
+            return _Transcribe()
+
+    monkeypatch.setenv("ASR_PROVIDER", "whisper")
+    monkeypatch.setenv("S3_BUCKET", "stream-clip")
+    monkeypatch.setenv("AWS_REGION", "eu-north-1")
+    monkeypatch.setenv("EVENT_URL", "https://streamclip.fr/api/v1/ingest/hooks/event")
+    monkeypatch.setenv("HOOK", "hook-test")
+    monkeypatch.setattr(onbox.time, "sleep", lambda *_a, **_k: None)
+    monkeypatch.setattr(onbox.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(onbox, "_boto3", lambda: _Boto3())
+
+    text, words = onbox.transcribe(b"RIFFwav", "tmp/lives/session/seg_0001.mp4")
+
+    assert seen["client"] == "transcribe"
+    assert seen["start"]["Media"]["MediaFileUri"].endswith("seg_0001.mp4")
+    assert text == "c'est trop cher"
+    assert words[0]["text"] == "cher"
     assert onbox._ASR_ERROR == ""
 
 
@@ -325,7 +402,9 @@ def test_audio_spike_marks_the_loud_stretch() -> None:
 
 def test_chat_spike_marks_a_burst() -> None:
     stamps = [second * 1000 for second in range(250)]
-    stamps += [second * 1000 + offset for second in range(250, 260) for offset in range(0, 1000, 100)]
+    stamps += [
+        second * 1000 + offset for second in range(250, 260) for offset in range(0, 1000, 100)
+    ]
     hits = onbox.chat_spike_times(stamps, 300_000)
     assert hits
     assert any(250_000 <= hit <= 270_000 for hit in hits)
@@ -369,7 +448,7 @@ def test_a_shout_without_a_transcript_is_still_a_moment() -> None:
         120_000,
     )
     assert len(kept) == 1
-    assert kept[0]["title"] == "Cri"
+    assert kept[0]["title"] == "Bruit fort détecté"
     assert kept[0]["triggers"] == ["audio"]
     assert kept[0]["start_ms"] <= 40_000 <= kept[0]["end_ms"]
 
@@ -381,9 +460,7 @@ def test_luna_timeline_passes_asr_words_without_spike_signals(tmp_path: Path) ->
         {"text": "let's", "start_ms": 15_000, "end_ms": 15_400},
         {"text": "go", "start_ms": 15_400, "end_ms": 15_800},
     ]
-    timeline = json.loads(
-        onbox._luna_timeline("let's go", words, [(frame, 0)])
-    )
+    timeline = json.loads(onbox._luna_timeline("let's go", words, [(frame, 0)]))
     assert "signals" not in timeline
     assert timeline["words"] == words
 
@@ -443,7 +520,7 @@ def test_fuse_keeps_a_shout_and_a_chat_burst() -> None:
         180_000,
     )
     assert [item["triggers"] for item in kept] == [["audio"], ["chat"]]
-    assert kept[0]["title"] == "Cri"
+    assert kept[0]["title"] == "Bruit fort détecté"
     assert kept[1]["title"] == "let's go"
     assert kept[1]["words"] == words
 

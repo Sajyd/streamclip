@@ -5,6 +5,7 @@ import { Suspense } from "react";
 
 import { stopLiveAction } from "@/app/actions/admin";
 import { StatusBadge } from "@/components/app/admin-analytics";
+import { SpeechSpotDetails } from "@/components/app/admin-infra-status";
 import { AdminLivePlayer } from "@/components/app/admin-live-player";
 import { AdminShell } from "@/components/app/admin-shell";
 import { buttonClasses } from "@/components/ui/button";
@@ -163,29 +164,12 @@ async function LiveDetail({ params }: { params: Props["params"] }) {
         <Card className="space-y-3 p-5">
           <h2 className="text-sm font-medium text-white">Speech spot</h2>
           {detail.speech_spot ? (
-            <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
-              <dt className="text-ink-400">Statut</dt>
-              <dd>
-                <StatusBadge status={detail.speech_spot.status} />
-              </dd>
-              <dt className="text-ink-400">Host</dt>
-              <dd className="font-mono text-xs text-ink-100">
-                {detail.speech_spot.public_hostname ?? "—"}
-              </dd>
-              <dt className="text-ink-400">EC2</dt>
-              <dd className="font-mono text-xs text-ink-100">
-                {detail.speech_spot.instance_id ?? "—"}
-              </dd>
-              {detail.speech_spot.power ? (
-                <>
-                  <dt className="text-ink-400">Power</dt>
-                  <dd className="font-mono text-xs text-ink-100">{detail.speech_spot.power}</dd>
-                </>
-              ) : null}
+            <>
+              <SpeechSpotDetails speech={detail.speech_spot} />
               {detail.speech_spot.error ? (
                 <ToastOnMount tone="error" message={detail.speech_spot.error} />
               ) : null}
-            </dl>
+            </>
           ) : (
             <p className="text-sm text-ink-400">Aucune donnée speech spot.</p>
           )}

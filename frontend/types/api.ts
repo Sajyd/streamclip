@@ -360,6 +360,10 @@ export type AdminSpeechSpot = {
   error: string | null;
   power: string | null;
   launched_at: string | null;
+  load_phase: string | null;
+  load_progress: number | null;
+  load_detail: string | null;
+  log: string[];
 };
 
 export type AdminEdge = {

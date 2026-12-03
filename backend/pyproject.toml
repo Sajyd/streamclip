@@ -66,7 +66,15 @@ ignore = [
 "app/cli.py" = ["T20"]
 # FFmpeg argv is built from trusted local paths / fixed flags, not shell input.
 "app/services/media_ffmpeg.py" = ["S603"]
-"app/services/ingest_onbox_analyze.py" = ["S603"]
+# Packed onto the EC2 spots: short lines, bare excepts, and shell/HTML stay as-is.
+"app/services/ingest_onbox_analyze.py" = [
+    "S603", "S110", "S310", "E501", "SIM105", "B007", "F841", "RUF100",
+]
+"app/services/ingest_agent.py" = [
+    "S603", "S110", "S104", "E501", "SIM105", "RUF100", "UP031",
+]
+"app/services/ingest_launcher.py" = ["E501", "RUF100"]
+"app/services/asr_spot.py" = ["S603", "S110", "S310", "E501", "SIM105", "RUF100"]
 # Enum member names and the "token_type" field contain the word, not a secret.
 "app/models/enums.py" = ["S105"]
 "app/schemas/api.py" = ["S105"]

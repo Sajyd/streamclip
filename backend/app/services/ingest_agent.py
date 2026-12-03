@@ -116,44 +116,13 @@ def _allow_request(client: str) -> bool:
 
 def _buffer_stats() -> dict:
     active = 0
-    sequences: list[dict] = []
-    pending_bytes = 0
+    streams: list[dict] = []
     with _lock:
         for path, proc in list(_loops.items()):
             running = proc.poll() is None
-            if running:
-                active += 1
-            safe = path.replace("/", "_").replace(":", "_")
-            seq = 0
-            seqfile = STATE_DIR / f"seg_{safe}.seq"
-            if seqfile.exists():
-                try:
-                    seq = int(seqfile.read_text().strip() or "0")
-                except ValueError:
-                    seq = 0
-            sequences.append(
-                {
-                    "path": _public_path_label(path),
-                    "running": running,
-                    "next_sequence": seq,
-                    "buffer_window_s": 300,
-                    "recorder": "ffmpeg-rtmp",
-                }
-            )
-    try:
-        if SEGMENTS_DIR.is_dir():
-            for f in SEGMENTS_DIR.iterdir():
-                if f.is_file() and f.suffix == ".mp4":
-                    pending_bytes += f.stat().st_size
-    except OSError:
-        pass
-    return {
-        "active_buffers": active,
-        "window_s": 300,
-        "pending_segment_bytes": pending_bytes,
-        "pending_segment_mb": round(pending_bytes / (1024 * 1024), 2),
-        "streams": sequences,
-    }
+            active += int(running)
+            streams.append({"path": _public_path_label(path), "running": running})
+    return {"active_buffers": active, "window_s": 300, "streams": streams}
 
 
 def _path_state_file(clean: str) -> Path:
@@ -300,9 +269,7 @@ def _load_onbox_analyze():
     """Load streamclip_onbox_analyze from /usr/local/bin or next to this file."""
     candidates = [
         Path("/usr/local/bin/onbox.py"),
-        Path("/usr/local/bin/streamclip_onbox_analyze.py"),
         Path(__file__).with_name("ingest_onbox_analyze.py"),
-        Path(__file__).with_name("streamclip_onbox_analyze.py"),
     ]
     for path in candidates:
         if not path.is_file():
@@ -389,14 +356,10 @@ def _chat_loop() -> None:
     while True:
         try:
             sock = socket.create_connection(("irc.chat.twitch.tv", 6667), 30)
-            sock.settimeout(180)
             sock.sendall(f"NICK justinfan{int(time.time()) % 100000}\r\nJOIN #{channel}\r\n".encode())
             pending = b""
             while True:
-                try:
-                    chunk = sock.recv(4096)
-                except socket.timeout:
-                    continue
+                chunk = sock.recv(4096)
                 if not chunk:
                     break
                 pending += chunk
@@ -408,8 +371,7 @@ def _chat_loop() -> None:
                         with _chat_lock:
                             _chat_times.append(time.time())
             sock.close()
-        except Exception as exc:  # noqa: BLE001
-            _log(f"chat_fail err={exc}")
+        except Exception:
             time.sleep(5)
 
 

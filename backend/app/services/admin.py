@@ -81,9 +81,7 @@ async def ensure_platform_admins(ctx: AppContext) -> int:
         return 0
     promoted = 0
     async with ctx.db.system_tx() as session:
-        users = (
-            await session.execute(select(User).where(User.email.in_(emails)))
-        ).scalars().all()
+        users = (await session.execute(select(User).where(User.email.in_(emails)))).scalars().all()
         for user in users:
             if user.platform_role is PlatformRole.ADMIN:
                 continue
@@ -257,9 +255,7 @@ def _fill_series(
     items: list[dict[str, Any]] = []
     guard = 0
     while cursor < end and cursor <= end_aligned and guard < 400:
-        items.append(
-            {"bucket_start": cursor, "count": counts.get(_bucket_key(cursor, trunc), 0)}
-        )
+        items.append({"bucket_start": cursor, "count": counts.get(_bucket_key(cursor, trunc), 0)})
         if trunc == "month":
             year = cursor.year + (1 if cursor.month == 12 else 0)
             month = 1 if cursor.month == 12 else cursor.month + 1
@@ -312,10 +308,10 @@ async def analytics(ctx: AppContext, *, period: AnalyticsPeriod) -> dict[str, An
     start, end, previous_start, trunc = _period_bounds(period)
     async with ctx.db.system_tx() as session:
         users_now = await _count_between(session, User, User.created_at, start, end)
-        users_prev = await _count_between(
-            session, User, User.created_at, previous_start, start
+        users_prev = await _count_between(session, User, User.created_at, previous_start, start)
+        users_total = int(
+            (await session.execute(select(func.count()).select_from(User))).scalar_one()
         )
-        users_total = int((await session.execute(select(func.count()).select_from(User))).scalar_one())
 
         paid_filter = (
             Subscription.ended_at.is_(None),
@@ -394,9 +390,7 @@ async def analytics(ctx: AppContext, *, period: AnalyticsPeriod) -> dict[str, An
         clips_total = int(
             (
                 await session.execute(
-                    select(func.count())
-                    .select_from(Clip)
-                    .where(Clip.status != ClipStatus.DELETED)
+                    select(func.count()).select_from(Clip).where(Clip.status != ClipStatus.DELETED)
                 )
             ).scalar_one()
         )
@@ -436,7 +430,9 @@ async def analytics(ctx: AppContext, *, period: AnalyticsPeriod) -> dict[str, An
 
         mrr_cents, paying_subscribers, plan_breakdown = await _mrr_cents(session)
 
-        user_series = await _series(session, column=User.created_at, start=start, end=end, trunc=trunc)
+        user_series = await _series(
+            session, column=User.created_at, start=start, end=end, trunc=trunc
+        )
         clip_series = await _series(
             session,
             column=Clip.created_at,
@@ -622,10 +618,23 @@ def _speech_spot_payload(node: Any) -> dict[str, Any]:
             "error": None,
             "power": None,
             "launched_at": None,
+            "load_phase": None,
+            "load_progress": None,
+            "load_detail": None,
+            "log": [],
         }
     details = node.details if isinstance(node.details, dict) else {}
     error = str(details.get("error") or details.get("launch_error") or "").strip() or None
     power = str(details.get("power") or "").strip() or None
+    phase = str(details.get("load_phase") or "").strip() or None
+    detail = str(details.get("load_detail") or "").strip() or None
+    raw_progress = details.get("load_progress")
+    try:
+        progress = int(raw_progress) if raw_progress is not None else None
+    except (TypeError, ValueError):
+        progress = None
+    raw_log = details.get("log") if isinstance(details.get("log"), list) else []
+    log = [str(line)[:240] for line in raw_log[-60:] if str(line).strip()]
     return {
         "status": node.status.value,
         "instance_id": node.instance_id,
@@ -633,6 +642,10 @@ def _speech_spot_payload(node: Any) -> dict[str, Any]:
         "error": error,
         "power": power,
         "launched_at": node.launched_at,
+        "load_phase": phase,
+        "load_progress": progress,
+        "load_detail": detail,
+        "log": log,
     }
 
 
@@ -653,9 +666,7 @@ async def infra_status(ctx: AppContext) -> dict[str, Any]:
     from app.services.asr_spot import ASR_NODE_NAME
 
     async with ctx.db.system_tx() as session:
-        speech = await session.scalar(
-            select(IngestNode).where(IngestNode.name == ASR_NODE_NAME)
-        )
+        speech = await session.scalar(select(IngestNode).where(IngestNode.name == ASR_NODE_NAME))
         speech_payload = _speech_spot_payload(speech)
     return {
         "speech_spot": speech_payload,
@@ -663,9 +674,7 @@ async def infra_status(ctx: AppContext) -> dict[str, Any]:
     }
 
 
-async def get_live(
-    ctx: AppContext, live_id: uuid.UUID
-) -> dict[str, Any] | None:
+async def get_live(ctx: AppContext, live_id: uuid.UUID) -> dict[str, Any] | None:
     """Full live detail for admin: session, node, pipeline audit, tasks, highlights."""
     from app.models.analysis import HighlightCandidate
     from app.models.media import IngestNode
@@ -686,9 +695,7 @@ async def get_live(
         stream, org_name, owner_email = row
         from app.services import ingest_nodes as ingest_nodes_service
 
-        node = await ingest_nodes_service.get_dedicated_node(
-            session, stream.organization_id
-        )
+        node = await ingest_nodes_service.get_dedicated_node(session, stream.organization_id)
         if node is None and stream.ingest_node_id:
             node = await session.get(IngestNode, stream.ingest_node_id)
 
@@ -699,29 +706,37 @@ async def get_live(
         )
 
         events = (
-            await session.execute(
-                select(AuditLog)
-                .where(
-                    AuditLog.target_type == "stream_session",
-                    AuditLog.target_id == str(live_id),
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(
+                        AuditLog.target_type == "stream_session",
+                        AuditLog.target_id == str(live_id),
+                    )
+                    .order_by(AuditLog.occurred_at.asc())
+                    .limit(500)
                 )
-                .order_by(AuditLog.occurred_at.asc())
-                .limit(500)
             )
-        ).scalars().all()
-        # Also include org-scoped ingest audits around the live window (relay before stream id known)
+            .scalars()
+            .all()
+        )
+        # Org-scoped ingest audits for this live, including the relay before the stream id exists.
         org_events = (
-            await session.execute(
-                select(AuditLog)
-                .where(
-                    AuditLog.organization_id == stream.organization_id,
-                    AuditLog.action.like("ingest.%"),
-                    AuditLog.occurred_at >= stream.created_at,
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(
+                        AuditLog.organization_id == stream.organization_id,
+                        AuditLog.action.like("ingest.%"),
+                        AuditLog.occurred_at >= stream.created_at,
+                    )
+                    .order_by(AuditLog.occurred_at.asc())
+                    .limit(500)
                 )
-                .order_by(AuditLog.occurred_at.asc())
-                .limit(500)
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         seen = {e.id for e in events}
         for e in org_events:
             if e.id not in seen:
@@ -729,23 +744,27 @@ async def get_live(
         events.sort(key=lambda e: e.occurred_at)
 
         tasks = (
-            await session.execute(
-                select(Task)
-                .where(
-                    Task.organization_id == stream.organization_id,
-                    Task.kind.in_(
-                        (
-                            "ingest.ensure_node",
-                            "analysis.segment",
-                            "analysis.transcribe",
-                        )
-                    ),
-                    Task.created_at >= stream.created_at,
+            (
+                await session.execute(
+                    select(Task)
+                    .where(
+                        Task.organization_id == stream.organization_id,
+                        Task.kind.in_(
+                            (
+                                "ingest.ensure_node",
+                                "analysis.segment",
+                                "analysis.transcribe",
+                            )
+                        ),
+                        Task.created_at >= stream.created_at,
+                    )
+                    .order_by(Task.created_at.asc())
+                    .limit(200)
                 )
-                .order_by(Task.created_at.asc())
-                .limit(200)
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
         # Keep tasks that reference this session when payload has it
         session_tasks = []
         for task in tasks:
@@ -755,13 +774,17 @@ async def get_live(
                 session_tasks.append(task)
 
         highlights = (
-            await session.execute(
-                select(HighlightCandidate)
-                .where(HighlightCandidate.stream_session_id == live_id)
-                .order_by(HighlightCandidate.score.desc())
-                .limit(50)
+            (
+                await session.execute(
+                    select(HighlightCandidate)
+                    .where(HighlightCandidate.stream_session_id == live_id)
+                    .order_by(HighlightCandidate.score.desc())
+                    .limit(50)
+                )
             )
-        ).scalars().all()
+            .scalars()
+            .all()
+        )
 
         from app.models.enums import StreamKeyStatus
         from app.models.media import StreamKey
@@ -883,9 +906,7 @@ async def stop_live(
             node = await ingest_nodes.get_dedicated_node(session, stream.organization_id)
         if node is not None and node.instance_id:
             instance_id = node.instance_id
-        await ingest_service.close_session(
-            session, stream, reason=StreamEndReason.ADMIN_STOPPED
-        )
+        await ingest_service.close_session(session, stream, reason=StreamEndReason.ADMIN_STOPPED)
         await ingest_nodes.schedule_idle_termination(
             session, organization_id=stream.organization_id
         )
@@ -1029,9 +1050,7 @@ async def list_exports(
         if cursor is not None:
             asset = await session.get(StorageAsset, cursor)
             event = None if asset else await session.get(ClipFeedbackEvent, cursor)
-            before = (asset.created_at if asset else None) or (
-                event.created_at if event else None
-            )
+            before = (asset.created_at if asset else None) or (event.created_at if event else None)
 
         export_statement = (
             select(StorageAsset, Organization.name, owner.c.owner_email)

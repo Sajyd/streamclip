@@ -119,7 +119,7 @@ class Settings(BaseSettings):
     asr_base_url: str = ""
     asr_model: str = "Systran/faster-whisper-large-v3-turbo"
     # Shared by every live. Persistent spot: start on the first live, stop
-    # after 20 minutes with none (fast boot; the model stays on the volume).
+    # after 30 minutes with none (the model stays on the volume).
     asr_instance_type: str = "g6f.large"
 
     # --- Bedrock multimodal (OpenAI GPT-6 Luna) -----------------------------

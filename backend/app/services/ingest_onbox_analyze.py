@@ -187,11 +187,7 @@ def extract_frames(video: Path, out_dir: Path) -> list[tuple[Path, int]]:
         if not dest.is_file() or dest.stat().st_size <= 500:
             break
         found.append((dest, time_ms))
-    _log(
-        "extract_frames_ok "
-        f"count={len(found)} every_s={FRAME_EVERY_SEC} "
-        f"times={[time_ms for _, time_ms in found]}"
-    )
+    _log(f"extract_frames_ok count={len(found)}")
     return found
 
 
@@ -276,8 +272,22 @@ def _want_spot(provider: str) -> bool:
     return provider in ("", "whisper", "bedrock", "voxtral", "transcribe")
 
 
+def _s3_bucket() -> str:
+    """Bucket name from the process env, or the boot file if systemd dropped it."""
+    value = (os.environ.get("S3_BUCKET") or "").strip().strip("'\"")
+    if value:
+        return value
+    try:
+        for raw in Path("/etc/streamclip/agent.env").read_text().splitlines():
+            if raw.startswith("S3_BUCKET="):
+                return raw.split("=", 1)[1].strip().strip("'\"")
+    except OSError:
+        return ""
+    return ""
+
+
 def _transcribe_fallback_ready(storage_key: str) -> bool:
-    return bool((os.environ.get("S3_BUCKET") or "").strip() and storage_key.strip())
+    return bool(_s3_bucket() and storage_key.strip())
 
 
 def _aws_region() -> str:
@@ -328,7 +338,6 @@ def _transcribe_spot(audio: bytes, *, allow_fallback: bool) -> tuple[str, list[d
         host = str(info.get("url") or "").rstrip("/")
         if not host:
             reason = str(info.get("error") or "no_spot")[:80]
-            _log(f"asr_wait attempt={attempt} {reason}")
             time.sleep(2)
             continue
         ready = False
@@ -339,7 +348,6 @@ def _transcribe_spot(audio: bytes, *, allow_fallback: bool) -> tuple[str, list[d
             time.sleep(_SPOT_HEALTH_SLEEP_S)
         if not ready:
             reason = "unhealthy"
-            _log(f"asr_wait attempt={attempt} unhealthy")
             continue
         try:
             req = urllib.request.Request(  # noqa: S310
@@ -356,12 +364,10 @@ def _transcribe_spot(audio: bytes, *, allow_fallback: bool) -> tuple[str, list[d
             break
         except urllib.error.HTTPError as exc:
             reason = f"http_{exc.code}"
-            _log(f"asr_fail status={exc.code} attempt={attempt}")
             if exc.code in (400, 401):
                 return "", [], reason
         except Exception as exc:  # noqa: BLE001
             reason = f"err_{type(exc).__name__}"
-            _log(f"asr_fail err={exc} attempt={attempt}")
     if not payload:
         return "", [], reason
     text, words = _words_from_spot(payload)
@@ -378,7 +384,7 @@ def _boto3():
 
 def _transcribe_aws(storage_key: str) -> tuple[str, list[dict[str, Any]], str]:
     """Amazon Transcribe on the analysis spot — word timings, no extra GPU."""
-    bucket = (os.environ.get("S3_BUCKET") or "").strip()
+    bucket = _s3_bucket()
     key = storage_key.strip().lstrip("/")
     if not bucket or not key:
         return "", [], "no_s3"
@@ -399,7 +405,6 @@ def _transcribe_aws(storage_key: str) -> tuple[str, list[dict[str, Any]], str]:
             IdentifyLanguage=True,
         )
     except Exception as exc:  # noqa: BLE001
-        _log(f"asr_transcribe_start err={exc}")
         return "", [], f"transcribe_start:{type(exc).__name__}"
     deadline = time.time() + _TRANSCRIBE_MAX_WAIT_S
     status = "IN_PROGRESS"
@@ -409,7 +414,6 @@ def _transcribe_aws(storage_key: str) -> tuple[str, list[dict[str, Any]], str]:
         try:
             row = client.get_transcription_job(TranscriptionJobName=job)
         except Exception as exc:  # noqa: BLE001
-            _log(f"asr_transcribe_poll err={exc}")
             return "", [], f"transcribe_poll:{type(exc).__name__}"
         job_info = (row or {}).get("TranscriptionJob") or {}
         status = str(job_info.get("TranscriptionJobStatus") or "")
@@ -430,7 +434,6 @@ def _transcribe_aws(storage_key: str) -> tuple[str, list[dict[str, Any]], str]:
         with urllib.request.urlopen(transcript_uri, timeout=60) as resp:  # noqa: S310
             payload = json.loads(resp.read().decode() or "{}")
     except Exception as exc:  # noqa: BLE001
-        _log(f"asr_transcribe_fetch err={exc}")
         return "", [], f"transcribe_fetch:{type(exc).__name__}"
     text, words = _words_from_transcribe(payload if isinstance(payload, dict) else {})
     if not text and not words:
@@ -454,20 +457,12 @@ def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str,
         text, words, spot_error = _transcribe_spot(audio, allow_fallback=can_fallback)
         if text or words:
             _asr_note("")
-            _log(
-                f"asr_ok source=spot words={len(words)} chars={len(text)} "
-                f"text={_clip(text, 120)}"
-            )
             return text, words
 
     if can_fallback:
         text, words, aws_error = _transcribe_aws(storage_key)
         if text or words:
             _asr_note("")
-            _log(
-                f"asr_ok source=transcribe words={len(words)} chars={len(text)} "
-                f"after={spot_error or 'direct'} text={_clip(text, 120)}"
-            )
             return text, words
         _asr_note(aws_error or spot_error or "transcribe_failed")
         return "", []
@@ -722,13 +717,11 @@ def luna_analyze(
     diagnostics["stop_reason"] = response.get("stopReason")
     diagnostics["input_tokens"] = usage.get("inputTokens")
     diagnostics["output_tokens"] = usage.get("outputTokens")
-    diagnostics["raw_preview"] = _clip(text, 400)
     try:
         payload = _parse_json(text)
     except json.JSONDecodeError:
         diagnostics["parse_ok"] = False
         diagnostics["empty_reason"] = "invalid_json"
-        _log(f"luna_invalid_json preview={diagnostics['raw_preview'][:160]}")
         return [], model, diagnostics
     raw_items = payload.get("moments") or []
     if not isinstance(raw_items, list):
@@ -761,7 +754,6 @@ def luna_analyze(
         if kept
         else ("all_moments_dropped" if raw_items else "model_returned_no_moments")
     )
-    _log(f"luna_result frames={len(frames)} kept={len(kept)} cam={camera['detected']}")
     return kept, model, diagnostics
 
 
@@ -916,13 +908,9 @@ def analyze_segment_file(
             "provider": provider,
             "diagnostics": diagnostics,
         }
-        ok = post_analysis_result(payload)
-        payload["posted"] = ok
+        payload["posted"] = post_analysis_result(payload)
         _log(
-            f"analyze_done seq={sequence} frames={len(frames)} "
-            f"moments={len(moments)} words={len(words)} "
-            f"chars={len(transcript_text)} provider={provider} "
-            f"reason={diagnostics.get('empty_reason') or 'highlights'} "
-            f"posted={ok} key={storage_key}"
+            f"analyze_done seq={sequence} moments={len(moments)} "
+            f"words={len(words)} posted={payload['posted']}"
         )
         return payload
