@@ -729,7 +729,11 @@ export function OnboardingWizard({
           <button
             type="button"
             className="mt-4 text-sm text-ink-400 underline-offset-2 hover:text-ink-200 hover:underline"
-            onClick={() => setSocials([])}
+            disabled={pending}
+            onClick={() => {
+              setSocials([]);
+              persist({ step: "premium", social_platforms: [] }, "premium");
+            }}
           >
             Je publierai à la main
           </button>
