@@ -46,8 +46,8 @@ async function LiveContent() {
         <Card>
           <CardTitle>Réglages du live</CardTitle>
           <CardDescription>
-            Nom ou URL du live — Streamlink tire la vidéo (Twitch, YouTube, Kick, TikTok).
-            RTMP reste optionnel.
+            Collez l&apos;URL complète du live (ex. https://www.twitch.tv/…) — la plateforme
+            est détectée automatiquement. Streamlink tire la vidéo ; RTMP reste optionnel.
           </CardDescription>
           <div className="mt-5">
             <IngestSourceForm source={source} />

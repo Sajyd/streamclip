@@ -14,6 +14,12 @@ def test_twitch_handle_and_url() -> None:
     assert url is not None
     assert url.channel == "shroud"
 
+    full = parse_live_input("https://www.twitch.tv/themainmanswe", "youtube")
+    assert full is not None
+    assert full.platform == "twitch"
+    assert full.channel == "themainmanswe"
+    assert full.stream_url == "https://twitch.tv/themainmanswe"
+
 
 def test_kick_tiktok_youtube() -> None:
     kick = parse_live_input("https://kick.com/Nickmercs", "twitch")

@@ -10,12 +10,17 @@ import {
   type IssueKeyState,
 } from "@/app/actions/ingest";
 import { buttonClasses } from "@/components/ui/button";
-import { Field, Form, SubmitButton } from "@/components/ui/form";
+import { Form, SubmitButton } from "@/components/ui/form";
 import { toast, useActionToast } from "@/components/ui/toast";
 import { Notice } from "@/components/ui/primitives";
 import { idleState, type FormState } from "@/lib/form-state";
 import { cx, formatDateTime } from "@/lib/format";
-import type { IngestSource, StreamKey } from "@/types/api";
+import {
+  detectPlatformFromInput,
+  PLATFORM_LABELS,
+  PLATFORM_PLACEHOLDERS,
+} from "@/lib/stream-source";
+import type { IngestPlatform, IngestSource, StreamKey } from "@/types/api";
 
 const INITIAL: IssueKeyState = { ...idleState };
 
@@ -115,6 +120,9 @@ function IssueOrRotateForm({
 const selectClass =
   "mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100";
 
+const inputClass =
+  "mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100 placeholder:text-ink-500";
+
 const PLATFORM_OPTIONS = [
   { id: "twitch", label: "Twitch" },
   { id: "youtube", label: "YouTube" },
@@ -122,8 +130,19 @@ const PLATFORM_OPTIONS = [
   { id: "tiktok", label: "TikTok" },
 ] as const;
 
+function slotInputValue(slot: IngestSource["slots"][number]): string {
+  return (slot.stream_url || slot.channel || "").trim();
+}
+
 /** Channel name and video source for each live the plan allows. */
 export function IngestSourceForm({ source }: { source: IngestSource }) {
+  const [channels, setChannels] = useState(() =>
+    source.slots.map((slot) => slotInputValue(slot)),
+  );
+  const [platforms, setPlatforms] = useState<IngestPlatform[]>(() =>
+    source.slots.map((slot) => slot.platform || "twitch"),
+  );
+
   const problems = source.slots.flatMap((slot, index) => {
     const prefix = source.slot_count > 1 ? `Live ${index + 1} : ` : "";
     return [slot.channel_error, slot.chat_error]
@@ -140,54 +159,89 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
     return () => window.clearTimeout(timer);
   }, [problemKey]);
 
+  function onChannelChange(index: number, value: string) {
+    setChannels((current) => current.map((item, i) => (i === index ? value : item)));
+    const detected = detectPlatformFromInput(value);
+    if (detected) {
+      setPlatforms((current) => current.map((item, i) => (i === index ? detected : item)));
+    }
+  }
+
   return (
     <Form action={saveIngestSourceAction} className="space-y-4">
       <input type="hidden" name="slot_count" value={source.slot_count} />
       <p className="text-sm text-ink-400">
-        Entrez le nom du live (ou l&apos;URL). Streamlink tire la vidéo (Twitch, YouTube,
-        Kick, TikTok). Quand un replay du live existe, on repart du début, on rattrape,
-        puis on suit le direct. RTMP / OBS reste disponible en option.
+        Collez l&apos;URL complète du live (ex. https://www.twitch.tv/…) — la plateforme
+        est détectée automatiquement. Un pseudo seul fonctionne aussi. Streamlink tire
+        la vidéo (Twitch, YouTube, Kick, TikTok). Quand un replay du live existe, on
+        repart du début, on rattrape, puis on suit le direct. RTMP / OBS reste disponible
+        en option.
         {source.slot_count > 1
-          ? ` Votre offre a ${source.slot_count} lives : chacun a sa plateforme et son nom.`
+          ? ` Votre offre a ${source.slot_count} lives : chacun a sa plateforme et son URL.`
           : " Pris en compte au prochain démarrage du serveur."}
       </p>
-      {source.slots.map((slot, index) => (
-        <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
-          <legend className="px-1 text-sm font-medium text-white">
-            {source.slot_count > 1 ? `Live ${index + 1}` : "Ce live"}
-          </legend>
-          <label className="block text-sm font-medium text-ink-200">
-            Plateforme
-            <select
-              name={`platform_${index}`}
-              defaultValue={slot.platform || "twitch"}
-              className={selectClass}
-            >
-              {PLATFORM_OPTIONS.map((option) => (
-                <option key={option.id} value={option.id}>
-                  {option.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Field
-            name={`channel_${index}`}
-            label="Nom du live ou URL"
-            defaultValue={slot.channel}
-            placeholder="xqc ou https://kick.com/…"
-            autoComplete="off"
-            spellCheck={false}
-            required
-          />
-          <label className="block text-sm font-medium text-ink-200">
-            Source vidéo
-            <select name={`mode_${index}`} defaultValue={slot.mode || "watch"} className={selectClass}>
-              <option value="watch">Streamlink (recommandé)</option>
-              <option value="rtmp">OBS / Streamlabs (RTMP)</option>
-            </select>
-          </label>
-        </fieldset>
-      ))}
+      {source.slots.map((slot, index) => {
+        const platform = platforms[index] ?? "twitch";
+        const fromUrl = Boolean(detectPlatformFromInput(channels[index] ?? ""));
+        return (
+          <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
+            <legend className="px-1 text-sm font-medium text-white">
+              {source.slot_count > 1 ? `Live ${index + 1}` : "Ce live"}
+            </legend>
+            <label className="block text-sm font-medium text-ink-200">
+              URL ou nom du live
+              <input
+                name={`channel_${index}`}
+                value={channels[index] ?? ""}
+                onChange={(event) => onChannelChange(index, event.target.value)}
+                placeholder={PLATFORM_PLACEHOLDERS[platform]}
+                autoComplete="off"
+                spellCheck={false}
+                required
+                className={inputClass}
+              />
+            </label>
+            <label className="block text-sm font-medium text-ink-200">
+              Plateforme
+              {fromUrl ? <input type="hidden" name={`platform_${index}`} value={platform} /> : null}
+              <select
+                name={fromUrl ? undefined : `platform_${index}`}
+                value={platform}
+                onChange={(event) => {
+                  const value = event.target.value as IngestPlatform;
+                  setPlatforms((current) =>
+                    current.map((item, i) => (i === index ? value : item)),
+                  );
+                }}
+                disabled={fromUrl}
+                className={cx(selectClass, fromUrl && "opacity-80")}
+              >
+                {PLATFORM_OPTIONS.map((option) => (
+                  <option key={option.id} value={option.id}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+              {fromUrl ? (
+                <span className="mt-1.5 block text-xs text-ink-400">
+                  Détectée via l&apos;URL : {PLATFORM_LABELS[platform]}
+                </span>
+              ) : (
+                <span className="mt-1.5 block text-xs text-ink-400">
+                  Choisissez la plateforme si vous entrez seulement un pseudo.
+                </span>
+              )}
+            </label>
+            <label className="block text-sm font-medium text-ink-200">
+              Source vidéo
+              <select name={`mode_${index}`} defaultValue={slot.mode || "watch"} className={selectClass}>
+                <option value="watch">Streamlink (recommandé)</option>
+                <option value="rtmp">OBS / Streamlabs (RTMP)</option>
+              </select>
+            </label>
+          </fieldset>
+        );
+      })}
       <SubmitButton pendingLabel="Vérification…" variant="secondary">
         Enregistrer
       </SubmitButton>

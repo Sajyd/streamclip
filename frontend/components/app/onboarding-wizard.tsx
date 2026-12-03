@@ -18,6 +18,11 @@ import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast } from "@/components/ui/toast";
 import { idleState } from "@/lib/form-state";
 import { cx } from "@/lib/format";
+import {
+  detectPlatformFromInput,
+  PLATFORM_LABELS,
+  PLATFORM_PLACEHOLDERS,
+} from "@/lib/stream-source";
 import type {
   BillingOverview,
   IngestPlatform,
@@ -67,11 +72,11 @@ function resolveStep(raw: string): StepId {
   return "welcome";
 }
 
-const PLATFORMS: ReadonlyArray<{ id: IngestPlatform; label: string; placeholder: string }> = [
-  { id: "twitch", label: "Twitch", placeholder: "xqc" },
-  { id: "youtube", label: "YouTube", placeholder: "@pseudo" },
-  { id: "kick", label: "Kick", placeholder: "nom" },
-  { id: "tiktok", label: "TikTok", placeholder: "@pseudo" },
+const PLATFORMS: ReadonlyArray<{ id: IngestPlatform; label: string }> = [
+  { id: "twitch", label: "Twitch" },
+  { id: "youtube", label: "YouTube" },
+  { id: "kick", label: "Kick" },
+  { id: "tiktok", label: "TikTok" },
 ];
 
 const REFERRALS = [
@@ -601,54 +606,74 @@ export function OnboardingWizard({
           <StepHeader
             eyebrow="Live"
             title={slotCount > 1 ? "Les lives à suivre" : "Quel live suivre ?"}
-            hint="Nom de chaîne ou URL. Streamlink tire la vidéo (Twitch, YouTube, Kick, TikTok) depuis le début disponible jusqu’au direct. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
+            hint="Collez l’URL complète (ex. https://www.twitch.tv/…) — la plateforme est détectée automatiquement. Un pseudo seul fonctionne aussi. Streamlink tire la vidéo depuis le début disponible jusqu’au direct. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
           />
           <div className="mt-6 space-y-4">
-            {channels.map((name, index) => (
-              <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
-                <legend className="px-1 text-sm font-medium text-white">
-                  {slotCount > 1 ? `Live ${index + 1}` : "Ce live"}
-                </legend>
-                <label className="block text-sm font-medium text-ink-200">
-                  Plateforme
-                  <select
-                    value={platforms[index] ?? "twitch"}
-                    onChange={(event) => {
-                      const value = event.target.value as IngestPlatform;
-                      setPlatforms((current) =>
-                        current.map((item, i) => (i === index ? value : item)),
-                      );
-                    }}
-                    className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100"
-                  >
-                    {PLATFORMS.map((option) => (
-                      <option key={option.id} value={option.id}>
-                        {option.label}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block text-sm font-medium text-ink-200">
-                  Nom du live ou URL
-                  <input
-                    value={name}
-                    onChange={(event) => {
-                      const value = event.target.value;
-                      setChannels((current) =>
-                        current.map((item, i) => (i === index ? value : item)),
-                      );
-                    }}
-                    placeholder={
-                      PLATFORMS.find((p) => p.id === (platforms[index] ?? "twitch"))
-                        ?.placeholder ?? "nom"
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100"
-                  />
-                </label>
-              </fieldset>
-            ))}
+            {channels.map((name, index) => {
+              const platform = platforms[index] ?? "twitch";
+              const fromUrl = Boolean(detectPlatformFromInput(name));
+              return (
+                <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
+                  <legend className="px-1 text-sm font-medium text-white">
+                    {slotCount > 1 ? `Live ${index + 1}` : "Ce live"}
+                  </legend>
+                  <label className="block text-sm font-medium text-ink-200">
+                    URL ou nom du live
+                    <input
+                      value={name}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setChannels((current) =>
+                          current.map((item, i) => (i === index ? value : item)),
+                        );
+                        const detected = detectPlatformFromInput(value);
+                        if (detected) {
+                          setPlatforms((current) =>
+                            current.map((item, i) => (i === index ? detected : item)),
+                          );
+                        }
+                      }}
+                      placeholder={PLATFORM_PLACEHOLDERS[platform]}
+                      autoComplete="off"
+                      spellCheck={false}
+                      className="mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100 placeholder:text-ink-500"
+                    />
+                  </label>
+                  <label className="block text-sm font-medium text-ink-200">
+                    Plateforme
+                    <select
+                      value={platform}
+                      onChange={(event) => {
+                        const value = event.target.value as IngestPlatform;
+                        setPlatforms((current) =>
+                          current.map((item, i) => (i === index ? value : item)),
+                        );
+                      }}
+                      disabled={fromUrl}
+                      className={cx(
+                        "mt-1.5 block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100",
+                        fromUrl && "opacity-80",
+                      )}
+                    >
+                      {PLATFORMS.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    {fromUrl ? (
+                      <span className="mt-1.5 block text-xs text-ink-400">
+                        Détectée via l’URL : {PLATFORM_LABELS[platform]}
+                      </span>
+                    ) : (
+                      <span className="mt-1.5 block text-xs text-ink-400">
+                        Choisissez la plateforme si vous entrez seulement un pseudo.
+                      </span>
+                    )}
+                  </label>
+                </fieldset>
+              );
+            })}
           </div>
         </Card>
       ) : null}

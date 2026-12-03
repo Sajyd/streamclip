@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { resendVerificationAction } from "@/app/actions/auth";
 import { highlightMediaUrlAction } from "@/app/actions/highlights";
 import { PlanSummary } from "@/components/app/billing-widgets";
+import { IngestSourceForm } from "@/components/app/ingest-credentials";
 import { LiveDetector } from "@/components/app/live-detector";
 import { LiveMonitor } from "@/components/app/live-monitor";
 import { LiveNotifications } from "@/components/app/live-notifications";
@@ -12,11 +13,12 @@ import { RecentHighlights } from "@/components/app/recent-highlights";
 import { ButtonLink } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { ToastOnMount } from "@/components/ui/toast";
-import { Notice, Skeleton } from "@/components/ui/primitives";
+import { Card, CardDescription, CardTitle, Notice, Skeleton } from "@/components/ui/primitives";
 import {
   getBillingOverview,
   getHighlights,
   getIngestSessions,
+  getIngestSource,
   getLivePlayback,
   getNotifications,
   requireSession,
@@ -28,26 +30,31 @@ const PATH = "/dashboard";
 
 async function Dashboard() {
   const { token, me } = await requireSession(PATH);
-  const { user, capabilities } = me;
-  const [overview, notifications, ingestSessions, highlightsPage, playback] = await Promise.all([
-    getBillingOverview(token, PATH),
-    getNotifications(token, PATH),
-    capabilities.ingest_keys ? getIngestSessions(token, PATH) : Promise.resolve([]),
-    getHighlights(token, PATH, { sort: "date", order: "desc", limit: 50 }),
-    capabilities.ingest_keys
-      ? getLivePlayback(token, PATH)
-      : Promise.resolve({
-          status: "offline" as const,
-          session_id: null,
-          public_id: null,
-          title: null,
-          rtmp_url: null,
-          preview_available: false,
-          message: "",
-          stream_key_hint: null,
-          preview_token: null,
-        }),
-  ]);
+  const { user, organization, capabilities } = me;
+  const canManage = organization.role === "owner" || organization.role === "admin";
+  const [overview, notifications, ingestSessions, highlightsPage, playback, ingestSource] =
+    await Promise.all([
+      getBillingOverview(token, PATH),
+      getNotifications(token, PATH),
+      capabilities.ingest_keys ? getIngestSessions(token, PATH) : Promise.resolve([]),
+      getHighlights(token, PATH, { sort: "date", order: "desc", limit: 50 }),
+      capabilities.ingest_keys
+        ? getLivePlayback(token, PATH)
+        : Promise.resolve({
+            status: "offline" as const,
+            session_id: null,
+            public_id: null,
+            title: null,
+            rtmp_url: null,
+            preview_available: false,
+            message: "",
+            stream_key_hint: null,
+            preview_token: null,
+          }),
+      capabilities.ingest_keys && canManage
+        ? getIngestSource(token, PATH)
+        : Promise.resolve(null),
+    ]);
   const highlights = highlightsPage.items;
   const timeZone = user.timezone;
 
@@ -83,6 +90,19 @@ async function Dashboard() {
 
       {capabilities.ingest_keys ? (
         <LiveDetector sessions={ingestSessions} persistDetection={false} />
+      ) : null}
+
+      {ingestSource ? (
+        <Card>
+          <CardTitle>Live à suivre</CardTitle>
+          <CardDescription>
+            Collez l&apos;URL complète du live — Twitch, YouTube, Kick ou TikTok. La plateforme
+            est détectée automatiquement.
+          </CardDescription>
+          <div className="mt-5">
+            <IngestSourceForm source={ingestSource} />
+          </div>
+        </Card>
       ) : null}
 
       {overview.payment_failed ? (
