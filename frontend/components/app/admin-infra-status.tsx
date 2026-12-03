@@ -1,9 +1,5 @@
-"use client";
-
-import { useEffect } from "react";
-import { useRouter } from "next/navigation";
-
 import { StatusBadge } from "@/components/app/admin-analytics";
+import { SpeechSpotWatch } from "@/components/app/speech-spot-watch";
 import { Card } from "@/components/ui/primitives";
 import type { AdminInfra, AdminSpeechSpot } from "@/types/api";
 
@@ -16,26 +12,23 @@ const PHASE_LABEL: Record<string, string> = {
 };
 
 function loading(speech: AdminSpeechSpot): boolean {
-  if (speech.load_phase === "booting" || speech.load_phase === "downloading" || speech.load_phase === "loading") {
+  if (
+    speech.load_phase === "booting" ||
+    speech.load_phase === "downloading" ||
+    speech.load_phase === "loading"
+  ) {
     return true;
   }
   return speech.status === "starting" && !speech.load_phase;
 }
 
-function SpeechSpotWatch({ active }: { active: boolean }) {
-  const router = useRouter();
-  useEffect(() => {
-    if (!active) return;
-    const id = window.setInterval(() => router.refresh(), 8000);
-    return () => window.clearInterval(id);
-  }, [active, router]);
-  return null;
-}
-
 export function SpeechSpotDetails({ speech }: { speech: AdminSpeechSpot }) {
   const phase = speech.load_phase ?? "";
   const progress = speech.load_progress;
-  const showBar = progress !== null && progress !== undefined && (phase === "downloading" || phase === "loading");
+  const showBar =
+    progress !== null &&
+    progress !== undefined &&
+    (phase === "downloading" || phase === "loading");
   return (
     <>
       <SpeechSpotWatch active={loading(speech)} />
