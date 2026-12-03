@@ -246,6 +246,8 @@ class HighlightOut(ApiModel):
     clip_id: uuid.UUID | None = None
     clip_status: str | None = None
     triggers: list[str] = []
+    content_category: str | None = None
+    layout_mode: Literal["dual", "focus", "full"] = "full"
 
 
 class HighlightList(ApiModel):
@@ -315,12 +317,33 @@ class SocialAutoPublishRequest(ApiModel):
 
 class SocialPublishRequest(ApiModel):
     platforms: list[Literal["youtube", "tiktok", "instagram"]] | None = None
+    scheduled_at: datetime | None = None
 
 
 class SocialPublishResult(ApiModel):
     queued: int
     publication_ids: list[uuid.UUID]
     message: str
+
+
+class SocialPublicationOut(ApiModel):
+    id: uuid.UUID
+    clip_id: uuid.UUID | None = None
+    platform: str
+    status: str
+    title: str
+    description: str = ""
+    scheduled_at: datetime | None = None
+    published_at: datetime | None = None
+    external_url: str | None = None
+    last_error: str | None = None
+    created_at: datetime
+
+
+class SocialPublicationList(ApiModel):
+    items: list[SocialPublicationOut]
+    total: int = 0
+    next_offset: int | None = None
 
 
 class UpdateProfileRequest(ApiModel):

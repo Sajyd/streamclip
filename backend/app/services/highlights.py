@@ -16,8 +16,10 @@ from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.models.analysis import HighlightCandidate
 from app.models.clips import Clip
 from app.models.enums import CandidateStatus
+from app.models.identity import OrganizationSettings
 from app.models.media import StreamSession
 from app.services.auth import Principal
+from app.services.layout import layout_mode_for
 
 SortKey = Literal["date", "score", "live"]
 SortOrder = Literal["asc", "desc"]
@@ -45,6 +47,8 @@ class HighlightRow:
     clip_id: uuid.UUID | None = None
     clip_status: str | None = None
     triggers: tuple[str, ...] = ()
+    content_category: str | None = None
+    layout_mode: str = "full"
 
 
 @dataclass(frozen=True)
@@ -54,10 +58,16 @@ class HighlightPage:
     total: int
 
 
-def _row(candidate: HighlightCandidate, *, live_title: str | None = None) -> HighlightRow:
+def _row(
+    candidate: HighlightCandidate,
+    *,
+    live_title: str | None = None,
+    content_category: str | None = None,
+) -> HighlightRow:
     breakdown = candidate.score_breakdown or {}
     verification = candidate.verification or {}
     camera = verification.get("camera") or {"detected": False, "x": 960, "y": 200}
+    detected = bool(camera.get("detected"))
     return HighlightRow(
         id=candidate.id,
         stream_session_id=candidate.stream_session_id,
@@ -76,7 +86,7 @@ def _row(candidate: HighlightCandidate, *, live_title: str | None = None) -> Hig
         hashtags=list(breakdown.get("hashtags") or []),
         words=list(breakdown.get("words") or []),
         camera={
-            "detected": bool(camera.get("detected")),
+            "detected": detected,
             "x": int(camera.get("x") or 960),
             "y": int(camera.get("y") or 200),
         },
@@ -87,6 +97,8 @@ def _row(candidate: HighlightCandidate, *, live_title: str | None = None) -> Hig
             for item in (breakdown.get("triggers") or [])
             if item in ("chat", "audio", "video")
         ),
+        content_category=content_category,
+        layout_mode=layout_mode_for(content_category, camera_detected=detected),
     )
 
 
@@ -169,8 +181,14 @@ async def list_highlights(
             else HighlightCandidate.created_at.asc()
         )
 
+    org_settings = await session.get(OrganizationSettings, organization_id)
+    override = (
+        org_settings.content_category_override.value
+        if org_settings is not None and org_settings.content_category_override is not None
+        else None
+    )
     base = (
-        select(HighlightCandidate, StreamSession.title)
+        select(HighlightCandidate, StreamSession.title, StreamSession.content_category)
         .outerjoin(StreamSession, StreamSession.id == HighlightCandidate.stream_session_id)
         .where(*filters)
     )
@@ -193,7 +211,16 @@ async def list_highlights(
     items = await _attach_clips(
         session,
         organization_id,
-        [_row(candidate, live_title=live_title) for candidate, live_title in page_rows],
+        [
+            _row(
+                candidate,
+                live_title=live_title,
+                content_category=(
+                    content_category.value if content_category is not None else override
+                ),
+            )
+            for candidate, live_title, content_category in page_rows
+        ],
     )
     next_offset = offset + limit if len(rows) > limit else None
     return HighlightPage(items=items, next_offset=next_offset, total=total)
@@ -202,9 +229,15 @@ async def list_highlights(
 async def get_highlight(
     session: AsyncSession, organization_id: uuid.UUID, highlight_id: uuid.UUID
 ) -> HighlightRow:
+    org_settings = await session.get(OrganizationSettings, organization_id)
+    override = (
+        org_settings.content_category_override.value
+        if org_settings is not None and org_settings.content_category_override is not None
+        else None
+    )
     row = (
         await session.execute(
-            select(HighlightCandidate, StreamSession.title)
+            select(HighlightCandidate, StreamSession.title, StreamSession.content_category)
             .outerjoin(StreamSession, StreamSession.id == HighlightCandidate.stream_session_id)
             .where(
                 HighlightCandidate.id == highlight_id,
@@ -214,9 +247,19 @@ async def get_highlight(
     ).one_or_none()
     if row is None:
         raise NotFoundError("Highlight introuvable.", code="highlight_not_found")
-    candidate, live_title = row
+    candidate, live_title, content_category = row
     attached = await _attach_clips(
-        session, organization_id, [_row(candidate, live_title=live_title)]
+        session,
+        organization_id,
+        [
+            _row(
+                candidate,
+                live_title=live_title,
+                content_category=(
+                    content_category.value if content_category is not None else override
+                ),
+            )
+        ],
     )
     return attached[0]
 

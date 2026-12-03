@@ -10,6 +10,7 @@ const defaultProps: ViralHighlightProps = {
   words: [],
   camera: { detected: false, x: 960, y: 200 },
   title: "",
+  layoutMode: "full",
   gameplayFit: "height",
   showWatermark: false,
   font: "komika",

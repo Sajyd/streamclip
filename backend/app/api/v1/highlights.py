@@ -47,6 +47,8 @@ def _out(row: highlights_service.HighlightRow) -> HighlightOut:
         clip_id=row.clip_id,
         clip_status=row.clip_status,
         triggers=list(row.triggers),
+        content_category=row.content_category,
+        layout_mode=row.layout_mode if row.layout_mode in ("dual", "focus", "full") else "full",
     )
 
 

@@ -21,6 +21,7 @@ import type {
   Onboarding,
   PlanCatalog,
   SocialAccountList,
+  SocialPublicationList,
   StreamKey,
   StreamSession,
 } from "@/types/api";
@@ -227,6 +228,18 @@ export async function getIngestSession(
 
 export async function getSocialAccounts(token: string, next: string): Promise<SocialAccountList> {
   return unwrap(await api<SocialAccountList>("/social/accounts", { token }), next);
+}
+
+export async function getSocialPublications(
+  token: string,
+  next: string,
+  query: { limit?: number; offset?: number } = {},
+): Promise<SocialPublicationList> {
+  const params = new URLSearchParams();
+  if (query.limit != null) params.set("limit", String(query.limit));
+  if (query.offset != null) params.set("offset", String(query.offset));
+  const suffix = params.size ? `?${params}` : "";
+  return unwrap(await api<SocialPublicationList>(`/social/publications${suffix}`, { token }), next);
 }
 
 export type PublicInfo = { catalog: PlanCatalog; meta: Meta };

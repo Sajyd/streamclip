@@ -31,6 +31,7 @@ export type CameraFocus = {
 };
 
 export type GameplayFit = "height" | "width";
+export type LayoutMode = "dual" | "focus" | "full";
 export type CaptionFont = "komika" | "impact" | "montserrat" | "bebas" | "system";
 export type CaptionAnimation = "none" | "scale" | "bounce" | "fade";
 export type CaptionPosition = "center" | "top" | "bottom";
@@ -42,6 +43,13 @@ export type ViralHighlightProps = {
   words: CaptionWord[];
   camera: CameraFocus;
   title: string;
+  /**
+   * Vertical framing:
+   * - dual: gameplay + facecam (gaming)
+   * - focus: tight crop on speaker (podcast / interview)
+   * - full: cover the 9:16 frame (IRL / no cam)
+   */
+  layoutMode?: LayoutMode;
   /** How the gameplay pane is scaled. Height keeps the frame from cropping top and bottom. */
   gameplayFit?: GameplayFit;
   /** Free accounts only — paid plans render without watermark. */
@@ -123,16 +131,20 @@ function paneBox(dual: boolean, which: "game" | "cam"): { w: number; h: number }
 
 /** Crop around the detected facecam so that window fills the lower pane. */
 const CAM_CROP_W = 480;
+/** Wider crop for podcast / interview single-subject framing. */
+const FOCUS_CROP_W = 720;
 
 function cameraFrame(
   camera: CameraFocus,
   scale = 1,
   offsetX = 0,
   offsetY = 0,
+  dual = true,
+  cropWidth = CAM_CROP_W,
 ): CSSProperties {
-  const pane = paneBox(true, "cam");
+  const pane = dual ? paneBox(true, "cam") : { w: W, h: H };
   const aspect = pane.w / pane.h;
-  let cropW = CAM_CROP_W / Math.max(0.6, Math.min(1.8, scale));
+  let cropW = cropWidth / Math.max(0.6, Math.min(1.8, scale));
   let cropH = cropW / aspect;
   if (cropH > SOURCE_H) {
     cropH = SOURCE_H;
@@ -149,6 +161,26 @@ function cameraFrame(
     left: `${-(left / cropW) * 100}%`,
     top: `${-(top / cropH) * 100}%`,
     objectFit: "fill",
+    maxWidth: "none",
+    maxHeight: "none",
+  };
+}
+
+function fullCoverStyle(
+  scale = 1,
+  offsetX = 0,
+  offsetY = 0,
+): CSSProperties {
+  const base = Math.max(W / SOURCE_W, H / SOURCE_H);
+  const finalScale = base * Math.max(0.6, Math.min(1.8, scale));
+  return {
+    position: "absolute",
+    left: "50%",
+    top: "50%",
+    width: SOURCE_W * finalScale,
+    height: SOURCE_H * finalScale,
+    transform: `translate(calc(-50% + ${offsetX}%), calc(-50% + ${offsetY}%))`,
+    objectFit: "cover",
     maxWidth: "none",
     maxHeight: "none",
   };
@@ -303,6 +335,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
   words,
   camera,
   title,
+  layoutMode,
   gameplayFit = "height",
   showWatermark = false,
   font = "komika",
@@ -327,7 +360,10 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
   const endAt = Math.round((relativeEndMs / 1000) * fps);
   const timeMs = ((startFrom + frame) / fps) * 1000;
   const captions = captionPage(words, timeMs);
-  const dual = Boolean(camera?.detected);
+  const resolvedLayout: LayoutMode =
+    layoutMode ?? (camera?.detected ? "dual" : "full");
+  const dual = resolvedLayout === "dual";
+  const focus = resolvedLayout === "focus";
   const durationFrames = Math.max(1, endAt - startFrom);
   const watermarkSeed = title.length * 97 + Math.round(relativeStartMs);
 
@@ -349,45 +385,39 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
         }}
       />
       <Sequence from={0} durationInFrames={durationFrames}>
-        <AbsoluteFill
-          style={{
-            display: "flex",
-            flexDirection: "column",
-            gap: dual ? 8 : 0,
-            padding: dual ? 8 : 0,
-          }}
-        >
-          <div
-            style={{
-              flex: dual ? 1.15 : 1,
-              position: "relative",
-              minHeight: 0,
-              overflow: "hidden",
-              borderRadius: dual ? 16 : 0,
-            }}
-          >
+        {focus ? (
+          <AbsoluteFill style={{ overflow: "hidden" }}>
             <OffthreadVideo
               src={src}
               startFrom={startFrom}
               endAt={endAt}
               muted
-              style={gameplayStyle(
-                gameplayFit,
-                dual,
-                gameplayScale,
-                gameplayOffsetX,
-                gameplayOffsetY,
+              style={cameraFrame(
+                camera?.detected ? camera : { detected: true, x: 960, y: 540 },
+                cameraScale,
+                cameraOffsetX,
+                cameraOffsetY,
+                false,
+                FOCUS_CROP_W,
               )}
             />
-          </div>
-          {dual ? (
+          </AbsoluteFill>
+        ) : (
+          <AbsoluteFill
+            style={{
+              display: "flex",
+              flexDirection: "column",
+              gap: dual ? 8 : 0,
+              padding: dual ? 8 : 0,
+            }}
+          >
             <div
               style={{
-                flex: 0.85,
+                flex: dual ? 1.15 : 1,
                 position: "relative",
                 minHeight: 0,
                 overflow: "hidden",
-                borderRadius: 16,
+                borderRadius: dual ? 16 : 0,
               }}
             >
               <OffthreadVideo
@@ -395,11 +425,40 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 startFrom={startFrom}
                 endAt={endAt}
                 muted
-                style={cameraFrame(camera, cameraScale, cameraOffsetX, cameraOffsetY)}
+                style={
+                  dual
+                    ? gameplayStyle(
+                        gameplayFit,
+                        dual,
+                        gameplayScale,
+                        gameplayOffsetX,
+                        gameplayOffsetY,
+                      )
+                    : fullCoverStyle(gameplayScale, gameplayOffsetX, gameplayOffsetY)
+                }
               />
             </div>
-          ) : null}
-        </AbsoluteFill>
+            {dual ? (
+              <div
+                style={{
+                  flex: 0.85,
+                  position: "relative",
+                  minHeight: 0,
+                  overflow: "hidden",
+                  borderRadius: 16,
+                }}
+              >
+                <OffthreadVideo
+                  src={src}
+                  startFrom={startFrom}
+                  endAt={endAt}
+                  muted
+                  style={cameraFrame(camera, cameraScale, cameraOffsetX, cameraOffsetY)}
+                />
+              </div>
+            ) : null}
+          </AbsoluteFill>
+        )}
         {/* OffthreadVideo is frame-accurate but silent — keep one audio track. */}
         <Audio src={src} startFrom={startFrom} endAt={endAt} />
       </Sequence>

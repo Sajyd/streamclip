@@ -76,6 +76,8 @@ export type Highlight = {
   clip_id?: string | null;
   clip_status?: string | null;
   triggers?: string[];
+  content_category?: string | null;
+  layout_mode?: "dual" | "focus" | "full";
 };
 
 export type HighlightList = {
@@ -112,6 +114,26 @@ export type SocialAccountList = {
   items: SocialAccount[];
   oauth_available: boolean;
   platforms: string[];
+};
+
+export type SocialPublication = {
+  id: string;
+  clip_id: string | null;
+  platform: string;
+  status: string;
+  title: string;
+  description: string;
+  scheduled_at: string | null;
+  published_at: string | null;
+  external_url: string | null;
+  last_error: string | null;
+  created_at: string;
+};
+
+export type SocialPublicationList = {
+  items: SocialPublication[];
+  total: number;
+  next_offset: number | null;
 };
 
 export type Meta = {

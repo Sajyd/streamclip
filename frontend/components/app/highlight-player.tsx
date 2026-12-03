@@ -178,6 +178,7 @@ export function HighlightPlayer({
                 words: highlight.words,
                 camera: highlight.camera,
                 title: highlight.title,
+                layoutMode: highlight.layout_mode ?? (highlight.camera.detected ? "dual" : "full"),
                 showWatermark,
                 ...styleProps,
               }}

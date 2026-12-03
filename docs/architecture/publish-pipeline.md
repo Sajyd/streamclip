@@ -29,9 +29,11 @@ Product flow target (not all shipped yet).
 | Piece | Status |
 | --- | --- |
 | Guide OBS/Streamlabs post-onboarding | Shipped (`/guide`) |
-| Calendar nav stub | Shipped (`/calendar` placeholder) |
-| Highlight favorite / delete / select | Todo |
-| Remotion server render → Clip | Todo |
-| Schedule + auto render-at-publish | Todo |
-| Calendar CRUD | Todo |
+| Calendar des publications | Shipped (`/calendar`) |
+| Remotion Lambda render → Clip | Shipped |
+| Publish now (YouTube / TikTok / Instagram) | Shipped (`social.publish`) |
+| Auto-publish after render | Shipped (prefs + `complete_render`) |
+| Schedule + promote due | Shipped (status `scheduled` + cron drain) |
+| Content-adaptive 9:16 layout | Shipped (`layoutMode` dual/focus/full) |
 | Thumbnail ffmpeg / Bedrock | Todo |
+| Highlight favorite / delete | Partial (DB field; UI limited) |

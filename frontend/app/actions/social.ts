@@ -59,3 +59,18 @@ export async function updateAutoPublishAction(
   refresh();
   return success("Préférences de publication enregistrées.");
 }
+
+export async function cancelPublicationAction(
+  _previous: FormState,
+  formData: FormData,
+): Promise<FormState> {
+  const publicationId = text(formData, "publication_id");
+  const result = await authorized((token) =>
+    api(`/social/publications/${publicationId}`, { method: "DELETE", token }),
+  );
+  if (!result.ok) {
+    return failure(result.error);
+  }
+  refresh();
+  return success("Publication annulée.");
+}

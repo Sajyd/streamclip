@@ -37,8 +37,11 @@ from app.models.enums import (
     ClipVersionStatus,
     EventCategory,
 )
+from app.models.identity import OrganizationSettings
+from app.models.media import StreamSession
 from app.services.auth import Principal
 from app.services.entitlements import current_subscription
+from app.services.layout import layout_mode_for
 from app.storage.s3 import tenant_key
 
 log = structlog.get_logger(__name__)
@@ -310,6 +313,19 @@ async def start_highlight_render(
         verification = candidate.verification or {}
         camera = verification.get("camera") or {"detected": False, "x": 960, "y": 200}
         show_watermark = await _show_watermark(session, principal.organization_id)
+        stream = await session.get(StreamSession, candidate.stream_session_id)
+        org_settings = await session.get(OrganizationSettings, principal.organization_id)
+        category = None
+        if stream is not None and stream.content_category is not None:
+            category = stream.content_category
+        elif org_settings is not None and org_settings.content_category_override is not None:
+            category = org_settings.content_category_override
+        camera_detected = bool(camera.get("detected"))
+        layout_mode = str(
+            style_props.get("layoutMode")
+            if style_props and style_props.get("layoutMode")
+            else layout_mode_for(category, camera_detected=camera_detected)
+        )
 
         clip_id = uuid7()
         version_id = uuid7()
@@ -327,11 +343,12 @@ async def start_highlight_render(
             "relativeEndMs": max(relative_start + 1000, relative_end),
             "words": list(breakdown.get("words") or []),
             "camera": {
-                "detected": bool(camera.get("detected")),
+                "detected": camera_detected,
                 "x": int(camera.get("x") or 960),
                 "y": int(camera.get("y") or 200),
             },
             "title": candidate.title,
+            "layoutMode": layout_mode,
             "gameplayFit": style.get("gameplayFit") or fit,
             "showWatermark": show_watermark,
             "font": style.get("font") or "komika",
@@ -549,3 +566,25 @@ async def complete_render(
         version.error_message = None
         version.rendered_at = datetime.now(UTC)
         clip.status = ClipStatus.READY
+        org_id = clip.organization_id
+        ready_clip_id = clip.id
+
+    # Auto-publish to connected platforms when the org opted in.
+    from app.services import social as social_service
+    from app.tasks.queue import enqueue
+
+    async with ctx.db.system_tx() as session:
+        pubs = await social_service.maybe_queue_auto_publish(
+            session, organization_id=org_id, clip_id=ready_clip_id
+        )
+        for pub in pubs:
+            if pub.status.value != "queued":
+                continue
+            await enqueue(
+                session,
+                "social.publish",
+                {"publication_id": str(pub.id)},
+                queue="social",
+                organization_id=org_id,
+                idempotency_key=pub.idempotency_key,
+            )

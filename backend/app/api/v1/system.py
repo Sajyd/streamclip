@@ -104,6 +104,7 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
     watch_bucket = now.strftime("%Y%m%d%H") + f"{now.minute // 5:02d}"
     async with ctx.db.system_tx() as session:
         from app.services import asr_spot
+        from app.services import social as social_service
 
         await asr_spot.reconcile(session, ctx.settings)
         await enqueue(
@@ -113,10 +114,20 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
             queue="ingest",
             idempotency_key=f"poll-watch:{watch_bucket}",
         )
+        due_pubs = await social_service.promote_due_publications(session)
+        for pub in due_pubs:
+            await enqueue(
+                session,
+                "social.publish",
+                {"publication_id": str(pub.id)},
+                queue="social",
+                organization_id=pub.organization_id,
+                idempotency_key=pub.idempotency_key,
+            )
     summary = await run_due_tasks(
         ctx,
         worker=f"drain-{getattr(request.state, 'request_id', 'unknown')}",
-        queues=["default", "ingest", "analysis"],
+        queues=["default", "ingest", "analysis", "social"],
         max_tasks=40,
         time_budget_seconds=50.0,
     )
@@ -135,7 +146,7 @@ async def cron_maintenance(request: Request, ctx: Ctx) -> dict[str, Any]:
     summary = await run_due_tasks(
         ctx,
         worker=f"cron-{getattr(request.state, 'request_id', 'unknown')}",
-        queues=["default", "ingest", "analysis"],
+        queues=["default", "ingest", "analysis", "social"],
         max_tasks=200,
         time_budget_seconds=50.0,
     )

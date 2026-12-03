@@ -15,7 +15,7 @@ from urllib.parse import urlencode
 
 import httpx
 import structlog
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core import release
@@ -79,6 +79,10 @@ def _seal(settings: Settings, plaintext: str) -> str:
     raw = plaintext.encode("utf-8")
     digest = hmac.new(_signing_secret(settings), raw, hashlib.sha256).hexdigest()[:16]
     return "v1." + digest + "." + base64.urlsafe_b64encode(raw).decode("ascii")
+
+
+def seal_token(settings: Settings, plaintext: str) -> str:
+    return _seal(settings, plaintext)
 
 
 def unseal_token(settings: Settings, blob: str | None) -> str | None:
@@ -365,19 +369,34 @@ async def complete_oauth(
             expires_at=datetime.now(UTC) + timedelta(seconds=int(tokens.get("expires_in") or 3600)),
         )
 
-    # TikTok / Meta: store the code exchange result when providers are configured.
-    # Provider-specific profile fetch varies; keep a durable connected row.
+    from app.services import social_upload
+
+    try:
+        if platform is SocialPlatform.TIKTOK:
+            exchanged = await social_upload.exchange_tiktok_code(
+                settings, code=code, redirect_uri=cb
+            )
+            scopes = ["user.info.basic", "video.publish", "video.upload"]
+        else:
+            exchanged = await social_upload.exchange_meta_code(
+                settings, code=code, redirect_uri=cb
+            )
+            scopes = META_SCOPES.split(",")
+    except social_upload.UploadManualRequired as exc:
+        raise AppError(exc.message, code="oauth_exchange_failed", status_code=400) from exc
+
     return await upsert_account(
         session,
         settings,
         organization_id=organization_id,
         user_id=user_id,
         platform=platform,
-        external_account_id=f"{platform.value}-{secrets.token_hex(8)}",
-        display_name=platform.value.title(),
-        access_token=code,
-        refresh_token=None,
-        scopes=[],
+        external_account_id=str(exchanged.external_account_id or f"{platform.value}-{secrets.token_hex(8)}"),
+        display_name=str(exchanged.display_name or platform.value.title()),
+        access_token=str(exchanged.access_token or code),
+        refresh_token=exchanged.refresh_token,
+        scopes=scopes,
+        expires_at=exchanged.token_expires_at,
     )
 
 
@@ -410,12 +429,28 @@ async def set_auto_publish(
     return allowed
 
 
+@dataclass(frozen=True)
+class PublicationRow:
+    id: uuid.UUID
+    clip_id: uuid.UUID | None
+    platform: str
+    status: str
+    title: str
+    description: str
+    scheduled_at: datetime | None
+    published_at: datetime | None
+    external_url: str | None
+    last_error: str | None
+    created_at: datetime
+
+
 async def queue_publish(
     session: AsyncSession,
     *,
     organization_id: uuid.UUID,
     clip_id: uuid.UUID,
     platforms: list[str] | None = None,
+    scheduled_at: datetime | None = None,
 ) -> list[SocialPublication]:
     clip = await session.get(Clip, clip_id)
     if clip is None or clip.organization_id != organization_id:
@@ -446,6 +481,8 @@ async def queue_publish(
             code="no_connected_account",
             status_code=400,
         )
+    now = datetime.now(UTC)
+    future = scheduled_at is not None and scheduled_at > now
     created: list[SocialPublication] = []
     for account in accounts:
         pub = SocialPublication(
@@ -455,13 +492,133 @@ async def queue_publish(
             clip_version_id=clip.current_version_id,
             social_account_id=account.id,
             platform=account.platform,
-            status=PublicationStatus.QUEUED,
+            status=PublicationStatus.SCHEDULED if future else PublicationStatus.QUEUED,
             title=clip.title[:200],
             description=clip.description or "",
             hashtags=[],
+            scheduled_at=scheduled_at if future else None,
             idempotency_key=f"pub:{clip.id}:{account.id}:{uuid7().hex[:8]}",
         )
         session.add(pub)
         created.append(pub)
     await session.flush()
     return created
+
+
+async def maybe_queue_auto_publish(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    clip_id: uuid.UUID,
+) -> list[SocialPublication]:
+    """Queue auto-publish targets when prefs are set; never raises for empty prefs."""
+    settings_row = await session.get(OrganizationSettings, organization_id)
+    auto = list((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
+    if not auto:
+        return []
+    try:
+        return await queue_publish(
+            session,
+            organization_id=organization_id,
+            clip_id=clip_id,
+            platforms=auto,
+        )
+    except AppError as exc:
+        log.info(
+            "auto_publish_skipped",
+            organization_id=str(organization_id),
+            clip_id=str(clip_id),
+            code=getattr(exc, "code", None),
+        )
+        return []
+
+
+async def list_publications(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    limit: int = 50,
+    offset: int = 0,
+) -> tuple[list[PublicationRow], int]:
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+    total = int(
+        (
+            await session.execute(
+                select(func.count())
+                .select_from(SocialPublication)
+                .where(SocialPublication.organization_id == organization_id)
+            )
+        ).scalar_one()
+    )
+    rows = (
+        await session.execute(
+            select(SocialPublication)
+            .where(SocialPublication.organization_id == organization_id)
+            .order_by(
+                SocialPublication.scheduled_at.asc().nulls_last(),
+                SocialPublication.created_at.desc(),
+            )
+            .offset(offset)
+            .limit(limit)
+        )
+    ).scalars().all()
+    items = [
+        PublicationRow(
+            id=row.id,
+            clip_id=row.clip_id,
+            platform=row.platform.value,
+            status=row.status.value,
+            title=row.title,
+            description=row.description or "",
+            scheduled_at=row.scheduled_at,
+            published_at=row.published_at,
+            external_url=row.external_url,
+            last_error=row.last_error,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
+    return items, total
+
+
+async def cancel_publication(
+    session: AsyncSession, *, organization_id: uuid.UUID, publication_id: uuid.UUID
+) -> None:
+    pub = await session.get(SocialPublication, publication_id)
+    if pub is None or pub.organization_id != organization_id:
+        raise NotFoundError("Publication introuvable.", code="publication_not_found")
+    if pub.status in (PublicationStatus.PUBLISHED, PublicationStatus.CANCELED):
+        return
+    if pub.status not in (
+        PublicationStatus.DRAFT,
+        PublicationStatus.SCHEDULED,
+        PublicationStatus.QUEUED,
+        PublicationStatus.MANUAL_REQUIRED,
+        PublicationStatus.FAILED,
+    ):
+        raise AppError(
+            "Cette publication ne peut plus être annulée.",
+            code="publication_locked",
+            status_code=409,
+        )
+    pub.status = PublicationStatus.CANCELED
+    await session.flush()
+
+
+async def promote_due_publications(session: AsyncSession) -> list[SocialPublication]:
+    """Move due scheduled rows to queued so the social worker can upload them."""
+    now = datetime.now(UTC)
+    rows = (
+        await session.execute(
+            select(SocialPublication).where(
+                SocialPublication.status == PublicationStatus.SCHEDULED,
+                SocialPublication.scheduled_at.is_not(None),
+                SocialPublication.scheduled_at <= now,
+            ).limit(100)
+        )
+    ).scalars().all()
+    for pub in rows:
+        pub.status = PublicationStatus.QUEUED
+    await session.flush()
+    return list(rows)

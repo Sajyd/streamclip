@@ -114,38 +114,128 @@ async def delete_account(ctx: AppContext, task: ClaimedTask) -> None:
 
 @task_handler("social.publish")
 async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
-    """Mark a queued social publication as published (or manual_required)."""
+    """Upload a queued social publication to YouTube / TikTok / Instagram."""
     from datetime import UTC
 
-    from app.models.clips import SocialAccount, SocialPublication
+    from app.models.clips import Clip, ClipVersion, SocialAccount, SocialPublication, StorageAsset
     from app.models.enums import PublicationStatus, SocialAccountStatus
     from app.services import social as social_service
+    from app.services import social_upload
 
     publication_id = _uuid(task, "publication_id")
     async with ctx.db.system_tx() as session:
         pub = await session.get(SocialPublication, publication_id)
         if pub is None:
             raise PermanentTaskError("publication missing")
-        if pub.status in (PublicationStatus.PUBLISHED, PublicationStatus.CANCELED):
+        if pub.status in (
+            PublicationStatus.PUBLISHED,
+            PublicationStatus.CANCELED,
+            PublicationStatus.MANUAL_REQUIRED,
+        ):
+            return
+        if pub.status is PublicationStatus.SCHEDULED:
             return
         account = await session.get(SocialAccount, pub.social_account_id)
         pub.attempts = (pub.attempts or 0) + 1
+        pub.status = PublicationStatus.UPLOADING
+        await session.flush()
+
         token = None
+        refresh = None
         if account is not None and account.status is SocialAccountStatus.CONNECTED:
             token = social_service.unseal_token(ctx.settings, account.access_token_encrypted)
+            refresh = social_service.unseal_token(ctx.settings, account.refresh_token_encrypted)
+
         if not token or token == "dev-token":
-            # Dev / missing provider upload API: leave a clear manual path.
             pub.status = PublicationStatus.MANUAL_REQUIRED
             pub.last_error = (
-                "Publication automatique en attente des API plateforme. "
-                "Téléchargez le clip et publiez-le, ou reconnectez le compte."
+                "Compte social non connecté ou jeton de développement. "
+                "Connectez YouTube, TikTok ou Instagram dans Paramètres, "
+                "ou téléchargez le clip pour le publier manuellement."
             )
             await session.flush()
             return
+
+        account_id = account.id if account is not None else None
+        clip = await session.get(Clip, pub.clip_id) if pub.clip_id else None
+        version = None
+        if clip is not None and clip.current_version_id is not None:
+            version = await session.get(ClipVersion, clip.current_version_id)
+        asset = None
+        if version is not None and version.video_asset_id is not None:
+            asset = await session.get(StorageAsset, version.video_asset_id)
+        if asset is None or ctx.storage is None:
+            pub.status = PublicationStatus.FAILED
+            pub.last_error = "Fichier clip introuvable pour la publication."
+            await session.flush()
+            raise PermanentTaskError("clip asset missing")
+
+        storage_key = asset.key
+        title = pub.title or (clip.title if clip else "Clip STREAMCLIP")
+        description = pub.description or (clip.description if clip else "")
+        external_account_id = account.external_account_id if account is not None else ""
+        platform = pub.platform
+
+    video_bytes = None
+    video_url = None
+    try:
+        if social_upload.platform_needs_bytes(platform):
+            video_bytes = await ctx.storage.get_object(storage_key)
+        else:
+            video_url = await ctx.storage.presigned_download_url(storage_key, expires_seconds=3600)
+        result = await social_upload.upload_clip(
+            ctx.settings,
+            platform=platform,
+            access_token=token,
+            refresh_token=refresh,
+            external_account_id=external_account_id,
+            title=title,
+            description=description,
+            video_bytes=video_bytes,
+            video_url=video_url,
+        )
+    except social_upload.UploadManualRequired as exc:
+        async with ctx.db.system_tx() as session:
+            pub = await session.get(SocialPublication, publication_id)
+            if pub is None:
+                return
+            pub.status = PublicationStatus.MANUAL_REQUIRED
+            pub.last_error = exc.message[:1000]
+            if account_id is not None:
+                acc = await session.get(SocialAccount, account_id)
+                if acc is not None:
+                    acc.last_error = exc.message[:1000]
+            await session.flush()
+        return
+    except social_upload.UploadTransientError as exc:
+        async with ctx.db.system_tx() as session:
+            pub = await session.get(SocialPublication, publication_id)
+            if pub is None:
+                return
+            pub.status = PublicationStatus.FAILED
+            pub.last_error = str(exc)[:1000]
+            await session.flush()
+        raise
+
+    async with ctx.db.system_tx() as session:
+        pub = await session.get(SocialPublication, publication_id)
+        if pub is None:
+            return
         pub.status = PublicationStatus.PUBLISHED
         pub.published_at = datetime.now(UTC)
-        pub.external_url = f"https://{pub.platform.value}.com/"
+        pub.external_post_id = result.external_post_id[:128]
+        pub.external_url = result.external_url[:500]
         pub.last_error = None
+        if account_id is not None and (result.access_token or result.token_expires_at):
+            acc = await session.get(SocialAccount, account_id)
+            if acc is not None:
+                if result.access_token:
+                    acc.access_token_encrypted = social_service.seal_token(
+                        ctx.settings, result.access_token
+                    )
+                if result.token_expires_at:
+                    acc.token_expires_at = result.token_expires_at
+                acc.last_error = None
         await session.flush()
 
 

@@ -1,12 +1,14 @@
 # STREAMCLIP
 
-SaaS multi-tenant qui reçoit une copie de vos lives (clé d’ingestion STREAMCLIP),
-analyse le contenu et prépare des clips verticaux sous-titrés.
+SaaS multi-tenant : collez l’URL de votre live Twitch, YouTube, Kick ou TikTok
+(ou branchez OBS en RTMP), STREAMCLIP suit le direct et prépare des clips
+verticaux sous-titrés prêts à poster.
 
-> **Production.** Lives RTMP (`rtmp://rtmp.streamclip.fr/live`), analyse 5 min,
-> clips, comptes multi-tenant, abonnements Stripe, stockage S3, export /
-> suppression RGPD. Remplacez les clés Stripe `sk_test_` / `pk_test_` par les
-> clés live pour encaisser de vrais paiements.
+> **Production.** Suivi par URL (Streamlink) + RTMP optionnel
+> (`rtmp://rtmp.streamclip.fr/live`), détection de moments forts, rendu 9:16,
+> publication YouTube / TikTok / Instagram, abonnements Stripe, stockage S3,
+> export / suppression RGPD. Remplacez les clés Stripe `sk_test_` / `pk_test_`
+> par les clés live pour encaisser de vrais paiements.
 
 ## Architecture (déploiement actuel)
 
@@ -96,8 +98,8 @@ scripts/aws-runtime-key.sh issue
 | Pro | 99 € | 150 h, 2 lives à la fois |
 | Agency | 199 € | 400 h, jusqu’à 5 lives à la fois |
 
-Tant que le traitement des lives n’est pas livré, les clés Stripe **live** ne
-peuvent pas ouvrir un Checkout (`sales_not_open`). Le mode test reste utilisable.
+Le Checkout Stripe live s’ouvre dès que le traitement des lives est disponible
+(`LIVE_PROCESSING_AVAILABLE`). Le mode test reste utilisable hors production.
 
 ## Documentation
 
