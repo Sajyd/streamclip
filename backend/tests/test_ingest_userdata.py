@@ -68,9 +68,9 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert ".live" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
-    assert "BEDROCK_REGION=eu-north-1a" in script
-    # Default Luna id stays out of agent.env (hardcoded in onbox/agent).
+    # Default Bedrock region/model stay out of agent.env (hardcoded in onbox).
     env_block = script.split("cat > /etc/streamclip/agent.env", 1)[1].split("\nE\n", 1)[0]
+    assert "BEDROCK_REGION=" not in env_block
     assert "BEDROCK_MODEL=" not in env_block
     assert not hasattr(launcher, "_publish_boot_bundle")
     agent = launcher._packed_agent_source()

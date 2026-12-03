@@ -31,10 +31,10 @@ USER_DATA_GZIP_LIMIT = 16384
 # Keep this tiny — every byte counts against EC2's 16 KiB gzip user-data cap.
 _PACKED_SYSTEM_PROMPT = (
     # Keep this short — AFK + facecam rules must fit the 16 KiB gzip cap.
-    'SYSTEM_PROMPT="""5m. Motion; no AFK/static/chat. cam=facecam. JSON:'
+    'SYSTEM_PROMPT="""5m motion; no AFK/chat. cam JSON:'
     '{"camera":{"detected":true,"x":1600,"y":220},'
-    '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t",'
-    '"description":"#t","hashtags":["#t"],"category":"c"}]}"""\n'
+    '"moments":[{"start_ms":0,"end_ms":60000,"score":1,"title":"t",'
+    '"description":"d","hashtags":["t"],"category":"c"}]}"""\n'
 )
 _DEFAULT_BEDROCK_MODEL = "global.openai.gpt-6-luna"
 
@@ -274,13 +274,14 @@ class AwsSpotLauncher:
             values["ASR_PROVIDER"] = asr_provider
         # ASR_MODEL lives on the shared Whisper spot, not this ingest box.
         bedrock_region = (settings.bedrock_region or "eu-north-1").strip()
-        if bedrock_region:
+        # Collapse AZ suffixes (eu-north-1a) — onbox already maps them, and the
+        # shorter value frees gzip room under the 16 KiB user-data cap.
+        if bedrock_region.startswith("eu-north-1"):
+            bedrock_region = "eu-north-1"
+        if bedrock_region and bedrock_region != "eu-north-1":
             values["BEDROCK_REGION"] = bedrock_region
-        # Default Luna id is hardcoded in onbox/agent — omit from env to save
-        # the 16 KiB gzip budget (long Kick/YouTube STREAM_URL values need it).
-        bedrock_model = (settings.bedrock_model or _DEFAULT_BEDROCK_MODEL).strip()
-        if bedrock_model and bedrock_model != _DEFAULT_BEDROCK_MODEL:
-            values["BEDROCK_MODEL"] = bedrock_model
+        # Luna model id stays hardcoded in onbox — never embed BEDROCK_MODEL in
+        # user-data (prod overrides were blowing the 16 KiB gzip cap).
         if twitch_login:
             values["CH"] = twitch_login
         elif watch_ready and channel and "\n" not in channel and "\r" not in channel:
