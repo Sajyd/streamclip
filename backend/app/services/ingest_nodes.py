@@ -314,9 +314,23 @@ async def _provision_node(
         mode = chosen["mode"] if chosen["mode"] in ("rtmp", "watch") else "watch"
         channel = chosen["channel"]
         platform = chosen.get("platform") or "twitch"
+        from app.services.stream_rewind import resolve_pull_plan
         from app.services.stream_source import slot_stream_url
 
-        stream_url = chosen.get("stream_url") or slot_stream_url(chosen)
+        live_url = chosen.get("stream_url") or slot_stream_url(chosen)
+        rewind_url = ""
+        if mode == "watch" and live_url:
+            plan = await asyncio.to_thread(
+                resolve_pull_plan,
+                platform=platform,
+                channel=channel,
+                live_url=live_url,
+            )
+            live_url = plan.live_url or live_url
+            rewind_url = plan.rewind_url or ""
+            details["pull_source"] = plan.source
+            details["rewind_url"] = rewind_url or None
+            node.details = details
         key = await ingest_service.get_active_key(session, organization_id)
         watch_path = f"live/{key.public_id}" if key is not None and mode == "watch" else ""
         launched = await launcher.launch(
@@ -325,7 +339,8 @@ async def _provision_node(
             mode=mode,
             channel=channel if platform == "twitch" else "",
             watch_path=watch_path,
-            stream_url=stream_url if mode == "watch" else "",
+            stream_url=live_url if mode == "watch" else "",
+            rewind_url=rewind_url if mode == "watch" else "",
             platform=platform,
         )
     except Exception as exc:

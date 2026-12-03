@@ -144,9 +144,9 @@ export function IngestSourceForm({ source }: { source: IngestSource }) {
     <Form action={saveIngestSourceAction} className="space-y-4">
       <input type="hidden" name="slot_count" value={source.slot_count} />
       <p className="text-sm text-ink-400">
-        Entrez le nom du live (ou l&apos;URL). Streamlink tire la vidéo automatiquement —
-        Twitch, YouTube, Kick ou TikTok. Aucun compte à connecter. RTMP / OBS reste
-        disponible en option.
+        Entrez le nom du live (ou l&apos;URL). Streamlink tire la vidéo (Twitch, YouTube,
+        Kick, TikTok). Quand un replay du live existe, on repart du début, on rattrape,
+        puis on suit le direct. RTMP / OBS reste disponible en option.
         {source.slot_count > 1
           ? ` Votre offre a ${source.slot_count} lives : chacun a sa plateforme et son nom.`
           : " Pris en compte au prochain démarrage du serveur."}

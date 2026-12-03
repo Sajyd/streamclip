@@ -55,8 +55,9 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "streamlink" in script
     assert "--hls-live-restart" in script
     assert "STREAM_URL" in script
-    assert "--ignore-installed" in script
+    assert "REWIND_URL" in script
     assert ".watch.ts" in script
+    assert ".live" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
     assert "BEDROCK_REGION=eu-north-1a" in script

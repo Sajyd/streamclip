@@ -28,8 +28,8 @@ log = structlog.get_logger(__name__)
 USER_DATA_GZIP_LIMIT = 16384
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
-_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min. Moments 30-60s via ASR. Score 0-1. No words out. JSON:
-{"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline","camera":{"detected":false,"x":960,"y":200}}]}
+_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min. 30-60s ASR moments, score 0-1. JSON:
+{"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline"}]}
 """
 '''
 
@@ -145,6 +145,7 @@ class SpotLauncher(Protocol):
         channel: str = "",
         watch_path: str = "",
         stream_url: str = "",
+        rewind_url: str = "",
         platform: str = "twitch",
     ) -> LaunchResult: ...
 
@@ -168,11 +169,12 @@ class FakeSpotLauncher:
         channel: str = "",
         watch_path: str = "",
         stream_url: str = "",
+        rewind_url: str = "",
         platform: str = "twitch",
     ) -> LaunchResult:
         import hashlib
 
-        _ = (organization_id, mode, channel, watch_path, stream_url, platform)
+        _ = (organization_id, mode, channel, watch_path, stream_url, rewind_url, platform)
         # Stable for a given node name (relaunch) and different for each live slot.
         digest = hashlib.sha256(node_name.encode()).hexdigest()[:12]
         instance_id = f"i-fake-{digest}"
@@ -206,6 +208,17 @@ class AwsSpotLauncher:
             or "eu-north-1",
         )
 
+    @staticmethod
+    def _safe_http_url(raw: str) -> str:
+        value = (raw or "").strip()
+        if value and (
+            "\n" in value
+            or "\r" in value
+            or not re.match(r"^https?://[^\s\"']+$", value)
+        ):
+            return ""
+        return value
+
     def _boot_env_text(
         self,
         *,
@@ -213,6 +226,7 @@ class AwsSpotLauncher:
         channel: str = "",
         watch_path: str = "",
         stream_url: str = "",
+        rewind_url: str = "",
         platform: str = "twitch",
     ) -> str:
         """Shell env for the spot. Stays in user-data, never in the media bucket."""
@@ -227,14 +241,19 @@ class AwsSpotLauncher:
             else ""
         )
         auth_with_secret = f"{auth_url}?ingest_secret={hook}" if auth_url else ""
-        safe_url = stream_url.strip()
-        if safe_url and (
-            "\n" in safe_url
-            or "\r" in safe_url
-            or not re.match(r"^https?://[^\s\"']+$", safe_url)
-        ):
-            safe_url = ""
-        watch_ready = bool(mode == "watch" and safe_url and watch_path)
+        safe_url = self._safe_http_url(stream_url)
+        safe_rewind = self._safe_http_url(rewind_url)
+        if safe_rewind == safe_url:
+            safe_rewind = ""
+        twitch_login = channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else ""
+        # Twitch live URL is rebuilt from CH on the box so STREAM_URL can be
+        # omitted — frees user-data for an optional REWIND_URL (growing VOD).
+        twitch_derived = platform == "twitch" and bool(twitch_login)
+        watch_ready = bool(
+            mode == "watch"
+            and watch_path
+            and (safe_url or twitch_derived)
+        )
         values = {
             "HOOK": hook,
             "EVENT_URL": event_url,
@@ -252,12 +271,13 @@ class AwsSpotLauncher:
             ).strip(),
             "AUTH_HTTP_ADDRESS": auth_with_secret,
             "MODE": "watch" if watch_ready else "rtmp",
-            # Twitch chat login only — other platforms leave chat idle.
-            "CH": channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else "",
+            "CH": twitch_login,
             "WATCH_PATH": watch_path if watch_ready else "",
-            "STREAM_URL": safe_url if watch_ready else "",
         }
-        _ = platform  # reserved for future agent-side chat routing
+        if watch_ready and safe_url and not twitch_derived:
+            values["STREAM_URL"] = safe_url
+        if watch_ready and safe_rewind:
+            values["REWIND_URL"] = safe_rewind
         lines = []
         for key, value in values.items():
             if "\n" in value or "\r" in value:
@@ -277,12 +297,8 @@ class AwsSpotLauncher:
         end = text.index("\nclass Handler")
         stub = """
 def _render_html(title: str, payload: dict, *, page: str) -> bytes:
-    body = html.escape(json.dumps(payload, indent=2, default=str))
-    safe = html.escape(f"{title} · {page}")
-    return (
-        f"<!DOCTYPE html><html><head><meta charset=utf-8><title>{safe}</title>"
-        f"</head><body><pre>{body}</pre></body></html>"
-    ).encode()
+    body = html.escape(json.dumps(payload, default=str))
+    return f"<pre>{body}</pre>".encode()
 
 """
         packed = text[:start] + stub + text[end:]
@@ -305,6 +321,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         channel: str = "",
         watch_path: str = "",
         stream_url: str = "",
+        rewind_url: str = "",
         platform: str = "twitch",
     ) -> str:
         """Self-contained boot script. Nothing is written to the media bucket."""
@@ -316,6 +333,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             channel=channel,
             watch_path=watch_path,
             stream_url=stream_url,
+            rewind_url=rewind_url,
             platform=platform,
         )
         agent = self._packed_agent_source()
@@ -371,7 +389,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             " rm -rf $F;}\n"
             "systemctl enable --now streamclip-agent || true\n"
             "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
-            'if [ "$MODE" = watch ] && [ -n "$STREAM_URL" ] && [ -n "$WATCH_PATH" ]; then\n'
+            'if [ "$MODE" = watch ] && [ -n "$WATCH_PATH" ]; then\n'
             '  /usr/local/bin/on "$WATCH_PATH" || true\n'
             "fi\n"
         )
@@ -383,6 +401,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         channel: str = "",
         watch_path: str = "",
         stream_url: str = "",
+        rewind_url: str = "",
         platform: str = "twitch",
     ) -> bytes:
         """Gzip for cloud-init. Reject anything over the 16 KiB EC2 raw limit."""
@@ -391,6 +410,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             channel=channel,
             watch_path=watch_path,
             stream_url=stream_url,
+            rewind_url=rewind_url,
             platform=platform,
         ).encode("utf-8")
         packed = gzip.compress(raw, compresslevel=9, mtime=0)
@@ -418,7 +438,6 @@ SEQFILE="/var/run/streamclip/seg_${{SAFE}}.seq"
 LOCKFILE="/var/run/streamclip/seg_${{SAFE}}.lock"
 SESSIONFILE="/var/run/streamclip/seg_${{SAFE}}.session"
 LOG="/var/log/streamclip-segment.log"
-WINDOW_S=300
 MIN_BYTES=1000000
 if [ -f "$PIDFILE" ]; then
   OLD_PID=$(cat "$PIDFILE" 2>/dev/null || true)
@@ -462,14 +481,15 @@ while true; do
   INPUT="rtmp://127.0.0.1:1935/${{PATH_NAME}}"
   STARTED_AT=$(date +%s)
   SEEK=""; RWT="-rw_timeout 20000000"
-  if [ "$MODE" = watch ] && [ -n "$STREAM_URL" ]; then
-    WTS="/var/lib/streamclip/segments/${{SAFE}}.watch.ts"; WPF="/var/run/streamclip/watch_${{SAFE}}.pid"
-    _sl(){{ streamlink --hls-live-restart "$STREAM_URL" best -o "$WTS" --force >>"$LOG" 2>&1 & echo $!> "$WPF";}}
+  LIVE="${{STREAM_URL:-}}"; [ -z "$LIVE" ]&&[ -n "$CH" ]&&LIVE="https://twitch.tv/$CH"
+  if [ "$MODE" = watch ] && [ -n "$LIVE" ]; then
+    WTS="/var/lib/streamclip/segments/${{SAFE}}.watch.ts"; WPF="/var/run/streamclip/watch_${{SAFE}}.pid"; WL="$WPF.live"
+    _sl(){{ if [ -n "${{REWIND_URL:-}}" ]&&[ ! -f "$WL" ]; then streamlink "$REWIND_URL" best -O >>"$WTS" 2>>"$LOG"& else streamlink --hls-live-restart "$LIVE" best -O >>"$WTS" 2>>"$LOG"& fi; echo $!> "$WPF"; }}
     WPID=$(cat "$WPF" 2>/dev/null||true)
-    [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null || {{ rm -f "$WTS"; _sl; WPID=$(cat "$WPF"); }}
+    [ -n "$WPID" ]&&kill -0 "$WPID" 2>/dev/null||{{ _sl; WPID=$(cat "$WPF"); }}
     NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0
-    while [ "$WAIT" -lt $((RECORD_S+180)) ]; do
-      kill -0 "$WPID" 2>/dev/null||{{ _sl; WPID=$(cat "$WPF"); }}
+    while [ "$WAIT" -lt 480 ]; do
+      kill -0 "$WPID" 2>/dev/null||{{ touch "$WL"; _sl; WPID=$(cat "$WPF"); }}
       SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break
       sleep 2; WAIT=$((WAIT+2))
     done
@@ -563,7 +583,10 @@ printf '%s\\n' "$PATH_NAME" > "/var/run/streamclip/seg_${{SAFE}}.path" || true
 if [ -n "$SESSION_ID" ]; then
   PREV=$(cat "/var/run/streamclip/seg_${{SAFE}}.session" 2>/dev/null | tr -d '[:space:]' || true)
   echo "$SESSION_ID" > "/var/run/streamclip/seg_${{SAFE}}.session"
-  [ "$PREV" != "$SESSION_ID" ] && echo 0 > "/var/run/streamclip/seg_${{SAFE}}.seq"
+  if [ "$PREV" != "$SESSION_ID" ]; then
+    echo 0 > "/var/run/streamclip/seg_${{SAFE}}.seq"
+    rm -f "/var/lib/streamclip/segments/${{SAFE}}.watch.ts" "/var/run/streamclip/watch_${{SAFE}}.pid.live"
+  fi
 fi
 if ! curl -fsS -X POST -H "Content-Type: application/json" \\
     -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
@@ -585,7 +608,7 @@ curl -fsS -X POST -H "Content-Type: application/json" \\
 curl -fsS -X POST -H "Content-Type: application/json" \\
   -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
   "http://127.0.0.1:8080/stop" || true
-WP="/var/run/streamclip/watch_${{SAFE}}.pid";[ -f "$WP" ]&&kill -TERM "$(cat "$WP" 2>/dev/null)" 2>/dev/null;rm -f "$WP"
+WP="/var/run/streamclip/watch_${{SAFE}}.pid";[ -f "$WP" ]&&kill -TERM "$(cat "$WP" 2>/dev/null)" 2>/dev/null;rm -f "$WP" "$WP.live"
 OFFREADY
 chmod +x /usr/local/bin/off
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'
@@ -656,6 +679,7 @@ systemctl enable --now mediamtx
         channel: str = "",
         watch_path: str = "",
         stream_url: str = "",
+        rewind_url: str = "",
         platform: str = "twitch",
     ) -> LaunchResult:
         settings = self._settings
@@ -674,6 +698,7 @@ systemctl enable --now mediamtx
                 channel=channel,
                 watch_path=watch_path,
                 stream_url=stream_url,
+                rewind_url=rewind_url,
                 platform=platform,
             )
             kwargs: dict = {

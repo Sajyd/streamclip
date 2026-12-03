@@ -304,12 +304,12 @@ const WELCOME_STEPS = [
   {
     kind: "watch" as const,
     title: "Du début jusqu’au live",
-    body: "On récupère le flux depuis le début disponible, on rattrape le direct, puis on continue.",
+    body: "Si le replay du live existe (VOD Twitch / DVR YouTube), on repart de 0:00, on rattrape, puis on reste sur le direct.",
   },
   {
     kind: "live" as const,
     title: "Clips en automatique",
-    body: "Les highlights partent dès le début du flux, puis suivent le live en cours.",
+    body: "Les highlights couvrent le rattrapage puis continuent en direct.",
   },
 ] as const;
 
