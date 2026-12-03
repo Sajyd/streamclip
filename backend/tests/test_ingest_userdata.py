@@ -60,6 +60,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "HOOK=" in script
     assert "MODE=" in script
     assert "streamlink" in script
+    assert "--ignore-installed streamlink" in script
     assert "--hls-live-restart" in script
     assert "rtmp://127.0.0.1:1935/$WATCH_PATH" in script
     assert "WATCH_PATH=" in script

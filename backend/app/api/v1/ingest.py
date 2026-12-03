@@ -528,6 +528,14 @@ async def watch_sync(principal: CurrentPrincipal, ctx: Ctx) -> WatchSyncOut:
         )
     else:
         message = "Impossible de vérifier la plateforme pour le moment."
+    log.info(
+        "watch_sync_result",
+        status=status,
+        live=live if isinstance(live, bool) else None,
+        code=result.get("code"),
+        closed=result.get("closed"),
+        organization_id=str(principal.organization_id),
+    )
     return WatchSyncOut(live=live if isinstance(live, bool) else None, status=status, message=message)
 
 

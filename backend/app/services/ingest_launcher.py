@@ -391,13 +391,18 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         if watch_ready:
             # Retry Streamlink→local RTMP until the platform is live. Publish
             # opens MediaMTX auth (marks live) and feeds dashboard HLS.
+            # --ignore-installed: AL2023 ships requests via rpm; a plain pip
+            # install aborts with "Cannot uninstall requests… RECORD file not
+            # found" and the ||: left Streamlink missing while the loop ran.
             watch_boot = (
-                "pip3 -q install streamlink||:\n"
+                "python3 -m pip -q install --ignore-installed streamlink||"
+                " pip3 -q install --ignore-installed streamlink||:\n"
                 "nohup bash -c '. /etc/streamclip/agent.env;"
                 'L=${STREAM_URL:-};[ -z "$L" ]&&[ -n "$CH" ]&&L=https://twitch.tv/$CH;'
                 '[ -n "$WATCH_PATH" ]&&[ -n "$L" ]||exit 0;'
+                'SL=$(command -v streamlink||echo python3\\ -m\\ streamlink);'
                 "while :;do "
-                'streamlink --hls-live-restart "$L" best -O|'
+                '$SL --hls-live-restart "$L" best -O|'
                 "ffmpeg -v error -i pipe:0 -c copy -f flv "
                 "rtmp://127.0.0.1:1935/$WATCH_PATH;sleep 8;done' &\n"
             )
