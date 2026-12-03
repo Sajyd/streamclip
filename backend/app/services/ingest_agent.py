@@ -479,15 +479,14 @@ def health() -> dict:
     restarted = _respawn_dead_loops()
     with _lock:
         active = sum(1 for proc in _loops.values() if proc.poll() is None)
+    # Keep this payload short — agent.py is embedded in the 16 KiB EC2 user-data.
     return {
         "ok": True,
-        "role": "dedicated-analysis",
+        "role": "ingest",
         "port": PORT,
         "uptime_s": int(time.time() - _started_at),
-        "rtmp_port": 1935,
         "active_buffers": active,
         "respawned": restarted,
-        "recorder": "ffmpeg-rtmp",
         "storage_configured": bool(os.environ.get("S3_BUCKET")),
         "ffmpeg": bool(shutil.which("ffmpeg") or Path("/usr/local/bin/ffmpeg").is_file()),
         "analyze": _analyze_stats(),
@@ -498,10 +497,9 @@ def status() -> dict:
     buf = _buffer_stats()
     return {
         "ok": True,
-        "role": "dedicated-analysis",
+        "role": "ingest",
         "port": PORT,
         "uptime_s": int(time.time() - _started_at),
-        "rtmp_port": 1935,
         "storage_configured": bool(os.environ.get("S3_BUCKET")),
         "event_hook_configured": bool(os.environ.get("EVENT_URL")),
         "buffer": buf,

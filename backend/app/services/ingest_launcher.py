@@ -28,10 +28,14 @@ log = structlog.get_logger(__name__)
 USER_DATA_GZIP_LIMIT = 16384
 
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
-_PACKED_SYSTEM_PROMPT = '''SYSTEM_PROMPT = """5min. 30-60s ASR moments, score 0-1. JSON:
-{"camera":{"detected":false,"x":960,"y":200},"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t","description":"#t","hashtags":["#t"],"category":"punchline"}]}
-"""
-'''
+# Keep this tiny — every byte counts against EC2's 16 KiB gzip user-data cap.
+_PACKED_SYSTEM_PROMPT = (
+    'SYSTEM_PROMPT="""5m. Moments 30-60s, score 0-1. JSON:'
+    '{"camera":{"detected":false,"x":960,"y":200},'
+    '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t",'
+    '"description":"#t","hashtags":["#t"],"category":"punchline"}]}"""\n'
+)
+_DEFAULT_BEDROCK_MODEL = "global.openai.gpt-6-luna"
 
 
 class _PackStripper(ast.NodeTransformer):
@@ -271,11 +275,16 @@ class AwsSpotLauncher:
         bedrock_region = (settings.bedrock_region or "eu-north-1").strip()
         if bedrock_region:
             values["BEDROCK_REGION"] = bedrock_region
-        bedrock_model = (settings.bedrock_model or "global.openai.gpt-6-luna").strip()
-        if bedrock_model:
+        # Default Luna id is hardcoded in onbox/agent — omit from env to save
+        # the 16 KiB gzip budget (long Kick/YouTube STREAM_URL values need it).
+        bedrock_model = (settings.bedrock_model or _DEFAULT_BEDROCK_MODEL).strip()
+        if bedrock_model and bedrock_model != _DEFAULT_BEDROCK_MODEL:
             values["BEDROCK_MODEL"] = bedrock_model
         if twitch_login:
             values["CH"] = twitch_login
+        elif watch_ready and channel and "\n" not in channel and "\r" not in channel:
+            # Non-Twitch handles still go on the box for logging / fallbacks.
+            values["CH"] = channel.strip().lstrip("@#")
         if watch_ready and watch_path:
             values["WATCH_PATH"] = watch_path
         if watch_ready and safe_url and not twitch_derived:
@@ -311,6 +320,9 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         )
         packed = text[:start] + stub + text[end:]
         packed = _strip_docstrings(packed)
+        if compact:
+            # compact stub does not use html; drop the import to free gzip room.
+            packed = packed.replace("import html\n", "")
         if "def _supervise_loops" not in packed or "class Handler" not in packed:
             raise RuntimeError("packed agent is missing the HTTP handler")
         return packed
@@ -351,7 +363,11 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         )
         agent = self._packed_agent_source(compact=watch_ready)
         onbox = self._packed_onbox_source()
-        bootstrap = _strip_shell_comments(self._bootstrap_script(region))
+        # Skip rewind catch-up shell when unused — recovers gzip room for STREAM_URL.
+        want_rewind = bool(self._safe_http_url(rewind_url)) and watch_ready
+        bootstrap = _strip_shell_comments(
+            self._bootstrap_script(region, with_rewind=want_rewind)
+        )
         chunks = {
             "agent.env": env_text,
             "agent": agent,
@@ -407,13 +423,12 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             + chunks["bootstrap"]
             + "dnf install -y awscli python3 python3-pip || true\n"
             "python3 -m pip install --ignore-installed 'boto3>=1.34' || true\n"
-            + "command -v ffmpeg >/dev/null || {"
-            " F=$(mktemp -d);"
+            + "command -v ffmpeg>/dev/null||{ F=$(mktemp -d);"
             " curl -fsSL https://johnvansickle.com/ffmpeg/releases/"
-            "ffmpeg-release-arm64-static.tar.xz -o $F/t.xz;"
-            " tar -xJf $F/t.xz -C $F;"
+            "ffmpeg-release-arm64-static.tar.xz -o$F/t;"
+            " tar -xJf$F/t -C$F;"
             " install -m755 $F/ffmpeg-*-arm64-static/ffmpeg /usr/local/bin/ffmpeg;"
-            " install -m755 $F/ffmpeg-*-arm64-static/ffprobe /usr/local/bin/ffprobe || true;"
+            " install -m755 $F/ffmpeg-*-arm64-static/ffprobe /usr/local/bin/ffprobe||:;"
             " rm -rf $F;}\n"
             "systemctl enable --now streamclip-agent || true\n"
             + watch_boot
@@ -453,9 +468,38 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             )
         return packed
 
-    def _bootstrap_script(self, region: str) -> str:
+    def _bootstrap_script(self, region: str, *, with_rewind: bool = True) -> str:
         """MediaMTX, segment loop, and systemd units. Runs inside user-data."""
         region_q = region.replace("'", "'\\''")
+        # Inserted via {watch_pull} into the f-string below — use single braces.
+        if with_rewind:
+            watch_pull = (
+                '    _sl(){ if [ -n "${REWIND_URL:-}" ]&&[ ! -f "$WL" ]; then '
+                'streamlink "$REWIND_URL" best -O >>"$WTS" 2>>"$LOG"& '
+                'else streamlink --hls-live-restart "$LIVE" best -O >>"$WTS" 2>>"$LOG"& '
+                'fi; echo $!> "$WPF"; }\n'
+                '    WPID=$(cat "$WPF" 2>/dev/null||true)\n'
+                '    [ -n "$WPID" ]&&kill -0 "$WPID" 2>/dev/null||{ _sl; WPID=$(cat "$WPF"); }\n'
+                '    NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0\n'
+                '    while [ "$WAIT" -lt 480 ]; do\n'
+                '      kill -0 "$WPID" 2>/dev/null||{ touch "$WL"; _sl; WPID=$(cat "$WPF"); }\n'
+                '      SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break\n'
+                '      sleep 2; WAIT=$((WAIT+2))\n'
+                '    done\n'
+            )
+        else:
+            watch_pull = (
+                '    _sl(){ streamlink --hls-live-restart "$LIVE" best -O >>"$WTS" 2>>"$LOG"& '
+                'echo $!> "$WPF"; }\n'
+                '    WPID=$(cat "$WPF" 2>/dev/null||true)\n'
+                '    [ -n "$WPID" ]&&kill -0 "$WPID" 2>/dev/null||{ _sl; WPID=$(cat "$WPF"); }\n'
+                '    NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0\n'
+                '    while [ "$WAIT" -lt 480 ]; do\n'
+                '      kill -0 "$WPID" 2>/dev/null||{ _sl; WPID=$(cat "$WPF"); }\n'
+                '      SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break\n'
+                '      sleep 2; WAIT=$((WAIT+2))\n'
+                '    done\n'
+            )
         return f"""MTX_VER=1.12.3
 curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/v${{MTX_VER}}/mediamtx_v${{MTX_VER}}_linux_arm64.tar.gz" \\
   | tar -xz -C /usr/local/bin mediamtx
@@ -516,16 +560,7 @@ while true; do
   LIVE="${{STREAM_URL:-}}"; [ -z "$LIVE" ]&&[ -n "$CH" ]&&LIVE="https://twitch.tv/$CH"
   if [ "$MODE" = watch ] && [ -n "$LIVE" ]; then
     WTS="/var/lib/streamclip/segments/${{SAFE}}.watch.ts"; WPF="/var/run/streamclip/watch_${{SAFE}}.pid"; WL="$WPF.live"
-    _sl(){{ if [ -n "${{REWIND_URL:-}}" ]&&[ ! -f "$WL" ]; then streamlink "$REWIND_URL" best -O >>"$WTS" 2>>"$LOG"& else streamlink --hls-live-restart "$LIVE" best -O >>"$WTS" 2>>"$LOG"& fi; echo $!> "$WPF"; }}
-    WPID=$(cat "$WPF" 2>/dev/null||true)
-    [ -n "$WPID" ]&&kill -0 "$WPID" 2>/dev/null||{{ _sl; WPID=$(cat "$WPF"); }}
-    NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0
-    while [ "$WAIT" -lt 480 ]; do
-      kill -0 "$WPID" 2>/dev/null||{{ touch "$WL"; _sl; WPID=$(cat "$WPF"); }}
-      SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break
-      sleep 2; WAIT=$((WAIT+2))
-    done
-    INPUT="$WTS"; SEEK="-ss $((SEQ*RECORD_S))"; RWT=""
+{watch_pull}    INPUT="$WTS"; SEEK="-ss $((SEQ*RECORD_S))"; RWT=""
   fi
   ffmpeg -hide_banner -loglevel warning -y -threads 1 $RWT -fflags +genpts+discardcorrupt \\
       $SEEK -i "$INPUT" -t "$RECORD_S" -map "0:v:0" -map "0:a:0?" -c copy \\

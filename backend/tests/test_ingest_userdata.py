@@ -68,7 +68,9 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
     assert "BEDROCK_REGION=eu-north-1a" in script
-    assert "BEDROCK_MODEL=global.openai.gpt-6-luna" in script
+    # Default Luna id stays out of agent.env (hardcoded in onbox/agent).
+    env_block = script.split("cat > /etc/streamclip/agent.env", 1)[1].split("\nE\n", 1)[0]
+    assert "BEDROCK_MODEL=" not in env_block
     assert not hasattr(launcher, "_publish_boot_bundle")
     agent = launcher._packed_agent_source()
     onbox = launcher._packed_onbox_source()
@@ -82,3 +84,47 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "_transcribe_spot" in onbox
     assert "start_transcription_job" in onbox
     assert "def _supervise_loops" in agent
+
+
+def test_user_data_fits_long_non_twitch_urls() -> None:
+    launcher = AwsSpotLauncher.__new__(AwsSpotLauncher)
+
+    class _Settings:
+        s3_bucket = "stream-clip"
+        s3_region = "eu-north-1"
+        ingest_ec2_region = "eu-north-1"
+        ingest_api_auth_url = "https://streamclip.fr/api/v1/ingest/hooks/auth"
+        ingest_api_event_url = "https://streamclip.fr/api/v1/ingest/hooks/event"
+        ingest_hook_secret = _Secret("hook-" + "a" * 64)
+        asr_provider = "whisper"
+        asr_api_key = _Secret("")
+        asr_base_url = ""
+        asr_model = "Systran/faster-whisper-large-v3-turbo"
+        bedrock_region = "eu-north-1a"
+        bedrock_model = "global.openai.gpt-6-luna"
+
+    launcher._settings = _Settings()
+    cases = [
+        ("kick", "some_long_kick_user", "https://kick.com/some_long_kick_user"),
+        (
+            "youtube",
+            "LongYouTubeHandleHere",
+            "https://www.youtube.com/@LongYouTubeHandleHere/live",
+        ),
+        (
+            "tiktok",
+            "tiktokuser_name.xx",
+            "https://www.tiktok.com/@tiktokuser_name.xx/live",
+        ),
+    ]
+    for platform, channel, url in cases:
+        blob = launcher._user_data_gzip(
+            mode="watch",
+            channel=channel,
+            watch_path="live/01a1ec4f7c5b748d",
+            stream_url=url,
+            rewind_url="",
+            platform=platform,
+        )
+        assert len(blob) <= USER_DATA_GZIP_LIMIT, (platform, len(blob))
+        assert len(blob) <= 16384
