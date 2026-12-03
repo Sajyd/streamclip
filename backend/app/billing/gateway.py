@@ -83,6 +83,7 @@ class StripeGateway:
                 "billing_address_collection": "required",
                 "customer_update": {"address": "auto", "name": "auto"},
                 "tax_id_collection": {"enabled": True},
+                "allow_promotion_codes": True,
                 "metadata": metadata,
                 "subscription_data": {"metadata": metadata},
                 "integration_identifier": f"streamclip_subscribe_{suffix}",
