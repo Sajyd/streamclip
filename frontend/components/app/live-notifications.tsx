@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { markNotificationsReadAction } from "@/app/actions/account";
@@ -142,9 +141,9 @@ export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Pr
                 />
                 <div className="min-w-0 flex-1">
                   {href ? (
-                    <Link href={href} className="block rounded-lg hover:bg-white/[0.03]">
+                    <a href={href} className="block rounded-lg hover:bg-white/[0.03]">
                       {body}
-                    </Link>
+                    </a>
                   ) : (
                     body
                   )}

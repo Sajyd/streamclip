@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { Player } from "@remotion/player";
 import { useActionState, useEffect, useMemo, useState } from "react";
 
@@ -19,7 +18,7 @@ import type { Highlight, HighlightStyle } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
-import { formatDateTime } from "@/lib/format";
+import { cx, formatDateTime } from "@/lib/format";
 
 type Props = {
   highlight: Highlight;
@@ -54,6 +53,10 @@ export function HighlightPlayer({
   );
   useActionToast(renderState);
   const clipStatus = highlight.clip_status;
+  const detailHref = `/highlights/${highlight.id}`;
+  // Gallery cards: hard navigation (plain <a>) — Next Link soft-nav is aborted by
+  // dashboard polls. Detail pages keep an interactive Remotion player.
+  const galleryMode = !styleControl;
 
   const durationInFrames = useMemo(() => {
     const ms = Math.max(1000, highlight.relative_end_ms - highlight.relative_start_ms);
@@ -94,6 +97,47 @@ export function HighlightPlayer({
 
   const styleProps = styleToPlayerProps(style);
 
+  const player = src ? (
+    <Player
+      component={ViralHighlight}
+      inputProps={{
+        src,
+        relativeStartMs: highlight.relative_start_ms,
+        relativeEndMs: highlight.relative_end_ms,
+        words: highlight.words,
+        camera: highlight.camera,
+        title: highlight.title,
+        layoutMode: highlight.layout_mode ?? (highlight.camera.detected ? "dual" : "full"),
+        showWatermark,
+        ...styleProps,
+      }}
+      durationInFrames={durationInFrames}
+      compositionWidth={COMPOSITION.width}
+      compositionHeight={COMPOSITION.height}
+      fps={COMPOSITION.fps}
+      style={{ width: "100%", aspectRatio: "9 / 16", maxHeight: 560 }}
+      controls={!galleryMode}
+      clickToPlay={!galleryMode}
+      loop
+      acknowledgeRemotionLicense
+    />
+  ) : (
+    <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">
+      {highlight.media_available ? (
+        <button
+          type="button"
+          className={buttonClasses({ variant: "secondary", size: "sm" })}
+          disabled={loading}
+          onClick={() => void loadMedia()}
+        >
+          {loading ? "Chargement…" : "Charger l’extrait"}
+        </button>
+      ) : (
+        <p className="text-sm text-ink-400">Extrait bientôt disponible</p>
+      )}
+    </div>
+  );
+
   return (
     <Card className="overflow-hidden">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -102,12 +146,9 @@ export function HighlightPlayer({
             Score {Math.round(highlight.score * 100)}
           </p>
           <CardTitle className="mt-2 truncate">
-            <Link
-              href={`/highlights/${highlight.id}`}
-              className="hover:text-brand-200"
-            >
+            <a href={detailHref} className="hover:text-brand-200">
               {highlight.title}
-            </Link>
+            </a>
           </CardTitle>
           <CardDescription className="mt-1 line-clamp-2">{highlight.description}</CardDescription>
           {highlight.hashtags.length > 0 ? (
@@ -115,12 +156,12 @@ export function HighlightPlayer({
           ) : null}
           {showLiveLink ? (
             <p className="mt-2 text-xs text-ink-500">
-              <Link
+              <a
                 href={`/live/${highlight.stream_session_id}`}
                 className="text-brand-300 hover:text-brand-200"
               >
                 {highlight.live_title?.trim() || "Voir le live"}
-              </Link>
+              </a>
               {" · "}
               {formatDateTime(highlight.created_at, timeZone)}
             </p>
@@ -162,49 +203,23 @@ export function HighlightPlayer({
         }
       >
         <div
-          className={
+          className={cx(
+            "relative isolate z-0 overflow-hidden rounded-2xl bg-black [contain:paint]",
             styleControl
-              ? "mx-auto w-full max-w-sm shrink-0 overflow-hidden rounded-2xl bg-black lg:mx-0"
-              : "overflow-hidden rounded-2xl bg-black"
-          }
+              ? "mx-auto w-full max-w-sm shrink-0 lg:mx-0"
+              : null,
+          )}
         >
-          {src ? (
-            <Player
-              component={ViralHighlight}
-              inputProps={{
-                src,
-                relativeStartMs: highlight.relative_start_ms,
-                relativeEndMs: highlight.relative_end_ms,
-                words: highlight.words,
-                camera: highlight.camera,
-                title: highlight.title,
-                layoutMode: highlight.layout_mode ?? (highlight.camera.detected ? "dual" : "full"),
-                showWatermark,
-                ...styleProps,
-              }}
-              durationInFrames={durationInFrames}
-              compositionWidth={COMPOSITION.width}
-              compositionHeight={COMPOSITION.height}
-              fps={COMPOSITION.fps}
-              style={{ width: "100%", aspectRatio: "9 / 16", maxHeight: 560 }}
-              controls
-              loop
-            />
+          {galleryMode && src ? (
+            <a
+              href={detailHref}
+              className="block touch-manipulation"
+              aria-label={`Ouvrir ${highlight.title}`}
+            >
+              {player}
+            </a>
           ) : (
-            <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">
-              {highlight.media_available ? (
-                <button
-                  type="button"
-                  className={buttonClasses({ variant: "secondary", size: "sm" })}
-                  disabled={loading}
-                  onClick={() => void loadMedia()}
-                >
-                  {loading ? "Chargement…" : "Charger l’extrait"}
-                </button>
-              ) : (
-                <p className="text-sm text-ink-400">Extrait bientôt disponible</p>
-              )}
-            </div>
+            player
           )}
         </div>
 

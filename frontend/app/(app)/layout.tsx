@@ -31,7 +31,14 @@ async function UserMenu() {
         <p className="max-w-48 truncate text-xs text-ink-400">{organization.name}</p>
       </div>
       <form action={logoutAction}>
-        <button type="submit" className={buttonClasses({ variant: "secondary", size: "sm" })}>
+        <button
+          type="submit"
+          className={buttonClasses({
+            variant: "secondary",
+            size: "sm",
+            className: "relative z-10 min-h-11 min-w-11 touch-manipulation px-3.5",
+          })}
+        >
           Déconnexion
         </button>
       </form>

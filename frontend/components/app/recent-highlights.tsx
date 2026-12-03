@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useState } from "react";
 
 import { HighlightsGallery } from "@/components/app/highlights-gallery";
@@ -70,9 +69,9 @@ export function RecentHighlights({
           <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Highlights</p>
           <h2 className="mt-2 text-xl font-semibold tracking-tight text-white">Les plus récents</h2>
         </div>
-        <Link href="/highlights" className="text-sm text-brand-300 hover:text-brand-200">
+        <a href="/highlights" className="text-sm text-brand-300 hover:text-brand-200">
           Voir tout
-        </Link>
+        </a>
       </div>
       <HighlightsGallery
         highlights={current}

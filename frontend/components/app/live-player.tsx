@@ -23,6 +23,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
   const [playing, setPlaying] = useState(false);
   const [needsGesture, setNeedsGesture] = useState(false);
   const [loading, setLoading] = useState(false);
+  const [buffering, setBuffering] = useState(false);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -37,6 +38,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
 
     setNeedsGesture(false);
     setLoading(true);
+    setBuffering(false);
     let cancelled = false;
     let hls: Hls | null = null;
     let retryTimer = 0;
@@ -44,6 +46,20 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
     let netTries = 0;
     let mediaTries = 0;
     let handling = false;
+
+    const onWaiting = () => {
+      if (!cancelled) setBuffering(true);
+    };
+    const onPlaying = () => {
+      if (!cancelled) {
+        setBuffering(false);
+        setPlaying(true);
+        setLoading(false);
+      }
+    };
+    video.addEventListener("waiting", onWaiting);
+    video.addEventListener("playing", onPlaying);
+    video.addEventListener("stalled", onWaiting);
 
     const tryPlay = async () => {
       if (!video || cancelled) return;
@@ -55,12 +71,14 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
           setPlaying(true);
           setNeedsGesture(false);
           setLoading(false);
+          setBuffering(false);
         }
       } catch {
         if (!cancelled) {
           setNeedsGesture(true);
           setPlaying(false);
           setLoading(false);
+          setBuffering(false);
         }
       }
     };
@@ -188,6 +206,9 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
     return () => {
       cancelled = true;
       window.clearTimeout(retryTimer);
+      video.removeEventListener("waiting", onWaiting);
+      video.removeEventListener("playing", onPlaying);
+      video.removeEventListener("stalled", onWaiting);
       clearNative();
       hls?.destroy();
       hlsRef.current = null;
@@ -215,7 +236,8 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
   const isLive = status === "live";
   const reconnecting = status === "reconnecting";
   const canPreview = isLive || reconnecting || status === "starting";
-  const showOverlay = !canPreview || needsGesture || (loading && !playing);
+  const showOverlay =
+    !canPreview || needsGesture || (loading && !playing) || (buffering && playing && canPreview);
 
   return (
     <div
@@ -264,10 +286,12 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
               </button>
             ) : (
               <p className="text-sm text-ink-300">
-                {loading && canPreview
-                  ? "Connexion à l'aperçu…"
-                  : message ||
-                    (canPreview ? "Connexion à l'aperçu…" : "En attente de votre diffusion…")}
+                {buffering && playing && canPreview
+                  ? "Chargement…"
+                  : loading && canPreview
+                    ? "Connexion à l'aperçu…"
+                    : message ||
+                      (canPreview ? "Connexion à l'aperçu…" : "En attente de votre diffusion…")}
               </p>
             )}
           </div>

@@ -372,6 +372,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
         startFrom={startFrom}
         endAt={endAt}
         muted
+        pauseWhenBuffering
         style={{
           position: "absolute",
           inset: 0,
@@ -390,6 +391,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               startFrom={startFrom}
               endAt={endAt}
               muted
+              pauseWhenBuffering
               style={cameraFrame(
                 camera?.detected ? camera : { detected: true, x: 960, y: 540 },
                 cameraScale,
@@ -423,6 +425,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 startFrom={startFrom}
                 endAt={endAt}
                 muted
+                pauseWhenBuffering
                 style={
                   dual
                     ? gameplayStyle(
@@ -451,6 +454,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                   startFrom={startFrom}
                   endAt={endAt}
                   muted
+                  pauseWhenBuffering
                   style={cameraFrame(camera, cameraScale, cameraOffsetX, cameraOffsetY)}
                 />
               </div>
@@ -458,7 +462,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
           </AbsoluteFill>
         )}
         {/* OffthreadVideo is frame-accurate but silent — keep one audio track. */}
-        <Audio src={src} startFrom={startFrom} endAt={endAt} />
+        <Audio src={src} startFrom={startFrom} endAt={endAt} pauseWhenBuffering />
       </Sequence>
 
       {showWatermark ? <StreamclipWatermark frame={frame} fps={fps} seed={watermarkSeed} /> : null}

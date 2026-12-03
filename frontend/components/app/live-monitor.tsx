@@ -1,6 +1,5 @@
 "use client";
 
-import Link from "next/link";
 import { useEffect, useRef, useState } from "react";
 
 import { LivePlayer } from "@/components/app/live-player";
@@ -134,7 +133,7 @@ export function LiveMonitor({
       )}
     >
       {toast ? (
-        <Link
+        <a
           href={`/highlights/${toast.id}`}
           role="status"
           className="fixed right-4 bottom-4 z-50 max-w-sm rounded-2xl border border-brand-500/40 bg-ink-900/95 px-4 py-3 shadow-xl backdrop-blur transition hover:border-brand-400"
@@ -146,7 +145,7 @@ export function LiveMonitor({
           <p className="mt-0.5 text-xs text-ink-400">
             Score {Math.round(toast.score * 100)} · Ouvrir le highlight
           </p>
-        </Link>
+        </a>
       ) : null}
 
       <div className="space-y-3">
@@ -160,12 +159,12 @@ export function LiveMonitor({
         <LivePlayer src={src} status={playback.status} message={friendlyMessage} />
         {playback.session_id ? (
           <p className="text-xs text-ink-500">
-            <Link
+            <a
               href={`/live/${playback.session_id}`}
               className="text-brand-300 hover:text-brand-200"
             >
               Ouvrir la page du live (personnalisation)
-            </Link>
+            </a>
           </p>
         ) : null}
       </div>
@@ -192,7 +191,7 @@ export function LiveMonitor({
             <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
               {sessionHighlights.map((h) => (
                 <li key={h.id}>
-                  <Link
+                  <a
                     href={`/highlights/${h.id}`}
                     className="block rounded-xl border border-white/5 bg-ink-950/50 px-3 py-2.5 transition hover:border-brand-500/40 hover:bg-ink-900/80"
                   >
@@ -204,15 +203,15 @@ export function LiveMonitor({
                       {Math.round(h.start_ms / 1000)}s → {Math.round(h.end_ms / 1000)}s ·{" "}
                       {formatDateTime(h.created_at, timeZone)}
                     </p>
-                  </Link>
+                  </a>
                 </li>
               ))}
             </ul>
           )}
           <p className="mt-4 text-xs text-ink-500">
-            <Link href="/highlights" className="text-brand-300 hover:text-brand-200">
+            <a href="/highlights" className="text-brand-300 hover:text-brand-200">
               Ouvrir la galerie highlights
-            </Link>
+            </a>
           </p>
         </Card>
       ) : null}

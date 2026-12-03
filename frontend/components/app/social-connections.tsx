@@ -45,6 +45,11 @@ export function SocialConnections({
   useActionToast(disconnectState);
 
   useEffect(() => {
+    setAccounts(initial.items);
+    setAuto(new Set(initial.items.filter((a) => a.auto_publish).map((a) => a.platform)));
+  }, [initial]);
+
+  useEffect(() => {
     if (connectState.authorizeUrl) {
       window.location.assign(connectState.authorizeUrl);
     }
@@ -89,12 +94,12 @@ export function SocialConnections({
                     <button
                       type="submit"
                       disabled={disconnecting}
-                      className={buttonClasses({ variant: "secondary", className: "w-full" })}
-                      onClick={() =>
-                        setAccounts((current) => current.filter((a) => a.id !== linked.id))
-                      }
+                      className={buttonClasses({
+                        variant: "secondary",
+                        className: "min-h-11 w-full touch-manipulation",
+                      })}
                     >
-                      Déconnecter
+                      {disconnecting ? "Déconnexion…" : "Déconnecter"}
                     </button>
                   </form>
                 ) : (
