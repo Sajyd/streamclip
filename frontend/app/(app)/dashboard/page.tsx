@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { resendVerificationAction } from "@/app/actions/auth";
 import { highlightMediaUrlAction } from "@/app/actions/highlights";
 import { PlanSummary } from "@/components/app/billing-widgets";
-import { IngestSourceForm } from "@/components/app/ingest-credentials";
+import { DashboardLiveUrl } from "@/components/app/dashboard-live-url";
 import { LiveDetector } from "@/components/app/live-detector";
 import { LiveMonitor } from "@/components/app/live-monitor";
 import { LiveNotifications } from "@/components/app/live-notifications";
@@ -13,7 +13,7 @@ import { RecentHighlights } from "@/components/app/recent-highlights";
 import { ButtonLink } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { ToastOnMount } from "@/components/ui/toast";
-import { Card, CardDescription, CardTitle, Notice, Skeleton } from "@/components/ui/primitives";
+import { Notice, Skeleton } from "@/components/ui/primitives";
 import {
   getBillingOverview,
   getHighlights,
@@ -88,21 +88,10 @@ async function Dashboard() {
         </div>
       </div>
 
+      {ingestSource ? <DashboardLiveUrl source={ingestSource} /> : null}
+
       {capabilities.ingest_keys ? (
         <LiveDetector sessions={ingestSessions} persistDetection={false} />
-      ) : null}
-
-      {ingestSource ? (
-        <Card>
-          <CardTitle>Live à suivre</CardTitle>
-          <CardDescription>
-            Collez l&apos;URL complète du live — Twitch, YouTube, Kick ou TikTok. La plateforme
-            est détectée automatiquement.
-          </CardDescription>
-          <div className="mt-5">
-            <IngestSourceForm source={ingestSource} />
-          </div>
-        </Card>
       ) : null}
 
       {overview.payment_failed ? (
