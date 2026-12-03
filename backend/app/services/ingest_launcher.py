@@ -261,19 +261,23 @@ class AwsSpotLauncher:
             "AWS_REGION": (
                 settings.ingest_ec2_region or settings.s3_region or "eu-north-1"
             ),
-            "ASR_PROVIDER": (settings.asr_provider or "whisper").strip(),
-            "ASR_MODEL": (
-                settings.asr_model or "Systran/faster-whisper-large-v3-turbo"
-            ).strip(),
-            "BEDROCK_REGION": (settings.bedrock_region or "eu-north-1").strip(),
-            "BEDROCK_MODEL": (
-                settings.bedrock_model or "global.openai.gpt-6-luna"
-            ).strip(),
             "AUTH_HTTP_ADDRESS": auth_with_secret,
             "MODE": "watch" if watch_ready else "rtmp",
-            "CH": twitch_login,
-            "WATCH_PATH": watch_path if watch_ready else "",
         }
+        asr_provider = (settings.asr_provider or "whisper").strip()
+        if asr_provider and asr_provider != "whisper":
+            values["ASR_PROVIDER"] = asr_provider
+        # ASR_MODEL lives on the shared Whisper spot, not this ingest box.
+        bedrock_region = (settings.bedrock_region or "eu-north-1").strip()
+        if bedrock_region:
+            values["BEDROCK_REGION"] = bedrock_region
+        bedrock_model = (settings.bedrock_model or "global.openai.gpt-6-luna").strip()
+        if bedrock_model:
+            values["BEDROCK_MODEL"] = bedrock_model
+        if twitch_login:
+            values["CH"] = twitch_login
+        if watch_ready and watch_path:
+            values["WATCH_PATH"] = watch_path
         if watch_ready and safe_url and not twitch_derived:
             values["STREAM_URL"] = safe_url
         if watch_ready and safe_rewind:
@@ -285,7 +289,7 @@ class AwsSpotLauncher:
             lines.append(f"{key}={shlex.quote(value)}")
         return "\n".join(lines) + "\n"
 
-    def _packed_agent_source(self) -> str:
+    def _packed_agent_source(self, *, compact: bool = False) -> str:
         """Agent source embedded in user-data.
 
         The dashboard stylesheet is replaced with a short page so the gzipped
@@ -295,12 +299,16 @@ class AwsSpotLauncher:
         text = Path(__file__).with_name("ingest_agent.py").read_text()
         start = text.index("\ndef _render_html")
         end = text.index("\nclass Handler")
-        stub = """
+        stub = (
+            "\ndef _render_html(title,payload,*,page):return b'<pre></pre>'\n"
+            if compact
+            else """
 def _render_html(title: str, payload: dict, *, page: str) -> bytes:
     body = html.escape(json.dumps(payload, default=str))
     return f"<pre>{body}</pre>".encode()
 
 """
+        )
         packed = text[:start] + stub + text[end:]
         packed = _strip_docstrings(packed)
         if "def _supervise_loops" not in packed or "class Handler" not in packed:
@@ -328,6 +336,11 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         region = (
             self._settings.ingest_ec2_region or self._settings.s3_region or "eu-north-1"
         )
+        safe_url = self._safe_http_url(stream_url)
+        twitch_login = channel if re.fullmatch(r"[a-z0-9_]{3,25}", channel) else ""
+        watch_ready = bool(
+            mode == "watch" and watch_path and (safe_url or (platform == "twitch" and twitch_login))
+        )
         env_text = self._boot_env_text(
             mode=mode,
             channel=channel,
@@ -336,7 +349,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             rewind_url=rewind_url,
             platform=platform,
         )
-        agent = self._packed_agent_source()
+        agent = self._packed_agent_source(compact=watch_ready)
         onbox = self._packed_onbox_source()
         bootstrap = _strip_shell_comments(self._bootstrap_script(region))
         chunks = {
@@ -356,6 +369,22 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
                 raise RuntimeError(f"{label} contains the user-data end marker")
             if not body.endswith("\n"):
                 chunks[label] = body + "\n"
+        # Only embed the Streamlink puller when this spot is a watch launch —
+        # otherwise the gzip payload exceeds the 16 KiB EC2 user-data cap.
+        watch_boot = ""
+        if watch_ready:
+            # Retry Streamlink→local RTMP until the platform is live. Publish
+            # opens MediaMTX auth (marks live) and feeds dashboard HLS.
+            watch_boot = (
+                "pip3 -q install streamlink||:\n"
+                "nohup bash -c '. /etc/streamclip/agent.env;"
+                'L=${STREAM_URL:-};[ -z "$L" ]&&[ -n "$CH" ]&&L=https://twitch.tv/$CH;'
+                '[ -n "$WATCH_PATH" ]&&[ -n "$L" ]||exit 0;'
+                "while :;do "
+                'streamlink --hls-live-restart "$L" best -O|'
+                "ffmpeg -v error -i pipe:0 -c copy -f flv "
+                "rtmp://127.0.0.1:1935/$WATCH_PATH;sleep 8;done' &\n"
+            )
         # Concatenate. An f-string would interpret braces in the Python sources.
         return (
             "#!/bin/bash\n"
@@ -378,8 +407,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             + chunks["bootstrap"]
             + "dnf install -y awscli python3 python3-pip || true\n"
             "python3 -m pip install --ignore-installed 'boto3>=1.34' || true\n"
-            '[ "$MODE" = watch ] && pip3 install -q streamlink || true\n'
-            "command -v ffmpeg >/dev/null || {"
+            + "command -v ffmpeg >/dev/null || {"
             " F=$(mktemp -d);"
             " curl -fsSL https://johnvansickle.com/ffmpeg/releases/"
             "ffmpeg-release-arm64-static.tar.xz -o $F/t.xz;"
@@ -388,10 +416,7 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             " install -m755 $F/ffmpeg-*-arm64-static/ffprobe /usr/local/bin/ffprobe || true;"
             " rm -rf $F;}\n"
             "systemctl enable --now streamclip-agent || true\n"
-            "[ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env\n"
-            'if [ "$MODE" = watch ] && [ -n "$WATCH_PATH" ]; then\n'
-            '  /usr/local/bin/on "$WATCH_PATH" || true\n'
-            "fi\n"
+            + watch_boot
         )
 
     def _user_data_gzip(
@@ -405,15 +430,22 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
         platform: str = "twitch",
     ) -> bytes:
         """Gzip for cloud-init. Reject anything over the 16 KiB EC2 raw limit."""
-        raw = self._user_data_script(
-            mode=mode,
-            channel=channel,
-            watch_path=watch_path,
-            stream_url=stream_url,
-            rewind_url=rewind_url,
-            platform=platform,
-        ).encode("utf-8")
-        packed = gzip.compress(raw, compresslevel=9, mtime=0)
+
+        def _pack(rewind: str) -> bytes:
+            raw = self._user_data_script(
+                mode=mode,
+                channel=channel,
+                watch_path=watch_path,
+                stream_url=stream_url,
+                rewind_url=rewind,
+                platform=platform,
+            ).encode("utf-8")
+            return gzip.compress(raw, compresslevel=9, mtime=0)
+
+        packed = _pack(rewind_url)
+        # Prefer rewind-from-start when it fits; otherwise fall back to live-only.
+        if len(packed) > USER_DATA_GZIP_LIMIT and rewind_url:
+            packed = _pack("")
         if len(packed) > USER_DATA_GZIP_LIMIT:
             raise RuntimeError(
                 f"EC2 user-data is {len(packed)} bytes gzipped "

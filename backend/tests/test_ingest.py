@@ -386,6 +386,19 @@ async def test_mediamtx_auth_opens_session_and_disconnect_closes(
     )
     assert read_ok.status_code == 200
 
+    # On-box Streamlink republish: loopback publish without OBS secret.
+    loopback_publish = await client.post(
+        f"{API}/ingest/hooks/auth",
+        json={
+            "action": "publish",
+            "path": f"live/{public_id}",
+            "protocol": "rtmp",
+            "ip": "127.0.0.1",
+        },
+        headers=hook,
+    )
+    assert loopback_publish.status_code == 200
+
     allowed = await client.post(
         f"{API}/ingest/hooks/auth",
         json={

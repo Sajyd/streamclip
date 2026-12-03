@@ -82,8 +82,17 @@ export function DashboardLiveUrl({ source }: { source: IngestSource }) {
         toast(result.message ?? "Live introuvable.", "error");
         return;
       }
-      toast(result.message ?? "Live enregistré.", "success");
+      toast("Live enregistré — détection Streamlink en cours.", "success");
       setEditing(false);
+      try {
+        await fetch("/api/live/resolve", {
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+      } catch {
+        // WatchStarter will retry.
+      }
       router.refresh();
     });
   }

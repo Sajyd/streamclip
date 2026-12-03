@@ -761,6 +761,44 @@ def kick_publishers(settings: Settings, targets: list[PublisherKick]) -> None:
             )
 
 
+async def relaunch_for_watch_source(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    organization_id: uuid.UUID,
+) -> None:
+    """Drop a warm spot so the next ensure_node boots with the new Streamlink URL.
+
+    User-data (STREAM_URL / CH / MODE) is fixed at launch. Saving a watch source
+    must force a relaunch or the box keeps pinging the previous channel.
+    """
+    nodes = await list_active_dedicated_nodes(session, organization_id)
+    if not nodes:
+        return
+    launcher = get_launcher(settings)
+    now = datetime.now(UTC)
+    for node in nodes:
+        if node.instance_id:
+            try:
+                await launcher.terminate(instance_id=node.instance_id)
+            except Exception as exc:  # noqa: BLE001 — instance may already be gone
+                log.info(
+                    "ingest_watch_relaunch_terminate_ignored",
+                    instance_id=node.instance_id,
+                    error=str(exc)[:200],
+                )
+        node.status = IngestNodeStatus.TERMINATED
+        node.public_hostname = None
+        node.instance_id = None
+        node.terminated_at = now
+        details = _details(node)
+        details.pop("terminate_after", None)
+        details.pop("starting_since", None)
+        details["watch_source_relaunch"] = now.isoformat()
+        node.details = details
+    await session.flush()
+
+
 async def schedule_idle_termination(
     session: AsyncSession,
     *,

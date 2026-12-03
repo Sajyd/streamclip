@@ -10,6 +10,7 @@ import { LiveMonitor } from "@/components/app/live-monitor";
 import { LiveNotifications } from "@/components/app/live-notifications";
 import { LiveQuota } from "@/components/app/live-quota";
 import { RecentHighlights } from "@/components/app/recent-highlights";
+import { WatchStarter } from "@/components/app/watch-starter";
 import { ButtonLink } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { ToastOnMount } from "@/components/ui/toast";
@@ -89,6 +90,10 @@ async function Dashboard() {
       </div>
 
       {ingestSource ? <DashboardLiveUrl source={ingestSource} /> : null}
+
+      {ingestSource?.slots.some((slot) => slot.mode === "watch" && (slot.channel || slot.stream_url)) ? (
+        <WatchStarter enabled />
+      ) : null}
 
       {capabilities.ingest_keys ? (
         <LiveDetector sessions={ingestSessions} persistDetection={false} />

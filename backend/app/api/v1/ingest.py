@@ -435,7 +435,8 @@ async def update_ingest_source(
                     raise AppError(f"{label} : {channel_error}", code="channel_not_found")
             saved.append({**normalized, "chat_error": chat_error})
         # Streamlink watch boots against live/{public_id}; ensure a key exists.
-        if any(item["mode"] == "watch" for item in saved):
+        watch_slots = [item for item in saved if item["mode"] == "watch"]
+        if watch_slots:
             existing = await ingest_service.get_active_key(
                 session, principal.organization_id
             )
@@ -457,6 +458,22 @@ async def update_ingest_source(
         )
         row.preference_profile = profile
         await session.flush()
+        if watch_slots:
+            from app.tasks.queue import enqueue
+
+            # Relaunch so user-data carries the latest Streamlink URL, then
+            # the box pings the platform and publishes when the live is up.
+            await ingest_nodes.relaunch_for_watch_source(
+                session, ctx.settings, organization_id=principal.organization_id
+            )
+            await enqueue(
+                session,
+                "ingest.ensure_node",
+                {"organization_id": str(principal.organization_id)},
+                queue="ingest",
+                organization_id=principal.organization_id,
+                idempotency_key=f"ensure-node-watch:{principal.organization_id}",
+            )
     return _source_out({"ingest_slots": saved}, count)
 
 
@@ -747,13 +764,23 @@ async def mediamtx_auth(body: IngestAuthHookRequest, request: Request, ctx: Ctx)
         return Response(status_code=200)
     public_id = _public_id_from_hook(body)
     secret = _secret_from_hook(body)
-    if public_id is None or secret is None:
+    if public_id is None:
+        raise PermissionDeniedError("Clé d'ingestion invalide.", code="invalid_stream_key")
+    # On-box Streamlink republishes to loopback MediaMTX without the OBS secret.
+    if secret is None and not _is_loopback(body.ip):
         raise PermissionDeniedError("Clé d'ingestion invalide.", code="invalid_stream_key")
     protocol = _PROTOCOL_MAP.get(body.protocol.lower(), IngestProtocol.RTMP)
     async with ctx.db.system_tx() as session:
-        key = await ingest_service.authenticate_publisher(
-            session, public_id=public_id, secret=secret
-        )
+        if secret is None:
+            key = await ingest_service.find_key_by_public_id(session, public_id)
+            if key is None:
+                raise PermissionDeniedError(
+                    "Clé d'ingestion invalide.", code="invalid_stream_key"
+                )
+        else:
+            key = await ingest_service.authenticate_publisher(
+                session, public_id=public_id, secret=secret
+            )
         await ingest_nodes.assert_can_go_live(session, key.organization_id)
         caller = _caller_ip(request)
         node = await ingest_nodes.find_node_by_hostname(session, caller)

@@ -36,7 +36,14 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
         bedrock_model = "global.openai.gpt-6-luna"
 
     launcher._settings = _Settings()
-    blob = launcher._user_data_gzip()
+    blob = launcher._user_data_gzip(
+        mode="watch",
+        channel="xqc",
+        watch_path="live/testhost12",
+        stream_url="https://twitch.tv/xqc",
+        rewind_url="https://www.twitch.tv/videos/123",
+        platform="twitch",
+    )
     script = gzip.decompress(blob).decode()
 
     assert blob[:2] == b"\x1f\x8b"
@@ -54,8 +61,8 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "MODE=" in script
     assert "streamlink" in script
     assert "--hls-live-restart" in script
-    assert "STREAM_URL" in script
-    assert "REWIND_URL" in script
+    assert "rtmp://127.0.0.1:1935/$WATCH_PATH" in script
+    assert "WATCH_PATH=" in script
     assert ".watch.ts" in script
     assert ".live" in script
     assert "seg_${SAFE}.pid" in script
