@@ -10,8 +10,13 @@ ENTRY="${REMOTION_ENTRY:-../frontend/remotion/index.ts}"
 export AWS_PROFILE="${AWS_PROFILE:-streamclip}"
 export REMOTION_AWS_REGION="$REGION"
 
+PUBLIC_DIR="${REMOTION_PUBLIC_DIR:-../frontend/public}"
+
 npx remotion lambda functions deploy --memory=3009 --region="$REGION"
-npx remotion lambda sites create "$ENTRY" --site-name="$SITE" --region="$REGION"
+npx remotion lambda sites create "$ENTRY" \
+  --site-name="$SITE" \
+  --region="$REGION" \
+  --public-dir="$PUBLIC_DIR"
 
 if [[ $# -ge 1 ]]; then
   COMPOSITION="$1"

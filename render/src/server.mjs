@@ -24,10 +24,9 @@ import { renderMedia, selectComposition } from "@remotion/renderer";
 
 const PORT = Number(process.env.PORT || 8088);
 const SECRET = process.env.RENDER_SECRET || "";
-const ENTRY = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../frontend/remotion/index.ts",
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const ENTRY = path.resolve(ROOT, "frontend/remotion/index.ts");
+const PUBLIC_DIR = path.resolve(ROOT, "frontend/public");
 const CONFIGURED_SITE = process.env.REMOTION_SERVE_URL || "";
 
 let bundlePromise = null;
@@ -65,7 +64,11 @@ async function serveUrl() {
       return dir;
     }
     if (CONFIGURED_SITE) return CONFIGURED_SITE;
-    return bundle({ entryPoint: ENTRY, webpackOverride: (config) => config });
+    return bundle({
+      entryPoint: ENTRY,
+      publicDir: PUBLIC_DIR,
+      webpackOverride: (config) => config,
+    });
   })();
   return bundlePromise;
 }

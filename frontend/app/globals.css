@@ -1,14 +1,31 @@
 @import "tailwindcss";
 
-/* Remotion captions (ViralHighlight) — place the file in public/fonts/. */
+/* Remotion captions also load these via remotion/load-caption-fonts.ts. */
 @font-face {
   font-family: "Komika Axis";
   src:
     local("Komika Axis"),
     local("KomikaAxis"),
-    url("/fonts/KomikaAxis.ttf") format("truetype"),
-    url("/fonts/KomikaAxis.woff2") format("woff2");
+    url("/fonts/KomikaAxis.ttf") format("truetype");
   font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Montserrat";
+  src: url("https://fonts.gstatic.com/s/montserrat/v31/JTUHjIg1_i6t8kCHKm4532VJOt5-QNFgpCuM73w5aXo.woff2")
+    format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Bebas Neue";
+  src: url("https://fonts.gstatic.com/s/bebasneue/v16/JTUSjIg69CK48gW7PXoo9Wlhyw.woff2")
+    format("woff2");
+  font-weight: 400;
   font-style: normal;
   font-display: swap;
 }

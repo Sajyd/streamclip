@@ -11,16 +11,16 @@ import { execFile } from "node:child_process";
 
 import { bundle } from "@remotion/bundler";
 
-const ENTRY = path.resolve(
-  path.dirname(fileURLToPath(import.meta.url)),
-  "../../frontend/remotion/index.ts",
-);
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+const ENTRY = path.resolve(ROOT, "frontend/remotion/index.ts");
+const PUBLIC_DIR = path.resolve(ROOT, "frontend/public");
 const BUCKET = process.env.S3_BUCKET || "stream-clip";
 const REGION = process.env.S3_REGION || process.env.AWS_REGION || "eu-north-1";
 const PREFIX = process.env.REMOTION_SITE_PREFIX || "tmp/remotion-site/viral-highlight";
 
 const outDir = await bundle({
   entryPoint: ENTRY,
+  publicDir: PUBLIC_DIR,
   webpackOverride: (config) => config,
 });
 

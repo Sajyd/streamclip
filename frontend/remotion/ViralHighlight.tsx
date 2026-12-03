@@ -1,7 +1,22 @@
 "use client";
 
 import type { CSSProperties, FC } from "react";
-import { AbsoluteFill, Sequence, Video, useCurrentFrame, useVideoConfig } from "remotion";
+import { useLayoutEffect } from "react";
+import {
+  AbsoluteFill,
+  Audio,
+  OffthreadVideo,
+  Sequence,
+  useCurrentFrame,
+  useVideoConfig,
+} from "remotion";
+
+import {
+  BEBAS_FAMILY,
+  KOMIKA_FAMILY,
+  MONTSERRAT_FAMILY,
+  waitForCaptionFonts,
+} from "./load-caption-fonts";
 
 export type CaptionWord = {
   text: string;
@@ -50,10 +65,10 @@ const SOURCE_W = 1920;
 const SOURCE_H = 1080;
 
 const FONT_STACK: Record<CaptionFont, string> = {
-  komika: '"Komika Axis", "KomikaAxis", "Komika Axis Regular", Impact, Haettenschweiler, sans-serif',
+  komika: `"${KOMIKA_FAMILY}", Impact, Haettenschweiler, sans-serif`,
   impact: 'Impact, Haettenschweiler, "Arial Black", sans-serif',
-  montserrat: '"Montserrat", "Segoe UI", Helvetica, Arial, sans-serif',
-  bebas: '"Bebas Neue", "Arial Narrow", Impact, sans-serif',
+  montserrat: `"${MONTSERRAT_FAMILY}", "Segoe UI", Helvetica, Arial, sans-serif`,
+  bebas: `"${BEBAS_FAMILY}", "Arial Narrow", Impact, sans-serif`,
   system: 'system-ui, -apple-system, "Segoe UI", sans-serif',
 };
 
@@ -62,6 +77,9 @@ const CAPTION_STROKE = 16;
 const CAPTION_WORDS_PER_PAGE = 5;
 /** Keep the spoken word lit a bit after its end so gaps do not flash empty. */
 const CAPTION_HOLD_MS = 280;
+/** Horizontal padding on the caption overlay (must match layout width math). */
+const CAPTION_PAD_X = 48;
+const CAPTION_MAX_WIDTH = W - CAPTION_PAD_X * 2;
 
 const WATERMARK_HOLD_SEC = 2.8;
 
@@ -160,13 +178,23 @@ function gameplayStyle(
 }
 
 function captionLayout(position: CaptionPosition): CSSProperties {
+  // Stretch full width so flex-wrap breaks lines the same in Player and Lambda.
+  // Center/top/bottom only control vertical placement.
   if (position === "top") {
-    return { justifyContent: "flex-start", alignItems: "center", paddingTop: 120 };
+    return {
+      justifyContent: "flex-start",
+      alignItems: "stretch",
+      paddingTop: 120,
+    };
   }
   if (position === "bottom") {
-    return { justifyContent: "flex-end", alignItems: "center", paddingBottom: 160 };
+    return {
+      justifyContent: "flex-end",
+      alignItems: "stretch",
+      paddingBottom: 160,
+    };
   }
-  return { justifyContent: "center", alignItems: "center" };
+  return { justifyContent: "center", alignItems: "stretch" };
 }
 
 function activeWordStyle(
@@ -291,17 +319,21 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
 }) => {
   const frame = useCurrentFrame();
   const { fps } = useVideoConfig();
-  const timeMs = relativeStartMs + (frame / fps) * 1000;
-  const captions = captionPage(words, timeMs);
-  const dual = Boolean(camera?.detected);
-  const durationFrames = Math.max(1, Math.round(((relativeEndMs - relativeStartMs) / 1000) * fps));
-  const watermarkSeed = title.length * 97 + Math.round(relativeStartMs);
+
+  useLayoutEffect(() => waitForCaptionFonts(), []);
+
+  // Lock caption clock to the same rounded frame the video seeks to.
   const startFrom = Math.round((relativeStartMs / 1000) * fps);
   const endAt = Math.round((relativeEndMs / 1000) * fps);
+  const timeMs = ((startFrom + frame) / fps) * 1000;
+  const captions = captionPage(words, timeMs);
+  const dual = Boolean(camera?.detected);
+  const durationFrames = Math.max(1, endAt - startFrom);
+  const watermarkSeed = title.length * 97 + Math.round(relativeStartMs);
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#010014", overflow: "hidden" }}>
-      <Video
+      <OffthreadVideo
         src={src}
         startFrom={startFrom}
         endAt={endAt}
@@ -334,10 +366,11 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               borderRadius: dual ? 16 : 0,
             }}
           >
-            <Video
+            <OffthreadVideo
               src={src}
               startFrom={startFrom}
               endAt={endAt}
+              muted
               style={gameplayStyle(
                 gameplayFit,
                 dual,
@@ -357,7 +390,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 borderRadius: 16,
               }}
             >
-              <Video
+              <OffthreadVideo
                 src={src}
                 startFrom={startFrom}
                 endAt={endAt}
@@ -367,6 +400,8 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
             </div>
           ) : null}
         </AbsoluteFill>
+        {/* OffthreadVideo is frame-accurate but silent — keep one audio track. */}
+        <Audio src={src} startFrom={startFrom} endAt={endAt} />
       </Sequence>
 
       {showWatermark ? <StreamclipWatermark frame={frame} fps={fps} seed={watermarkSeed} /> : null}
@@ -375,15 +410,17 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
         <AbsoluteFill
           style={{
             ...captionLayout(captionPosition),
-            paddingLeft: 48,
-            paddingRight: 48,
+            paddingLeft: CAPTION_PAD_X,
+            paddingRight: CAPTION_PAD_X,
             pointerEvents: "none",
             zIndex: 10,
           }}
         >
           <div
             style={{
-              maxWidth: "100%",
+              width: CAPTION_MAX_WIDTH,
+              maxWidth: CAPTION_MAX_WIDTH,
+              alignSelf: "center",
               fontSize: CAPTION_SIZE,
               fontWeight: 700,
               lineHeight: 1.2,
@@ -393,7 +430,9 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               display: "flex",
               flexWrap: "wrap",
               justifyContent: "center",
-              gap: "0.28em",
+              alignContent: "center",
+              columnGap: "0.28em",
+              rowGap: "0.12em",
             }}
           >
             {captions.map((word, index) => {
