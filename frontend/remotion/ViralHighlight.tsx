@@ -83,7 +83,7 @@ const FONT_STACK: Record<CaptionFont, string> = {
 const CAPTION_SIZE = 60;
 const CAPTION_STROKE = 16;
 const CAPTION_WORDS_PER_PAGE = 5;
-/** Keep the spoken word lit a bit after its end so gaps do not flash empty. */
+/** Keep the spoken word lit briefly after its end so tiny ASR gaps do not flicker. */
 const CAPTION_HOLD_MS = 280;
 /** Horizontal padding on the caption overlay (must match layout width math). */
 const CAPTION_PAD_X = 48;
@@ -93,21 +93,19 @@ const WATERMARK_HOLD_SEC = 2.8;
 
 type WatermarkSlot = "left" | "middle" | "right";
 
-/** Index of the word being spoken at timeMs, or the last one already started. */
+/** Index of the word whose timing window covers timeMs, or -1 when silent. */
 function spokenIndex(words: CaptionWord[], timeMs: number): number {
   let current = -1;
-  let lastStarted = -1;
   for (let i = 0; i < words.length; i++) {
     const word = words[i]!;
-    if (word.start_ms <= timeMs) lastStarted = i;
     if (word.start_ms <= timeMs && timeMs < word.end_ms + CAPTION_HOLD_MS) {
       current = i;
     }
   }
-  return current >= 0 ? current : lastStarted;
+  return current;
 }
 
-/** Show a fixed page of words; highlight the active one for karaoke captions. */
+/** Karaoke page only while a word is in timing; blank otherwise. */
 function captionPage(words: CaptionWord[], timeMs: number): CaptionWord[] {
   if (!words.length) return [];
   const idx = spokenIndex(words, timeMs);

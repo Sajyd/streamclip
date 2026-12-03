@@ -178,9 +178,10 @@ def extract_frames(video: Path, out_dir: Path) -> list[tuple[Path, int]]:
             "-frames:v",
             "1",
             "-vf",
-            "scale=-2:360",
+            # 480p keeps facecam readable for Luna (360p often missed the overlay).
+            "scale=-2:480",
             "-q:v",
-            "8",
+            "7",
             str(dest),
         ]
         _run_ffmpeg(grab, timeout=EXTRACT_TIMEOUT_S)

@@ -30,8 +30,8 @@ USER_DATA_GZIP_LIMIT = 16384
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
 # Keep this tiny — every byte counts against EC2's 16 KiB gzip user-data cap.
 _PACKED_SYSTEM_PROMPT = (
-    'SYSTEM_PROMPT="""5m. Moments 30-60s, score 0-1. JSON:'
-    '{"camera":{"detected":false,"x":960,"y":200},'
+    'SYSTEM_PROMPT="""5m. Moments 30-60s, score 0-1. Set camera from facecam. JSON:'
+    '{"camera":{"detected":true,"x":1600,"y":220},'
     '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t",'
     '"description":"#t","hashtags":["#t"],"category":"punchline"}]}"""\n'
 )
