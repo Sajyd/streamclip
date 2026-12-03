@@ -90,11 +90,11 @@ scripts/aws-runtime-key.sh issue
 
 | Offre | Prix TTC / mois | Quota |
 | --- | --- | --- |
-| Free | 0 € | 1 h, 3 clips / live |
-| Starter | 19 € | 20 h |
-| Creator | 49 € | 60 h |
-| Pro | 99 € | 150 h |
-| Business | 199 € | 400 h |
+| Free | 0 € | 1 h, 3 clips / live, 1 live à la fois |
+| Starter | 19 € | 20 h, 1 live à la fois |
+| Creator | 49 € | 60 h, 1 live à la fois |
+| Pro | 99 € | 150 h, 2 lives à la fois |
+| Agency | 199 € | 400 h, jusqu’à 5 lives à la fois |
 
 Tant que le traitement des lives n’est pas livré, les clés Stripe **live** ne
 peuvent pas ouvrir un Checkout (`sales_not_open`). Le mode test reste utilisable.

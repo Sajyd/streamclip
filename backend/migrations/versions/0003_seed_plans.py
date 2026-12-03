@@ -57,7 +57,7 @@ PLANS = [
     {
         "code": "pro",
         "name": "Pro",
-        "description": "Pour les streamers quotidiens et les émissions longues.",
+        "description": "Pour les streamers quotidiens — jusqu’à 2 lives à la fois.",
         "price_cents": 9900,
         "included_seconds": 150 * HOUR,
         "max_clips_per_session": None,
@@ -66,8 +66,8 @@ PLANS = [
     },
     {
         "code": "business",
-        "name": "Business",
-        "description": "Pour les studios, agences et chaînes multi-émissions.",
+        "name": "Agency",
+        "description": "Pour les studios et agences — jusqu’à 5 lives à la fois.",
         "price_cents": 19900,
         "included_seconds": 400 * HOUR,
         "max_clips_per_session": None,

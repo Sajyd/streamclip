@@ -4,17 +4,18 @@ import { Badge } from "@/components/ui/primitives";
 import { cx, formatHours, formatPrice } from "@/lib/format";
 import type { Plan } from "@/types/api";
 
+function concurrentLivesLabel(count: number): string {
+  if (count >= 5) return `Jusqu’à ${count} lives à la fois`;
+  if (count > 1) return `${count} lives à la fois`;
+  return "1 live à la fois";
+}
+
 function planFeatures(plan: Plan): string[] {
   const features = [`${formatHours(plan.included_seconds)} de live analysées par mois`];
   features.push(
     plan.max_clips_per_session === null
       ? "Clips illimités par live"
       : `${plan.max_clips_per_session} clips maximum par live`,
-  );
-  features.push(
-    plan.max_concurrent_streams > 1
-      ? `${plan.max_concurrent_streams} lives à la fois`
-      : "1 live à la fois",
   );
   if (plan.clip_retention_days !== null) {
     features.push(`Clips conservés ${plan.clip_retention_days} jours`);
@@ -54,7 +55,15 @@ export function PlanCard({ plan, highlighted = false, current = false, action }:
           {plan.price_cents === 0 ? "pour toujours" : "TTC / mois"}
         </span>
       </p>
-      <ul className="mt-6 flex-1 space-y-2.5 text-sm text-ink-200">
+      <p
+        className={cx(
+          "mt-4 text-sm font-medium",
+          plan.max_concurrent_streams > 1 ? "text-brand-300" : "text-ink-300",
+        )}
+      >
+        {concurrentLivesLabel(plan.max_concurrent_streams)}
+      </p>
+      <ul className="mt-4 flex-1 space-y-2.5 text-sm text-ink-200">
         {planFeatures(plan).map((feature) => (
           <li key={feature} className="flex gap-2.5">
             <svg viewBox="0 0 20 20" aria-hidden className="mt-0.5 size-4 shrink-0 text-brand-400">

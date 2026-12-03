@@ -104,7 +104,9 @@ async def test_public_plans_match_the_commercial_offer(client: httpx.AsyncClient
     assert by_code["starter"]["max_concurrent_streams"] == 1
     assert by_code["creator"]["max_concurrent_streams"] == 1
     assert by_code["pro"]["max_concurrent_streams"] == 2
+    assert by_code["pro"]["name"] == "Pro"
     assert by_code["business"]["max_concurrent_streams"] == 5
+    assert by_code["business"]["name"] == "Agency"
 
 
 async def test_new_account_starts_on_the_free_plan(client: httpx.AsyncClient) -> None:
