@@ -59,7 +59,7 @@ def test_luna_timeline_keeps_word_and_frame_clocks(tmp_path: Path) -> None:
     labels = [block["text"] for block in content if "text" in block and block["text"].startswith("frame at")]
     assert labels == [
         "frame at 0 ms",
-        "frame at 10000 ms unchanged",
+        "frame at 10000 ms same",
         "frame at 20000 ms",
     ]
 

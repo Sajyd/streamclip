@@ -55,7 +55,7 @@ Règles strictes:
   prolongé. Une réaction audio seule ne suffit PAS si l'image ne bouge pas.
 - Chat en feu / spam / emotes sur un live vide ou AFK: moments: []. Le chat n'est
   jamais un signal suffisant sans action visuelle à l'écran.
-- Les labels "unchanged" sur une frame indiquent une image identique à une précédente:
+- Les labels "same" sur une frame indiquent une image identique à une précédente:
   traite ces plages comme statiques.
 - Place le moment sur les mots de la réaction (cri, let's go, rire, punchline) ET sur
   une fenêtre où les frames montrent de l'action.
@@ -668,8 +668,7 @@ def _luna_content(
     for _path, time_ms in frames:
         data = _path.read_bytes()
         if data in seen:
-            # Tell Luna this timestamp is a freeze / no visual change.
-            content.append({"text": f"frame at {time_ms} ms unchanged"})
+            content.append({"text": f"frame at {time_ms} ms same"})
             continue
         seen.add(data)
         content.append({"text": f"frame at {time_ms} ms"})
