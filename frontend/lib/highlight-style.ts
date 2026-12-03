@@ -24,27 +24,61 @@ export const DEFAULT_HIGHLIGHT_STYLE: HighlightStyle = {
 
 const STORAGE_PREFIX = "streamclip.highlightStyle.v1";
 
-export function styleStorageKey(liveId?: string | null): string {
+function highlightStorageKey(highlightId: string): string {
+  return `${STORAGE_PREFIX}.hl.${highlightId}`;
+}
+
+function defaultStorageKey(liveId?: string | null): string {
   return liveId ? `${STORAGE_PREFIX}.live.${liveId}` : `${STORAGE_PREFIX}.global`;
 }
 
-export function loadHighlightStyle(liveId?: string | null): HighlightStyle {
-  if (typeof window === "undefined") return DEFAULT_HIGHLIGHT_STYLE;
+function readStyle(key: string): HighlightStyle | null {
+  if (typeof window === "undefined") return null;
   try {
-    const raw =
-      window.localStorage.getItem(styleStorageKey(liveId)) ??
-      (liveId ? window.localStorage.getItem(styleStorageKey(null)) : null);
-    if (!raw) return DEFAULT_HIGHLIGHT_STYLE;
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<HighlightStyle>;
     return { ...DEFAULT_HIGHLIGHT_STYLE, ...parsed };
   } catch {
-    return DEFAULT_HIGHLIGHT_STYLE;
+    return null;
   }
 }
 
-export function saveHighlightStyle(style: HighlightStyle, liveId?: string | null): void {
+function writeStyle(key: string, style: HighlightStyle): void {
   if (typeof window === "undefined") return;
-  window.localStorage.setItem(styleStorageKey(liveId), JSON.stringify(style));
+  window.localStorage.setItem(key, JSON.stringify(style));
+}
+
+/** Default style for new highlights (live-scoped, then global). */
+export function loadDefaultHighlightStyle(liveId?: string | null): HighlightStyle {
+  return (
+    (liveId ? readStyle(defaultStorageKey(liveId)) : null) ??
+    readStyle(defaultStorageKey(null)) ??
+    DEFAULT_HIGHLIGHT_STYLE
+  );
+}
+
+export function saveDefaultHighlightStyle(
+  style: HighlightStyle,
+  liveId?: string | null,
+): void {
+  writeStyle(defaultStorageKey(liveId), style);
+  if (liveId) {
+    // Also refresh the global fallback so highlights outside this live inherit it.
+    writeStyle(defaultStorageKey(null), style);
+  }
+}
+
+/** Per-highlight style, falling back to the saved default. */
+export function loadHighlightStyle(
+  highlightId: string,
+  liveId?: string | null,
+): HighlightStyle {
+  return readStyle(highlightStorageKey(highlightId)) ?? loadDefaultHighlightStyle(liveId);
+}
+
+export function saveHighlightStyle(style: HighlightStyle, highlightId: string): void {
+  writeStyle(highlightStorageKey(highlightId), style);
 }
 
 export function styleToPlayerProps(style: HighlightStyle): Partial<ViralHighlightProps> {

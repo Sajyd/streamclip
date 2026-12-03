@@ -11,6 +11,7 @@ import { idleState, type FormState } from "@/lib/form-state";
 import {
   DEFAULT_HIGHLIGHT_STYLE,
   loadHighlightStyle,
+  saveDefaultHighlightStyle,
   saveHighlightStyle,
   styleToPlayerProps,
 } from "@/lib/highlight-style";
@@ -30,10 +31,8 @@ type Props = {
   /** Compact link to live (gallery cards). */
   showLiveLink?: boolean;
   timeZone?: string;
-  /** Persist / load style for a given live. */
+  /** Scope for the default style (usually the live id). */
   liveId?: string | null;
-  initialStyle?: HighlightStyle;
-  onStyleChange?: (style: HighlightStyle) => void;
 };
 
 export function HighlightPlayer({
@@ -44,15 +43,11 @@ export function HighlightPlayer({
   showLiveLink = true,
   timeZone = "UTC",
   liveId,
-  initialStyle,
-  onStyleChange,
 }: Props) {
   const sessionId = liveId ?? highlight.stream_session_id;
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [style, setStyle] = useState<HighlightStyle>(
-    initialStyle ?? DEFAULT_HIGHLIGHT_STYLE,
-  );
+  const [style, setStyle] = useState<HighlightStyle>(DEFAULT_HIGHLIGHT_STYLE);
   const [renderState, renderAction, renderPending] = useActionState(
     renderHighlightAction,
     idleState as FormState,
@@ -84,17 +79,17 @@ export function HighlightPlayer({
   }, [highlight.id]);
 
   useEffect(() => {
-    if (initialStyle) {
-      setStyle(initialStyle);
-      return;
-    }
-    setStyle(loadHighlightStyle(sessionId));
-  }, [highlight.id, initialStyle, sessionId]);
+    setStyle(loadHighlightStyle(highlight.id, sessionId));
+  }, [highlight.id, sessionId]);
 
   function updateStyle(next: HighlightStyle) {
     setStyle(next);
-    saveHighlightStyle(next, sessionId);
-    onStyleChange?.(next);
+    saveHighlightStyle(next, highlight.id);
+  }
+
+  function saveAsDefault() {
+    saveDefaultHighlightStyle(style, sessionId);
+    toast("Style enregistré comme défaut", "success");
   }
 
   const styleProps = styleToPlayerProps(style);
@@ -159,51 +154,70 @@ export function HighlightPlayer({
         </div>
       </div>
 
-      <div className="mt-5 overflow-hidden rounded-2xl bg-black">
-        {src ? (
-          <Player
-            component={ViralHighlight}
-            inputProps={{
-              src,
-              relativeStartMs: highlight.relative_start_ms,
-              relativeEndMs: highlight.relative_end_ms,
-              words: highlight.words,
-              camera: highlight.camera,
-              title: highlight.title,
-              showWatermark,
-              ...styleProps,
-            }}
-            durationInFrames={durationInFrames}
-            compositionWidth={COMPOSITION.width}
-            compositionHeight={COMPOSITION.height}
-            fps={COMPOSITION.fps}
-            style={{ width: "100%", aspectRatio: "9 / 16", maxHeight: 560 }}
-            controls
-            loop
-          />
-        ) : (
-          <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">
-            {highlight.media_available ? (
-              <button
-                type="button"
-                className={buttonClasses({ variant: "secondary", size: "sm" })}
-                disabled={loading}
-                onClick={() => void loadMedia()}
-              >
-                {loading ? "Chargement…" : "Charger l’extrait"}
-              </button>
-            ) : (
-              <p className="text-sm text-ink-400">Extrait bientôt disponible</p>
-            )}
-          </div>
-        )}
-      </div>
-
-      {styleControl ? (
-        <div className="mt-5 border-t border-white/5 pt-5">
-          <HighlightStyleControls value={style} onChange={updateStyle} />
+      <div
+        className={
+          styleControl
+            ? "mt-5 flex flex-col gap-5 lg:flex-row lg:items-start"
+            : "mt-5"
+        }
+      >
+        <div
+          className={
+            styleControl
+              ? "mx-auto w-full max-w-sm shrink-0 overflow-hidden rounded-2xl bg-black lg:mx-0"
+              : "overflow-hidden rounded-2xl bg-black"
+          }
+        >
+          {src ? (
+            <Player
+              component={ViralHighlight}
+              inputProps={{
+                src,
+                relativeStartMs: highlight.relative_start_ms,
+                relativeEndMs: highlight.relative_end_ms,
+                words: highlight.words,
+                camera: highlight.camera,
+                title: highlight.title,
+                showWatermark,
+                ...styleProps,
+              }}
+              durationInFrames={durationInFrames}
+              compositionWidth={COMPOSITION.width}
+              compositionHeight={COMPOSITION.height}
+              fps={COMPOSITION.fps}
+              style={{ width: "100%", aspectRatio: "9 / 16", maxHeight: 560 }}
+              controls
+              loop
+              pauseWhenBuffering
+            />
+          ) : (
+            <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">
+              {highlight.media_available ? (
+                <button
+                  type="button"
+                  className={buttonClasses({ variant: "secondary", size: "sm" })}
+                  disabled={loading}
+                  onClick={() => void loadMedia()}
+                >
+                  {loading ? "Chargement…" : "Charger l’extrait"}
+                </button>
+              ) : (
+                <p className="text-sm text-ink-400">Extrait bientôt disponible</p>
+              )}
+            </div>
+          )}
         </div>
-      ) : null}
+
+        {styleControl ? (
+          <div className="min-w-0 flex-1 border-t border-white/5 pt-5 lg:border-t-0 lg:border-l lg:pt-0 lg:pl-5">
+            <HighlightStyleControls
+              value={style}
+              onChange={updateStyle}
+              onSaveAsDefault={saveAsDefault}
+            />
+          </div>
+        ) : null}
+      </div>
     </Card>
   );
 }

@@ -3,12 +3,15 @@
 import type { ReactNode } from "react";
 
 import type { HighlightStyle } from "@/types/api";
+import { buttonClasses } from "@/components/ui/button";
 import { DEFAULT_HIGHLIGHT_STYLE } from "@/lib/highlight-style";
 import { cx } from "@/lib/format";
 
 type Props = {
   value: HighlightStyle;
   onChange: (next: HighlightStyle) => void;
+  /** Persist current style as the default for future highlights. */
+  onSaveAsDefault?: () => void;
   className?: string;
 };
 
@@ -77,7 +80,12 @@ function Range({
   );
 }
 
-export function HighlightStyleControls({ value, onChange, className }: Props) {
+export function HighlightStyleControls({
+  value,
+  onChange,
+  onSaveAsDefault,
+  className,
+}: Props) {
   function patch(partial: Partial<HighlightStyle>) {
     onChange({ ...value, ...partial });
   }
@@ -86,13 +94,24 @@ export function HighlightStyleControls({ value, onChange, className }: Props) {
     <div className={cx("space-y-5", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-sm font-medium text-white">Personnalisation</p>
-        <button
-          type="button"
-          className="text-xs text-brand-300 hover:text-brand-200"
-          onClick={() => onChange(DEFAULT_HIGHLIGHT_STYLE)}
-        >
-          Réinitialiser
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="text-xs text-brand-300 hover:text-brand-200"
+            onClick={() => onChange(DEFAULT_HIGHLIGHT_STYLE)}
+          >
+            Réinitialiser
+          </button>
+          {onSaveAsDefault ? (
+            <button
+              type="button"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+              onClick={onSaveAsDefault}
+            >
+              Enregistrer comme défaut
+            </button>
+          ) : null}
+        </div>
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">

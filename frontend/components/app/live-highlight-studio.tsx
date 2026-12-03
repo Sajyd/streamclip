@@ -7,8 +7,8 @@ import { HighlightStyleControls } from "@/components/app/highlight-style-control
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import {
   DEFAULT_HIGHLIGHT_STYLE,
-  loadHighlightStyle,
-  saveHighlightStyle,
+  loadDefaultHighlightStyle,
+  saveDefaultHighlightStyle,
 } from "@/lib/highlight-style";
 import type { Highlight, HighlightStyle } from "@/types/api";
 
@@ -27,27 +27,27 @@ export function LiveHighlightStudio({
   showWatermark = false,
   timeZone = "UTC",
 }: Props) {
-  const [style, setStyle] = useState<HighlightStyle>(DEFAULT_HIGHLIGHT_STYLE);
+  const [defaultStyle, setDefaultStyle] = useState<HighlightStyle>(DEFAULT_HIGHLIGHT_STYLE);
 
   useEffect(() => {
-    setStyle(loadHighlightStyle(liveId));
+    setDefaultStyle(loadDefaultHighlightStyle(liveId));
   }, [liveId]);
 
-  function updateStyle(next: HighlightStyle) {
-    setStyle(next);
-    saveHighlightStyle(next, liveId);
+  function updateDefaultStyle(next: HighlightStyle) {
+    setDefaultStyle(next);
+    saveDefaultHighlightStyle(next, liveId);
   }
 
   return (
     <div className="space-y-6">
       <Card>
-        <CardTitle>Style d’export</CardTitle>
+        <CardTitle>Style par défaut</CardTitle>
         <CardDescription className="mt-2">
-          Ces réglages s’appliquent à l’aperçu et à l’export des highlights de ce live :
-          police, couleurs, animation, position des sous-titres, cadrage et échelle.
+          Appliqué aux nouveaux highlights de ce live. Chaque highlight peut ensuite être
+          personnalisé individuellement depuis sa page.
         </CardDescription>
         <div className="mt-5">
-          <HighlightStyleControls value={style} onChange={updateStyle} />
+          <HighlightStyleControls value={defaultStyle} onChange={updateDefaultStyle} />
         </div>
       </Card>
 
@@ -68,7 +68,6 @@ export function LiveHighlightStudio({
               showWatermark={showWatermark}
               timeZone={timeZone}
               liveId={liveId}
-              initialStyle={style}
               styleControl={false}
               showLiveLink={false}
             />

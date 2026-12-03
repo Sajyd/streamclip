@@ -44,16 +44,14 @@ async function HighlightDetail({ params }: Props) {
           </Link>
         </div>
       </div>
-      <div className="mx-auto max-w-xl">
-        <HighlightPlayer
-          highlight={highlight}
-          mediaUrlAction={highlightMediaUrlAction}
-          showWatermark={!overview.is_paid}
-          styleControl
-          timeZone={me.user.timezone}
-          liveId={highlight.stream_session_id}
-        />
-      </div>
+      <HighlightPlayer
+        highlight={highlight}
+        mediaUrlAction={highlightMediaUrlAction}
+        showWatermark={!overview.is_paid}
+        styleControl
+        timeZone={me.user.timezone}
+        liveId={highlight.stream_session_id}
+      />
     </div>
   );
 }
