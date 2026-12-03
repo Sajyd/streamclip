@@ -78,7 +78,7 @@ export async function AvailabilityNotice() {
     <div className="mx-auto w-full max-w-6xl px-4 pt-6 sm:px-6">
       <Notice tone="brand" title="Ouverture en cours">
         Le traitement des lives sera disponible sous peu. Vous pouvez déjà créer votre compte et
-        préparer votre clé d&apos;ingestion.
+        enregistrer l&apos;URL de votre live.
       </Notice>
     </div>
   );

@@ -9,19 +9,19 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 const description =
-  "STREAMCLIP analyse vos lives et prépare des clips verticaux sous-titrés, " +
-  "prêts pour YouTube Shorts, TikTok et Instagram.";
+  "Collez l’URL de votre live Twitch, YouTube, Kick ou TikTok. STREAMCLIP détecte le direct " +
+  "et prépare des clips verticaux sous-titrés pour Shorts, TikTok et Reels — sans OBS.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(process.env.PUBLIC_APP_URL ?? "http://localhost:3000"),
-  title: { default: "STREAMCLIP — vos lives en clips verticaux", template: "%s · STREAMCLIP" },
+  title: { default: "STREAMCLIP — collez l’URL, récupérez les clips", template: "%s · STREAMCLIP" },
   description,
   applicationName: "STREAMCLIP",
   openGraph: {
     type: "website",
     locale: "fr_FR",
     siteName: "STREAMCLIP",
-    title: "STREAMCLIP — vos lives en clips verticaux",
+    title: "STREAMCLIP — collez l’URL, récupérez les clips",
     description,
   },
 };

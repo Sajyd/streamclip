@@ -9,6 +9,14 @@ import { ToastOnMount } from "@/components/ui/toast";
 
 const FEATURES = [
   {
+    title: "Une URL, et c’est parti",
+    body: "Collez le lien de votre live Twitch, YouTube, Kick ou TikTok. La plateforme est détectée automatiquement — aucun OBS requis.",
+  },
+  {
+    title: "Détection dès que vous êtes en ligne",
+    body: "STREAMCLIP ping votre live, rattrape depuis le début disponible, puis suit le direct. L’aperçu apparaît sur votre tableau de bord comme un vrai flux.",
+  },
+  {
     title: "Détection multimodale",
     body: "Transcription, intonation, rires, action à l'écran et type de contenu : un moment fort se reconnaît à plusieurs signaux, pas à un simple pic de volume.",
   },
@@ -21,24 +29,26 @@ const FEATURES = [
     body: "Des sous-titres lisibles sur mobile, synchronisés mot à mot avec la parole.",
   },
   {
-    title: "Des clips qui se tiennent",
-    body: "Un début, un moment fort, une fin naturelle : jamais de coupe au milieu d'une phrase, et pas deux clips du même instant.",
-  },
-  {
     title: "Vos accès restent à vous",
-    body: "Aucune clé de diffusion ni mot de passe Twitch, YouTube ou Kick n'est demandé. La publication passe par les autorisations officielles de chaque plateforme.",
-  },
-  {
-    title: "Consommation maîtrisée",
-    body: "Seule la durée réellement traitée est décomptée. Vous êtes prévenu à 80 % de votre quota et le traitement s'arrête à 100 %, sans dépassement facturé.",
+    body: "Aucune clé Twitch, YouTube, Kick ou TikTok n'est demandée. OBS / RTMP reste disponible en option. La publication passe par les autorisations officielles.",
   },
 ];
 
 const QUESTIONS = [
   {
+    question: "Comment brancher mon live ?",
+    answer:
+      "Collez l’URL complète de votre live (par exemple https://www.twitch.tv/votrepseudo) dans STREAMCLIP. La plateforme est détectée automatiquement. Dès que vous êtes en ligne, le suivi démarre tout seul.",
+  },
+  {
+    question: "Dois-je utiliser OBS ou Streamlabs ?",
+    answer:
+      "Non, ce n’est plus nécessaire. STREAMCLIP tire la vidéo depuis l’URL du live. OBS / Streamlabs en RTMP reste disponible dans les réglages si vous préférez.",
+  },
+  {
     question: "Dois-je communiquer ma clé de stream ou mes mots de passe ?",
     answer:
-      "Non. Vous ajoutez STREAMCLIP comme destination supplémentaire dans OBS : on ne touche jamais à vos clés Twitch, YouTube ou Kick, ni à vos mots de passe.",
+      "Non. On ne touche jamais à vos clés ni mots de passe Twitch, YouTube, Kick ou TikTok. Seule l’URL publique du live est utilisée pour le suivi.",
   },
   {
     question: "Comment ma consommation est-elle comptée ?",
@@ -54,11 +64,6 @@ const QUESTIONS = [
     question: "Puis-je changer d'offre ou résilier ?",
     answer:
       "Oui, depuis votre espace. Le passage à une offre supérieure est immédiat, le passage à une offre inférieure prend effet à la fin de la période déjà payée, et une résiliation vous laisse l'accès jusqu'à cette date.",
-  },
-  {
-    question: "Comment connecter OBS ou Streamlabs ?",
-    answer:
-      "Dans OBS ou Streamlabs, ajoutez une destination personnalisée avec le serveur et la clé fournis dans votre espace STREAMCLIP. Dès que vous lancez le live, l’analyse démarre toute seule.",
   },
   {
     question: "La publication sur les réseaux est-elle automatique ?",
@@ -126,12 +131,12 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
                 STREAMCLIP
               </p>
               <h1 className="mt-4 text-4xl font-semibold tracking-tight text-white sm:text-5xl lg:text-[3.45rem] lg:leading-[1.06]">
-                Vos lives deviennent des{" "}
-                <span className="text-gradient">clips verticaux</span> prêts à publier
+                Collez l’URL de votre live,{" "}
+                <span className="text-gradient">récupérez les clips</span>
               </h1>
               <p className="mt-6 max-w-xl text-lg leading-relaxed text-ink-300">
-                STREAMCLIP regarde votre live pendant que vous streamez et en sort les meilleurs
-                moments en clips verticaux sous-titrés, prêts pour Shorts, TikTok et Reels.
+                Twitch, YouTube, Kick ou TikTok — une URL suffit. STREAMCLIP détecte le direct,
+                suit le live et en sort les meilleurs moments en clips verticaux sous-titrés.
               </p>
               <div className="mt-9 flex flex-wrap gap-3">
                 <ButtonLink href="/register" size="lg">
@@ -142,8 +147,7 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
                 </ButtonLink>
               </div>
               <p className="mt-5 text-sm text-ink-400">
-                1&nbsp;h de traitement offerte / mois · abonnements sécurisés via Stripe · sans
-                engagement
+                Sans OBS · 1&nbsp;h offerte / mois · Stripe · sans engagement
               </p>
             </div>
             <ClipIllustration />
@@ -159,7 +163,7 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
             <SectionHeading
               eyebrow="Fonctionnalités"
               title="Pensé pour les créateurs qui diffusent en direct"
-              intro="Gaming, podcasts, interviews, discussions, lives IRL, événements ou musique."
+              intro="Collez une URL, on suit Twitch, YouTube, Kick ou TikTok — gaming, podcasts, IRL et plus."
             />
             <div className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
               {FEATURES.map((feature) => (
@@ -225,8 +229,8 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
                   Prêt pour votre prochain live&nbsp;?
                 </h2>
                 <p className="mt-4 text-ink-300">
-                  Compte gratuit en une minute, puis passez à une offre payante quand vous en avez
-                  besoin — paiement sécurisé Stripe.
+                  Compte gratuit en une minute, collez l’URL de votre live, et les clips arrivent
+                  tout seuls — paiement sécurisé Stripe.
                 </p>
                 <ButtonLink href="/register" size="lg" className="mt-8">
                   Commencer gratuitement

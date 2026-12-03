@@ -47,7 +47,9 @@ export function ClipIllustration() {
                   <span className="size-1.5 rounded-full bg-white/25" />
                   <span className="size-1.5 rounded-full bg-white/25" />
                   <span className="size-1.5 rounded-full bg-white/25" />
-                  <span className="ml-2 text-[10px] tracking-wide text-ink-400">OBS · Scene</span>
+                  <span className="ml-2 text-[10px] tracking-wide text-ink-400">
+                    twitch.tv/…
+                  </span>
                 </div>
               </div>
               <div className="relative aspect-video bg-ink-950">

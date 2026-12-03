@@ -4,18 +4,28 @@ import { motion, useReducedMotion } from "framer-motion";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
-function ObsGlyph() {
+function UrlGlyph() {
   return (
     <svg viewBox="0 0 72 56" className="h-9 w-12" aria-hidden>
-      <rect x="2" y="2" width="68" height="42" rx="6" fill="#030025" stroke="rgba(107,130,255,0.55)" strokeWidth="1.5" />
-      <rect x="8" y="8" width="40" height="24" rx="3" fill="#0013de" opacity="0.35" />
-      <circle cx="18" cy="18" r="5" fill="#6b82ff" opacity="0.9" />
-      <rect x="28" y="14" width="14" height="3" rx="1" fill="rgba(208,214,240,0.55)" />
-      <rect x="28" y="20" width="10" height="3" rx="1" fill="rgba(208,214,240,0.35)" />
-      <rect x="52" y="10" width="12" height="8" rx="2" fill="rgba(0,19,222,0.45)" />
-      <rect x="52" y="22" width="12" height="8" rx="2" fill="rgba(0,19,222,0.25)" />
-      <rect x="24" y="48" width="24" height="3" rx="1.5" fill="rgba(107,130,255,0.4)" />
-      <rect x="32" y="44" width="8" height="5" rx="1" fill="rgba(107,130,255,0.35)" />
+      <rect
+        x="2"
+        y="14"
+        width="68"
+        height="28"
+        rx="8"
+        fill="#030025"
+        stroke="rgba(107,130,255,0.55)"
+        strokeWidth="1.5"
+      />
+      <circle cx="16" cy="28" r="5" fill="#6b82ff" opacity="0.9" />
+      <rect x="26" y="24" width="34" height="3.5" rx="1.5" fill="rgba(208,214,240,0.55)" />
+      <rect x="26" y="31" width="22" height="3" rx="1.5" fill="rgba(208,214,240,0.3)" />
+      <path
+        d="M10 8 H28 M44 8 H62"
+        stroke="rgba(107,130,255,0.45)"
+        strokeWidth="2"
+        strokeLinecap="round"
+      />
     </svg>
   );
 }
@@ -83,19 +93,19 @@ function SocialGlyph() {
 
 const STAGES = [
   {
-    id: "obs",
-    label: "Vous diffusez",
-    sub: "Comme d’habitude sur Twitch, YouTube ou Kick",
+    id: "url",
+    label: "Vous collez l’URL",
+    sub: "Twitch, YouTube, Kick ou TikTok",
     detail:
-      "Ajoutez STREAMCLIP comme destination en plus dans OBS ou Streamlabs : votre live principal continue normalement, on reçoit juste une copie.",
-    Glyph: ObsGlyph,
+      "Collez le lien de votre live (ex. twitch.tv/…). La plateforme est détectée automatiquement. OBS reste optionnel si vous préférez le RTMP.",
+    Glyph: UrlGlyph,
   },
   {
     id: "streamclip",
-    label: "STREAMCLIP analyse",
-    sub: "Les meilleurs moments sont repérés en continu",
+    label: "STREAMCLIP suit le live",
+    sub: "Dès qu’il est en ligne, on démarre",
     detail:
-      "Pendant le live, on repère automatiquement les passages qui valent le coup — rires, actions, punches — sans que vous ayez à tout revoir après.",
+      "On ping le live, on rattrape depuis le début disponible, puis on reste sur le direct — rires, actions et punches sont repérés en continu.",
     Glyph: StreamclipGlyph,
   },
   {
@@ -130,8 +140,8 @@ export function ConceptFlow() {
           Du direct au clip, sans montage
         </h2>
         <p className="mt-4 text-base leading-relaxed text-ink-300">
-          STREAMCLIP regarde votre live à votre place et en sort les meilleurs moments en clips
-          prêts à poster — vous n’avez qu’à brancher une destination en plus dans OBS.
+          Collez l’URL de votre live : STREAMCLIP le détecte, le suit et en sort les meilleurs
+          moments en clips prêts à poster — sans brancher OBS.
         </p>
       </div>
 
