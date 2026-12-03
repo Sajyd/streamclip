@@ -188,7 +188,6 @@ export function HighlightPlayer({
               style={{ width: "100%", aspectRatio: "9 / 16", maxHeight: 560 }}
               controls
               loop
-              pauseWhenBuffering
             />
           ) : (
             <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">
