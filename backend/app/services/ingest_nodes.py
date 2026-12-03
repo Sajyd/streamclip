@@ -37,6 +37,9 @@ ANALYSIS_PORT = 8080
 IDLE_TERMINATE_MARGIN = timedelta(minutes=5)
 # Reclaim a stuck STARTING row so a new live can relaunch the spot.
 STARTING_STALE_AFTER = timedelta(minutes=8)
+# Launch failures / crashes often leave STARTING with no instance_id — don't
+# wait the full boot window before retrying.
+STARTING_NO_INSTANCE_STALE_AFTER = timedelta(seconds=90)
 
 
 def rtmp_port_open(host: str, *, port: int = RTMP_PORT, timeout: float = 1.5) -> bool:
@@ -213,13 +216,22 @@ async def get_dedicated_node_row(
 
 def _starting_is_stale(node: IngestNode, *, now: datetime) -> bool:
     details = _details(node)
+    # Failed launches set launch_error + LOST; if we still see STARTING with an
+    # error (or never got an instance), reclaim quickly so watch can retry.
+    if details.get("launch_error") and not node.instance_id:
+        return True
+    limit = (
+        STARTING_NO_INSTANCE_STALE_AFTER
+        if not node.instance_id
+        else STARTING_STALE_AFTER
+    )
     raw = details.get("starting_since")
     if raw:
         try:
             since = datetime.fromisoformat(str(raw))
             if since.tzinfo is None:
                 since = since.replace(tzinfo=UTC)
-            return now - since > STARTING_STALE_AFTER
+            return now - since > limit
         except ValueError:
             pass
     # Fallback: no heartbeat / launch progress for too long.
@@ -228,7 +240,7 @@ def _starting_is_stale(node: IngestNode, *, now: datetime) -> bool:
         return True
     if anchor.tzinfo is None:
         anchor = anchor.replace(tzinfo=UTC)
-    return now - anchor > STARTING_STALE_AFTER
+    return now - anchor > limit
 
 
 async def plan_live_cap(session: AsyncSession, organization_id: uuid.UUID) -> int:
