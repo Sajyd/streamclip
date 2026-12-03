@@ -82,16 +82,30 @@ export function DashboardLiveUrl({ source }: { source: IngestSource }) {
         toast(result.message ?? "Live introuvable.", "error");
         return;
       }
-      toast("Live enregistré — détection Streamlink en cours.", "success");
       setEditing(false);
       try {
-        await fetch("/api/live/resolve", {
+        const response = await fetch("/api/live/watch-sync", {
           method: "POST",
           cache: "no-store",
           credentials: "same-origin",
         });
+        const payload = (await response.json().catch(() => null)) as {
+          live?: boolean | null;
+          message?: string;
+        } | null;
+        if (payload?.live === true) {
+          toast(payload.message || "Live détecté — démarrage du suivi.", "success");
+        } else if (payload?.live === false) {
+          toast(
+            payload.message ||
+              "URL enregistrée. Pas de live pour l’instant — détection automatique active.",
+            "success",
+          );
+        } else {
+          toast(result.message ?? "Live enregistré.", "success");
+        }
       } catch {
-        // WatchStarter will retry.
+        toast(result.message ?? "Live enregistré.", "success");
       }
       router.refresh();
     });

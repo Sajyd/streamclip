@@ -754,6 +754,14 @@ class IngestSourceUpdate(ApiModel):
     channel: Annotated[str, Field(max_length=256)] = ""
 
 
+class WatchSyncOut(ApiModel):
+    """Result of a lightweight platform ping for saved Streamlink URLs."""
+
+    live: bool | None = None
+    status: str = "idle"
+    message: str = ""
+
+
 class IngestResolveRequest(ApiModel):
     # Full OBS stream key: `{public_id}/{secret}` (shown once at issue time).
     # Optional when the caller is authenticated — resolve uses their org.

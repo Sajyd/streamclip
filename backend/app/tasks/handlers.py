@@ -149,6 +149,14 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
         await session.flush()
 
 
+@task_handler("ingest.poll_watch_sources")
+async def poll_watch_sources(ctx: AppContext, _task: ClaimedTask) -> None:
+    """Ping saved Streamlink URLs without EC2; boot or stop spots from the result."""
+    from app.services.watch_poll import poll_watch_sources as run_poll
+
+    await run_poll(ctx)
+
+
 @task_handler("ingest.ensure_node")
 async def ensure_dedicated_ingest_node(ctx: AppContext, task: ClaimedTask) -> None:
     """Launch (or relaunch) the org's dedicated spot when plan + hours allow.

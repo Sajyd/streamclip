@@ -96,11 +96,23 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
     Live frames/ASR/Luna run on each org's EC2. `analysis` is drained only so
     leftover `analysis.transcribe` rows close instead of staying queued; the
     handler does not download video or call Luna.
+
+    Also enqueues a lightweight watch-URL ping (no EC2) about every 5 minutes
+    so spots start when a streamer goes live and stop when the live ends.
     """
+    now = datetime.now(UTC)
+    watch_bucket = now.strftime("%Y%m%d%H") + f"{now.minute // 5:02d}"
     async with ctx.db.system_tx() as session:
         from app.services import asr_spot
 
         await asr_spot.reconcile(session, ctx.settings)
+        await enqueue(
+            session,
+            "ingest.poll_watch_sources",
+            {},
+            queue="ingest",
+            idempotency_key=f"poll-watch:{watch_bucket}",
+        )
     summary = await run_due_tasks(
         ctx,
         worker=f"drain-{getattr(request.state, 'request_id', 'unknown')}",

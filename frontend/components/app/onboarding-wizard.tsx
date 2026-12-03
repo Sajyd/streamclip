@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
 
 import { checkoutAction } from "@/app/actions/billing";
-import { resolveIngestAction, saveIngestSourceAction } from "@/app/actions/ingest";
+import { saveIngestSourceAction } from "@/app/actions/ingest";
 import {
   completeOnboardingAction,
   saveOnboardingAction,
@@ -502,18 +502,33 @@ export function OnboardingWizard({
   function startWatching() {
     setStartingWatch(true);
     startTransition(async () => {
-      const result = await resolveIngestAction(idleState, new FormData());
-      setStartingWatch(false);
-      if (result.status === "error") {
-        toast(result.message ?? "Impossible de démarrer le suivi.", "error");
-        return;
+      try {
+        const response = await fetch("/api/live/watch-sync", {
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+        });
+        const payload = (await response.json().catch(() => null)) as {
+          live?: boolean | null;
+          message?: string;
+        } | null;
+        if (!response.ok) {
+          toast(payload?.message ?? "Impossible de démarrer le suivi.", "error");
+        } else if (payload?.live === true) {
+          toast(payload.message || "Live détecté — démarrage du suivi.", "success");
+        } else {
+          toast(
+            payload?.message ||
+              "URL enregistrée. Dès que le live est en ligne, le suivi démarre tout seul.",
+            "success",
+          );
+        }
+      } catch {
+        toast("Impossible de démarrer le suivi.", "error");
+      } finally {
+        setStartingWatch(false);
+        router.refresh();
       }
-      if (result.resolve?.status === "starting") {
-        toast("Serveur en démarrage — le rattrapage du live va suivre.", "success");
-      } else if (result.resolve?.status === "ready") {
-        toast("Suivi démarré. Rattrapage depuis le début, puis live.", "success");
-      }
-      router.refresh();
     });
   }
 

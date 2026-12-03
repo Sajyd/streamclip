@@ -5,9 +5,9 @@ import { useEffect, useRef } from "react";
 import { fetchLivePlayback } from "@/lib/live-poll";
 
 /**
- * When a Streamlink URL is configured, keep asking the API to boot the spot.
- * The box itself pings the platform and only marks the session live when the
- * stream is online — same dashboard preview path as RTMP.
+ * While a Streamlink URL is saved, periodically ask the API to ping the
+ * platform (no EC2). The API starts the spot only when the live is on, and
+ * stops it when the stream ends. Paste-time sync remains on the URL form.
  */
 export function WatchStarter({ enabled }: { enabled: boolean }) {
   const inFlight = useRef(false);
@@ -23,6 +23,13 @@ export function WatchStarter({ enabled }: { enabled: boolean }) {
       try {
         const playback = await fetchLivePlayback(controller.signal);
         if (cancelled) return;
+        // Still sync when live so an ended stream can be stopped from the tab.
+        await fetch("/api/live/watch-sync", {
+          method: "POST",
+          cache: "no-store",
+          credentials: "same-origin",
+          signal: controller.signal,
+        });
         if (
           playback.status === "live" ||
           playback.status === "reconnecting" ||
@@ -30,12 +37,6 @@ export function WatchStarter({ enabled }: { enabled: boolean }) {
         ) {
           return;
         }
-        await fetch("/api/live/resolve", {
-          method: "POST",
-          cache: "no-store",
-          credentials: "same-origin",
-          signal: controller.signal,
-        });
       } catch {
         // Transient — next tick retries.
       } finally {
@@ -44,7 +45,8 @@ export function WatchStarter({ enabled }: { enabled: boolean }) {
     };
 
     void kick();
-    const timer = window.setInterval(() => void kick(), 12_000);
+    // Local tab assist; the server cron covers users who closed the dashboard.
+    const timer = window.setInterval(() => void kick(), 60_000);
     const onVis = () => {
       if (document.visibilityState === "visible") void kick();
     };

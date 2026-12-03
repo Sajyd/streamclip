@@ -54,6 +54,7 @@ from app.schemas.api import (
     StreamKeyOut,
     StreamSessionList,
     StreamSessionOut,
+    WatchSyncOut,
 )
 from app.services import asr_spot, ingest_nodes
 from app.services import ingest as ingest_service
@@ -447,7 +448,19 @@ async def update_ingest_source(
                     user_id=principal.user_id,
                     label="Streamlink",
                 )
-        profile = dict(row.preference_profile or {})
+        previous = dict(row.preference_profile or {})
+        from app.services.ingest_slots import read_slots
+
+        previous_watch = [
+            (s.get("platform"), s.get("channel"), s.get("stream_url"), s.get("mode"))
+            for s in read_slots(previous)
+        ]
+        next_watch = [
+            (s.get("platform"), s.get("channel"), s.get("stream_url"), s.get("mode"))
+            for s in saved
+        ]
+        url_changed = previous_watch != next_watch
+        profile = previous
         profile["ingest_slots"] = saved
         # First slot stays on the old keys so a launch that has not been
         # updated still reads a channel.
@@ -458,23 +471,64 @@ async def update_ingest_source(
         )
         row.preference_profile = profile
         await session.flush()
+        kicks: list[ingest_nodes.PublisherKick] = []
         if watch_slots:
-            from app.tasks.queue import enqueue
+            from app.services.watch_poll import sync_organization_watch
 
-            # Relaunch so user-data carries the latest Streamlink URL, then
-            # the box pings the platform and publishes when the live is up.
-            await ingest_nodes.relaunch_for_watch_source(
-                session, ctx.settings, organization_id=principal.organization_id
-            )
-            await enqueue(
+            # Ping without EC2. Boot the spot only when the platform is live;
+            # otherwise the minute cron keeps watching the saved URL.
+            result = await sync_organization_watch(
                 session,
-                "ingest.ensure_node",
-                {"organization_id": str(principal.organization_id)},
-                queue="ingest",
+                ctx.settings,
                 organization_id=principal.organization_id,
-                idempotency_key=f"ensure-node-watch:{principal.organization_id}",
+                force_probe=True,
+                relaunch_if_starting=url_changed,
             )
+            kicks = list(result.pop("_kicks", []) or [])
+    if kicks:
+        ingest_nodes.kick_publishers(ctx.settings, kicks)
     return _source_out({"ingest_slots": saved}, count)
+
+
+@router.post("/ingest/watch-sync", response_model=WatchSyncOut)
+async def watch_sync(principal: CurrentPrincipal, ctx: Ctx) -> WatchSyncOut:
+    """Ping saved watch URLs (no EC2). Start the spot if live, stop if offline."""
+    _require_ingest_keys()
+    if not principal.can_manage_organization:
+        raise PermissionDeniedError(
+            "Seul un administrateur de l'espace peut synchroniser le live.",
+            code="insufficient_role",
+        )
+    kicks: list[ingest_nodes.PublisherKick] = []
+    async with ctx.db.system_tx() as session:
+        from app.services.watch_poll import sync_organization_watch
+
+        result = await sync_organization_watch(
+            session,
+            ctx.settings,
+            organization_id=principal.organization_id,
+            force_probe=True,
+            relaunch_if_starting=False,
+        )
+        kicks = list(result.pop("_kicks", []) or [])
+    ingest_nodes.kick_publishers(ctx.settings, kicks)
+    live = result.get("live")
+    status = str(result.get("status") or "idle")
+    if live is True and status in {"starting", "already_live"}:
+        message = (
+            "Live détecté — démarrage du suivi."
+            if status == "starting"
+            else "Live déjà en cours."
+        )
+    elif live is False:
+        message = (
+            "Live terminé — suivi arrêté."
+            if status == "stopped"
+            else "Pas de live en cours. On revérifie automatiquement."
+        )
+    else:
+        message = "Impossible de vérifier la plateforme pour le moment."
+    return WatchSyncOut(live=live if isinstance(live, bool) else None, status=status, message=message)
 
 
 @router.post(

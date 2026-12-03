@@ -124,8 +124,8 @@ export function LiveDetector({
       <div className="min-w-0">
         <p className="text-sm font-semibold text-brand-200">En attente du live</p>
         <p className="text-sm text-ink-200">
-          Streamlink ping le live enregistré. Dès qu&apos;il est en ligne, on marque le direct
-          et l&apos;aperçu apparaît ici — comme avec OBS en RTMP.
+          L&apos;URL est enregistrée. On vérifie régulièrement si le live est en ligne — le
+          serveur démarre tout seul, et s&apos;arrête quand le direct se termine.
         </p>
       </div>
     </div>
