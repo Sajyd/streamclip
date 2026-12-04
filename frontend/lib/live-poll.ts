@@ -15,9 +15,14 @@ function offline(message: string): LivePlayback {
 }
 
 /** Browser fetch polls — do not use Server Actions (they block App Router navigations). */
-export async function fetchLivePlayback(signal?: AbortSignal): Promise<LivePlayback> {
+export async function fetchLivePlayback(
+  signal?: AbortSignal,
+  slot?: number | null,
+): Promise<LivePlayback> {
   try {
-    const res = await fetch("/api/live/playback", {
+    const query =
+      typeof slot === "number" && slot >= 0 ? `?slot=${encodeURIComponent(String(slot))}` : "";
+    const res = await fetch(`/api/live/playback${query}`, {
       cache: "no-store",
       credentials: "same-origin",
       signal,

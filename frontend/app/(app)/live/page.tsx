@@ -1,10 +1,9 @@
 import type { Metadata } from "next";
 import { Suspense } from "react";
 
-import { IngestSourceForm } from "@/components/app/ingest-credentials";
-import { LiveMonitor } from "@/components/app/live-monitor";
+import { LiveStudio } from "@/components/app/live-studio";
 import { ButtonLink } from "@/components/ui/button";
-import { Card, CardDescription, CardTitle, Skeleton } from "@/components/ui/primitives";
+import { Skeleton } from "@/components/ui/primitives";
 import { getHighlights, getIngestSource, getLivePlayback, requireSession } from "@/lib/dal";
 
 export const metadata: Metadata = { title: "Live" };
@@ -31,30 +30,14 @@ async function LiveContent() {
     }),
     canManage ? getIngestSource(token, PATH) : Promise.resolve(null),
   ]);
-  const scoped = highlightsPage.items;
 
   return (
-    <div className="space-y-6">
-      <LiveMonitor
-        initialPlayback={playback}
-        initialHighlights={scoped}
-        hlsBase="/live/stream"
-        pollHighlights
-        timeZone={me.user.timezone}
-      />
-      {source ? (
-        <Card>
-          <CardTitle>Réglages du live</CardTitle>
-          <CardDescription>
-            Collez l&apos;URL complète du live (ex. https://www.twitch.tv/…) — la plateforme
-            est détectée automatiquement. On tire la vidéo depuis l&apos;URL ; RTMP reste optionnel.
-          </CardDescription>
-          <div className="mt-5">
-            <IngestSourceForm source={source} />
-          </div>
-        </Card>
-      ) : null}
-    </div>
+    <LiveStudio
+      source={source}
+      playback={playback}
+      highlights={highlightsPage.items}
+      timeZone={me.user.timezone}
+    />
   );
 }
 

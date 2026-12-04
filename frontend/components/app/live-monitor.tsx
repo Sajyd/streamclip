@@ -21,6 +21,8 @@ type Props = {
   playerOnly?: boolean;
   showList?: boolean;
   className?: string;
+  /** Scope preview to one simultaneous live (plan multi-slot). */
+  slot?: number | null;
 };
 
 export function LiveMonitor({
@@ -32,6 +34,7 @@ export function LiveMonitor({
   playerOnly = false,
   showList = true,
   className,
+  slot = null,
 }: Props) {
   const [playback, setPlayback] = useState(initialPlayback);
   const [highlights, setHighlights] = useState(initialHighlights);
@@ -57,7 +60,7 @@ export function LiveMonitor({
     const tick = async () => {
       if (document.visibilityState === "hidden") return;
       try {
-        const next = await fetchLivePlayback(controller.signal);
+        const next = await fetchLivePlayback(controller.signal, slot);
         if (cancelled) return;
         setPlayback(next);
         if (!pollHighlights || playerOnly) return;
@@ -89,7 +92,7 @@ export function LiveMonitor({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [pollHighlights, playerOnly]);
+  }, [pollHighlights, playerOnly, slot]);
 
   // Prefer media playlist; master (index) also works once rewritten by the proxy.
   const src =

@@ -234,16 +234,29 @@ async def authenticate_publisher(
     return key
 
 
-async def count_open_sessions(session: AsyncSession, organization_id: uuid.UUID) -> int:
+async def count_open_sessions(
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    slot: int | None = None,
+) -> int:
     rows = (
         await session.execute(
-            select(StreamSession.id).where(
+            select(StreamSession).where(
                 StreamSession.organization_id == organization_id,
                 StreamSession.status.in_(tuple(OPEN_SESSION_STATUSES)),
             )
         )
-    ).all()
-    return len(rows)
+    ).scalars().all()
+    if slot is None:
+        return len(rows)
+    count = 0
+    for stream in rows:
+        title = stream.title or ""
+        marked = int(title.split(":", 1)[1]) if title.startswith("slot:") else 0
+        if marked == slot:
+            count += 1
+    return count
 
 
 async def open_session_for_publish(

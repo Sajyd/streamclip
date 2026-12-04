@@ -11,6 +11,7 @@ import {
   type OnboardingPatch,
 } from "@/app/actions/onboarding";
 import { LiveDetector } from "@/components/app/live-detector";
+import { LiveSlotTabs } from "@/components/app/live-slot-tabs";
 import { PlanCard } from "@/components/plan-card";
 import { buttonClasses } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
@@ -381,11 +382,11 @@ export function OnboardingWizard({
   );
   const [liveDetected, setLiveDetected] = useState(initial.live_detected);
   const [startingWatch, setStartingWatch] = useState(false);
-  const slotCount = Math.max(1, Math.min(5, overview.plan.max_concurrent_streams || 1));
-  const [channels, setChannels] = useState<string[]>(() => Array.from({ length: slotCount }, () => ""));
-  const [platforms, setPlatforms] = useState<IngestPlatform[]>(() =>
-    Array.from({ length: slotCount }, () => "twitch"),
-  );
+  const maxSlots = Math.max(1, Math.min(5, overview.plan.max_concurrent_streams || 1));
+  const [channels, setChannels] = useState<string[]>(() => [""]);
+  const [platforms, setPlatforms] = useState<IngestPlatform[]>(() => ["twitch"]);
+  const [activeSlot, setActiveSlot] = useState(0);
+  const slotCount = channels.length;
   const [step, setStep] = useState<StepId>(() =>
     initial.completed ? "live" : resolveStep(initial.step),
   );
@@ -620,17 +621,39 @@ export function OnboardingWizard({
         <Card>
           <StepHeader
             eyebrow="Live"
-            title={slotCount > 1 ? "Les lives à suivre" : "Quel live suivre ?"}
-            hint="Collez l’URL complète (ex. https://www.twitch.tv/…) — la plateforme est détectée automatiquement. Un pseudo seul fonctionne aussi. On tire la vidéo depuis le début disponible jusqu’au direct. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
+            title={maxSlots > 1 ? "Les lives à suivre" : "Quel live suivre ?"}
+            hint={
+              maxSlots > 1
+                ? `Collez l’URL (Twitch, YouTube, Kick, TikTok). Votre offre autorise jusqu’à ${maxSlots} lives — ajoutez-en avec +. Aucun OBS requis.`
+                : "Collez l’URL complète (ex. https://www.twitch.tv/…) — la plateforme est détectée automatiquement. Un pseudo seul fonctionne aussi. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
+            }
           />
           <div className="mt-6 space-y-4">
-            {channels.map((name, index) => {
+            <LiveSlotTabs
+              count={slotCount}
+              maxSlots={maxSlots}
+              active={Math.min(activeSlot, slotCount - 1)}
+              onSelect={setActiveSlot}
+              onAdd={
+                maxSlots > 1
+                  ? () => {
+                      if (channels.length >= maxSlots) return;
+                      setChannels((current) => [...current, ""]);
+                      setPlatforms((current) => [...current, "twitch"]);
+                      setActiveSlot(channels.length);
+                    }
+                  : undefined
+              }
+            />
+            {(() => {
+              const index = Math.min(activeSlot, Math.max(0, channels.length - 1));
+              const name = channels[index] ?? "";
               const platform = platforms[index] ?? "twitch";
               const fromUrl = Boolean(detectPlatformFromInput(name));
               return (
-                <fieldset key={index} className="space-y-3 rounded-2xl border border-white/10 p-4">
+                <fieldset className="space-y-3 rounded-2xl border border-white/10 p-4">
                   <legend className="px-1 text-sm font-medium text-white">
-                    {slotCount > 1 ? `Live ${index + 1}` : "Ce live"}
+                    {maxSlots > 1 ? `Live ${index + 1}` : "Ce live"}
                   </legend>
                   <label className="block text-sm font-medium text-ink-200">
                     URL ou nom du live
@@ -688,7 +711,7 @@ export function OnboardingWizard({
                   </label>
                 </fieldset>
               );
-            })}
+            })()}
           </div>
         </Card>
       ) : null}

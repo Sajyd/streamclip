@@ -142,10 +142,23 @@ def agent_hls_url(host: str, stream_path: str, *, file_path: str, token: str | N
     return base
 
 
+def _session_slot(stream: StreamSession) -> int:
+    title = stream.title or ""
+    if title.startswith("slot:"):
+        try:
+            return int(title.split(":", 1)[1])
+        except ValueError:
+            return 0
+    return 0
+
+
 async def _active_session(
-    session, organization_id: uuid.UUID
+    session,
+    organization_id: uuid.UUID,
+    *,
+    slot: int | None = None,
 ) -> tuple[StreamSession | None, StreamKey | None]:
-    stream = (
+    rows = (
         await session.execute(
             select(StreamSession)
             .where(
@@ -153,9 +166,13 @@ async def _active_session(
                 StreamSession.status.in_(_LIVE),
             )
             .order_by(StreamSession.created_at.desc())
-            .limit(1)
         )
-    ).scalar_one_or_none()
+    ).scalars().all()
+    stream: StreamSession | None = None
+    for candidate in rows:
+        if slot is None or _session_slot(candidate) == slot:
+            stream = candidate
+            break
     key = None
     if stream is not None and stream.stream_key_id is not None:
         key = await session.get(StreamKey, stream.stream_key_id)
@@ -251,7 +268,12 @@ def _assemble_playback(
     )
 
 
-async def playback_for_org(ctx: AppContext, organization_id: uuid.UUID) -> PlaybackInfo:
+async def playback_for_org(
+    ctx: AppContext,
+    organization_id: uuid.UUID,
+    *,
+    slot: int | None = None,
+) -> PlaybackInfo:
     from app.services import ingest as ingest_service
 
     kicks: list[ingest_nodes.PublisherKick] = []
@@ -261,14 +283,21 @@ async def playback_for_org(ctx: AppContext, organization_id: uuid.UUID) -> Playb
         )
         if stale:
             kicks = await ingest_nodes.schedule_idle_termination(
-                session, organization_id=organization_id
+                session, organization_id=organization_id, slot=slot
             )
-        stream, key = await _active_session(session, organization_id)
+        stream, key = await _active_session(session, organization_id, slot=slot)
         node = None
         if stream is not None and stream.ingest_node_id:
             from app.models.media import IngestNode
 
             node = await session.get(IngestNode, stream.ingest_node_id)
+        if node is None and slot is not None:
+            for candidate in await ingest_nodes.list_active_dedicated_nodes(
+                session, organization_id
+            ):
+                if int((candidate.details or {}).get("slot") or 0) == slot:
+                    node = candidate
+                    break
         if node is None:
             node = await ingest_nodes.preferred_ready_node(session, organization_id)
         publish_path = await _publish_path(session, stream) if stream is not None else None
@@ -286,8 +315,13 @@ async def playback_for_org(ctx: AppContext, organization_id: uuid.UUID) -> Playb
     )
 
 
-async def playback_for_principal(ctx: AppContext, principal: Principal) -> PlaybackInfo:
-    return await playback_for_org(ctx, principal.organization_id)
+async def playback_for_principal(
+    ctx: AppContext,
+    principal: Principal,
+    *,
+    slot: int | None = None,
+) -> PlaybackInfo:
+    return await playback_for_org(ctx, principal.organization_id, slot=slot)
 
 
 async def playback_for_live(ctx: AppContext, live_id: uuid.UUID) -> PlaybackInfo:

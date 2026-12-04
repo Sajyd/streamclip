@@ -19,12 +19,21 @@ function offline(message: string): LivePlayback {
 }
 
 /** Client poll endpoint — avoids Server Actions so navbar Links stay responsive. */
-export async function GET() {
+export async function GET(request: Request) {
   const token = await accessTokenForMutation();
   if (!token) {
     return NextResponse.json(offline("Session expirée"), { status: 401 });
   }
-  const result = await api<LivePlayback>("/ingest/playback", { token });
+  const slotParam = new URL(request.url).searchParams.get("slot");
+  const slot =
+    slotParam !== null && slotParam !== "" && Number.isFinite(Number(slotParam))
+      ? Number(slotParam)
+      : null;
+  const path =
+    slot !== null && slot >= 0
+      ? `/ingest/playback?slot=${encodeURIComponent(String(slot))}`
+      : "/ingest/playback";
+  const result = await api<LivePlayback>(path, { token });
   if (!result.ok) {
     return NextResponse.json(offline(result.error.message));
   }

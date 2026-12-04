@@ -495,7 +495,10 @@ export type IngestSlot = {
 };
 
 export type IngestSource = {
+  /** How many lives are currently configured. */
   slot_count: number;
+  /** Plan ceiling — add lives with + up to this. */
+  max_slots: number;
   slots: IngestSlot[];
 };
 

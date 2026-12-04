@@ -374,7 +374,16 @@ async def _provision_node(
             details["rewind_url"] = rewind_url or None
             node.details = details
         key = await ingest_service.get_active_key(session, organization_id)
-        watch_path = f"live/{key.public_id}" if key is not None and mode == "watch" else ""
+        watch_slot = int(details.get("slot") or slot or 0)
+        if key is not None and mode == "watch":
+            # Slot 0 → live/{id}; slot N → live/{id}/N so auth maps the path correctly.
+            watch_path = (
+                f"live/{key.public_id}"
+                if watch_slot <= 0
+                else f"live/{key.public_id}/{watch_slot}"
+            )
+        else:
+            watch_path = ""
         launched = await launcher.launch(
             organization_id=organization_id,
             node_name=node.name,
@@ -512,6 +521,8 @@ async def ensure_dedicated_node(
         details = _details(existing)
         details.pop("terminate_after", None)
         details.pop("starting_since", None)
+        if not isinstance(details.get("slot"), int):
+            details["slot"] = 0
         existing.details = details
         existing.status = IngestNodeStatus.READY
         await session.flush()
@@ -808,18 +819,25 @@ async def relaunch_for_watch_source(
     settings: Settings,
     *,
     organization_id: uuid.UUID,
+    slot: int | None = None,
 ) -> None:
     """Drop a warm spot so the next ensure_node boots with the new Streamlink URL.
 
     User-data (STREAM_URL / CH / MODE) is fixed at launch. Saving a watch source
     must force a relaunch or the box keeps pinging the previous channel.
+    ``slot`` limits the relaunch to one live; ``None`` relaunches every active spot.
     """
     nodes = await list_active_dedicated_nodes(session, organization_id)
     if not nodes:
         return
     launcher = get_launcher(settings)
     now = datetime.now(UTC)
+    changed = False
     for node in nodes:
+        node_slot = int(_details(node).get("slot") or 0)
+        if slot is not None and node_slot != slot:
+            continue
+        changed = True
         if node.instance_id:
             try:
                 await launcher.terminate(instance_id=node.instance_id)
@@ -838,7 +856,8 @@ async def relaunch_for_watch_source(
         details.pop("starting_since", None)
         details["watch_source_relaunch"] = now.isoformat()
         node.details = details
-    await session.flush()
+    if changed:
+        await session.flush()
 
 
 async def schedule_idle_termination(
@@ -846,17 +865,22 @@ async def schedule_idle_termination(
     *,
     organization_id: uuid.UUID,
     margin: timedelta = IDLE_TERMINATE_MARGIN,
+    slot: int | None = None,
 ) -> list[PublisherKick]:
     """After RTMP silence: terminate idle spots once `margin` has elapsed.
 
     A spot that still has an open live stays up. Newly drained spots are
     returned so the caller can kick OBS after the transaction commits.
+    ``slot`` limits idle terminate to that live's node.
     """
     busy = await open_node_ids(session, organization_id)
     when = (datetime.now(UTC) + margin).isoformat()
     kicks: list[PublisherKick] = []
     changed = False
     for node in await list_active_dedicated_nodes(session, organization_id):
+        node_slot = int(_details(node).get("slot") or 0)
+        if slot is not None and node_slot != slot:
+            continue
         if node.id in busy or node.status is IngestNodeStatus.TERMINATED:
             continue
         newly = node.status is not IngestNodeStatus.DRAINING

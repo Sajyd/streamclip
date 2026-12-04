@@ -258,9 +258,12 @@ async def ensure_dedicated_ingest_node(ctx: AppContext, task: ClaimedTask) -> No
 
     organization_id = _uuid(task, "organization_id")
     raw_session = task.payload.get("stream_session_id")
+    raw_slot = task.payload.get("slot")
     async with ctx.db.system_tx() as session:
         slot = 0
-        if raw_session:
+        if isinstance(raw_slot, int) or (isinstance(raw_slot, str) and str(raw_slot).isdigit()):
+            slot = int(raw_slot)
+        elif raw_session:
             from app.models.media import StreamSession
 
             stream = await session.get(StreamSession, _uuid(task, "stream_session_id"))

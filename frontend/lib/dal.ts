@@ -112,6 +112,7 @@ export async function getDataExports(token: string, next: string): Promise<DataE
 
 const EMPTY_SOURCE: IngestSource = {
   slot_count: 1,
+  max_slots: 1,
   slots: [
     {
       mode: "watch",

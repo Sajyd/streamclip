@@ -342,19 +342,23 @@ async def get_ingest_key(principal: CurrentPrincipal, ctx: Ctx) -> StreamKeyOut:
     return _key_out(ctx, key, instance_rtmp_url=instance_rtmp)
 
 
-def _slot_count(plan_streams: int) -> int:
+def _plan_max_slots(plan_streams: int) -> int:
     from app.services.ingest_slots import SLOT_CAP
 
     return max(1, min(SLOT_CAP, int(plan_streams or 1)))
 
 
-def _source_out(profile: dict, count: int) -> IngestSourceOut:
+def _source_out(profile: dict, max_slots: int) -> IngestSourceOut:
     from app.services.ingest_slots import pad_slots, read_slots
     from app.services.stream_source import DEFAULT_PLATFORM, PLATFORMS, slot_stream_url
 
-    rows = pad_slots(read_slots(profile), count)
+    configured = read_slots(profile)
+    # Show configured lives only (at least one empty row). Plan ceiling is max_slots.
+    count = max(1, min(max_slots, len(configured) or 1))
+    rows = pad_slots(configured, count)
     return IngestSourceOut(
         slot_count=count,
+        max_slots=max_slots,
         slots=[
             IngestSlotOut(
                 mode=row["mode"] if row["mode"] in ("rtmp", "watch") else "watch",
@@ -381,7 +385,7 @@ async def get_ingest_source(principal: CurrentPrincipal, ctx: Ctx) -> IngestSour
         row = await session.get(OrganizationSettings, principal.organization_id)
         profile = dict((row.preference_profile if row else None) or {})
         ent = await entitlements.get_entitlement(session, principal.organization_id)
-    return _source_out(profile, _slot_count(ent.plan.max_concurrent_streams))
+    return _source_out(profile, _plan_max_slots(ent.plan.max_concurrent_streams))
 
 
 @router.put("/ingest/source", response_model=IngestSourceOut)
@@ -406,10 +410,10 @@ async def update_ingest_source(
         if row is None:
             raise NotFoundError("Organisation introuvable.", code="organization_not_found")
         ent = await entitlements.get_entitlement(session, principal.organization_id)
-        count = _slot_count(ent.plan.max_concurrent_streams)
-        if len(incoming) != count:
+        max_slots = _plan_max_slots(ent.plan.max_concurrent_streams)
+        if not (1 <= len(incoming) <= max_slots):
             raise AppError(
-                f"Cette offre a {count} live(s). Indiquez un nom de chaîne pour chacun.",
+                f"Cette offre autorise entre 1 et {max_slots} live(s).",
                 code="slot_count",
             )
         saved: list[dict[str, str]] = []
@@ -487,7 +491,7 @@ async def update_ingest_source(
             kicks = list(result.pop("_kicks", []) or [])
     if kicks:
         ingest_nodes.kick_publishers(ctx.settings, kicks)
-    return _source_out({"ingest_slots": saved}, count)
+    return _source_out({"ingest_slots": saved}, max_slots)
 
 
 @router.post("/ingest/watch-sync", response_model=WatchSyncOut)
@@ -760,20 +764,29 @@ async def get_ingest_session(
 
 
 @router.get("/ingest/playback", response_model=LivePlaybackOut)
-async def get_live_playback(principal: CurrentPrincipal, ctx: Ctx) -> LivePlaybackOut:
+async def get_live_playback(
+    principal: CurrentPrincipal,
+    ctx: Ctx,
+    slot: int | None = None,
+) -> LivePlaybackOut:
     """Live preview metadata — session auth only, no OBS stream secret."""
     _require_ingest_keys()
-    info = await playback_service.playback_for_principal(ctx, principal)
+    info = await playback_service.playback_for_principal(ctx, principal, slot=slot)
     return LivePlaybackOut(**playback_service.info_to_dict(info, ctx.settings))
 
 
 @router.get("/ingest/playback/hls/{file_path:path}")
-async def proxy_live_hls(file_path: str, principal: CurrentPrincipal, ctx: Ctx) -> Response:
+async def proxy_live_hls(
+    file_path: str,
+    principal: CurrentPrincipal,
+    ctx: Ctx,
+    slot: int | None = None,
+) -> Response:
     """Authenticated HLS proxy for the org's live (session → dedicated agent)."""
     _require_ingest_keys()
     if not file_path or ".." in file_path:
         raise NotFoundError("Segment introuvable.", code="preview_not_found")
-    info = await playback_service.playback_for_principal(ctx, principal)
+    info = await playback_service.playback_for_principal(ctx, principal, slot=slot)
     body, content_type = await playback_service.proxy_hls(ctx, info, file_path=file_path)
     return Response(
         content=body,

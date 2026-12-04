@@ -111,7 +111,7 @@ def pick_slot(profile: dict[str, Any] | None, index: int) -> dict[str, str]:
 
 
 def pad_slots(slots: list[dict[str, str]], count: int) -> list[dict[str, str]]:
-    """Always show one row per live the plan allows."""
+    """Pad or trim to ``count`` configured lives (1..SLOT_CAP)."""
     count = max(1, min(SLOT_CAP, count))
     out = [dict(item) for item in slots[:count]]
     while len(out) < count:

@@ -763,9 +763,10 @@ class IngestSlotIn(ApiModel):
 
 
 class IngestSourceOut(ApiModel):
-    """One slot per simultaneous live the plan allows."""
+    """Configured lives (slots) plus the plan ceiling for adding more."""
 
     slot_count: int
+    max_slots: int
     slots: list[IngestSlotOut]
 
 

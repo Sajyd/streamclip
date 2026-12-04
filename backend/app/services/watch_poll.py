@@ -2,8 +2,11 @@
 
 Paste-time sync and the minute cron share this path:
 - ping platforms with ``live_probe`` (HTTP / public APIs only)
-- if live → ensure the dedicated spot is up
-- if offline → close watch sessions and schedule idle terminate
+- if a slot is live → ensure that slot's dedicated spot is up
+- if a slot is offline → close that slot's watch sessions and idle-terminate its spot
+
+Each configured live is independent: probes and ensure_node tasks run per slot
+so multiple lives can detect and boot at the same time.
 """
 
 from __future__ import annotations
@@ -37,35 +40,24 @@ POLL_EVERY = timedelta(minutes=2)
 MAX_ORGS_PER_TICK = 200
 
 
-def _watch_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
-    return [
-        slot
-        for slot in read_slots(profile)
-        if slot.get("mode") == "watch" and (slot.get("channel") or slot.get("stream_url"))
-    ]
+def _watch_slots(profile: dict[str, Any] | None) -> list[tuple[int, dict[str, str]]]:
+    """Indexed watch slots that have a channel or URL to probe."""
+    out: list[tuple[int, dict[str, str]]] = []
+    for index, slot in enumerate(read_slots(profile)):
+        if slot.get("mode") != "watch":
+            continue
+        if not (slot.get("channel") or slot.get("stream_url")):
+            continue
+        out.append((index, slot))
+    return out
 
 
-def _any_slot_live(slots: list[dict[str, str]]) -> bool | None:
-    """True if any watch slot is live; False if all probed offline; None if unknown."""
-    saw_false = False
-    for slot in slots:
-        result = is_live(
-            platform=slot.get("platform") or "twitch",
-            channel=slot.get("channel") or "",
-            stream_url=slot.get("stream_url") or "",
-        )
-        if result is True:
-            return True
-        if result is False:
-            saw_false = True
-        else:
-            # Ambiguous probe — do not start or stop on this pass.
-            return None
-    return False if saw_false or slots else None
-
-
-async def _has_open_session(session: AsyncSession, organization_id: uuid.UUID) -> bool:
-    return (await ingest_service.count_open_sessions(session, organization_id)) > 0
+def _probe_slot(slot: dict[str, str]) -> bool | None:
+    return is_live(
+        platform=slot.get("platform") or "twitch",
+        channel=slot.get("channel") or "",
+        stream_url=slot.get("stream_url") or "",
+    )
 
 
 async def sync_organization_watch(
@@ -76,11 +68,12 @@ async def sync_organization_watch(
     force_probe: bool = False,
     relaunch_if_starting: bool = False,
 ) -> dict[str, Any]:
-    """Ping one org's watch URLs and start/stop EC2 accordingly.
+    """Ping one org's watch URLs and start/stop each slot's EC2 independently.
 
     ``relaunch_if_starting`` is for paste/URL changes so user-data picks up the
     new STREAM_URL before boot. Background polls never relaunch a warm box.
     """
+    _ = force_probe  # callers may force; probes are always fresh here
     row = await session.get(OrganizationSettings, organization_id)
     if row is None:
         return {"status": "missing", "live": None}
@@ -89,20 +82,40 @@ async def sync_organization_watch(
     if not slots:
         return {"status": "no_watch", "live": None}
 
-    live = _any_slot_live(slots)
     now = datetime.now(UTC)
+    live_slots: list[int] = []
+    offline_slots: list[int] = []
+    unknown = False
+    for index, slot in slots:
+        result = _probe_slot(slot)
+        if result is True:
+            live_slots.append(index)
+        elif result is False:
+            offline_slots.append(index)
+        else:
+            unknown = True
+
+    any_live = bool(live_slots) or None
+    if not live_slots and offline_slots and not unknown:
+        any_live = False
+    elif unknown and not live_slots:
+        any_live = None
+
     profile["watch_polled_at"] = now.isoformat()
-    profile["watch_last_live"] = live
+    profile["watch_last_live"] = any_live
+    profile["watch_live_slots"] = live_slots
     row.preference_profile = profile
     await session.flush()
 
-    if live is None:
+    if unknown and not live_slots and not offline_slots:
         return {"status": "unknown", "live": None}
 
-    open_live = await _has_open_session(session, organization_id)
-    active_nodes = await ingest_nodes.list_active_dedicated_nodes(session, organization_id)
+    kicks: list[ingest_nodes.PublisherKick] = []
+    closed = 0
+    starting = 0
+    already = 0
 
-    if live is True:
+    if live_slots:
         try:
             await ingest_nodes.assert_can_go_live(session, organization_id)
         except PermissionDeniedError as exc:
@@ -110,41 +123,73 @@ async def sync_organization_watch(
         key = await ingest_service.get_active_key(session, organization_id)
         if key is None:
             return {"status": "no_key", "live": True}
-        if relaunch_if_starting and active_nodes:
-            await ingest_nodes.relaunch_for_watch_source(
-                session, settings, organization_id=organization_id
-            )
-        await enqueue(
-            session,
-            "ingest.ensure_node",
-            {"organization_id": str(organization_id)},
-            queue="ingest",
-            organization_id=organization_id,
-            idempotency_key=f"ensure-node-watch:{organization_id}:{now.strftime('%Y%m%d%H%M')}",
-        )
-        return {"status": "starting" if not open_live else "already_live", "live": True}
 
-    # Offline: end watch-driven lives and let idle terminate reclaim the spot.
-    kicks: list[ingest_nodes.PublisherKick] = []
-    closed = 0
-    if open_live:
-        key = await ingest_service.get_active_key(session, organization_id)
+        if relaunch_if_starting:
+            for index in live_slots:
+                await ingest_nodes.relaunch_for_watch_source(
+                    session, settings, organization_id=organization_id, slot=index
+                )
+
+        minute = now.strftime("%Y%m%d%H%M")
+        for index in live_slots:
+            open_for_slot = await ingest_service.count_open_sessions(
+                session, organization_id, slot=index
+            )
+            await enqueue(
+                session,
+                "ingest.ensure_node",
+                {"organization_id": str(organization_id), "slot": index},
+                queue="ingest",
+                organization_id=organization_id,
+                idempotency_key=f"ensure-node-watch:{organization_id}:{index}:{minute}",
+            )
+            if open_for_slot:
+                already += 1
+            else:
+                starting += 1
+
+    key = await ingest_service.get_active_key(session, organization_id)
+    for index in offline_slots:
         if key is not None:
             ended = await ingest_service.close_open_sessions(
                 session,
                 organization_id=organization_id,
                 stream_key_id=key.id,
                 reason=StreamEndReason.SIGNAL_LOST,
+                slot=index,
             )
-            closed = len(ended)
-        kicks = await ingest_nodes.schedule_idle_termination(
-            session, organization_id=organization_id, margin=timedelta(minutes=1)
+            closed += len(ended)
+        kicks.extend(
+            await ingest_nodes.schedule_idle_termination(
+                session,
+                organization_id=organization_id,
+                margin=timedelta(minutes=1) if closed else timedelta(seconds=30),
+                slot=index,
+            )
         )
-    elif active_nodes:
-        # Spot warm but never published (streamer never came online / already left).
-        kicks = await ingest_nodes.schedule_idle_termination(
-            session, organization_id=organization_id, margin=timedelta(seconds=30)
-        )
+
+    if live_slots:
+        status = "starting" if starting else "already_live"
+        return {
+            "status": status,
+            "live": True,
+            "live_slots": live_slots,
+            "starting": starting,
+            "already_live": already,
+            "closed": closed,
+            "kicks": len(kicks),
+            "_kicks": kicks,
+        }
+
+    if unknown:
+        return {
+            "status": "unknown",
+            "live": None,
+            "closed": closed,
+            "kicks": len(kicks),
+            "_kicks": kicks,
+        }
+
     return {
         "status": "stopped" if closed or kicks else "idle",
         "live": False,

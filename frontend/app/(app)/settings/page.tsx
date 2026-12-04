@@ -45,6 +45,7 @@ async function Settings() {
       ? getIngestSource(token, PATH)
       : Promise.resolve({
           slot_count: 1,
+          max_slots: 1,
           slots: [
             {
               mode: "watch" as const,

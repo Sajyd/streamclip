@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 
 import { saveIngestSourceAction } from "@/app/actions/ingest";
+import { LiveSlotPanel, LiveSlotTabs } from "@/components/app/live-slot-tabs";
 import { buttonClasses } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
 import { idleState } from "@/lib/form-state";
@@ -32,30 +33,76 @@ function externalHref(url: string): string | null {
   return null;
 }
 
-/** Home control: every plan live stacked — paste URL → Valider, then large link + edit. */
-export function DashboardLiveUrl({ source }: { source: IngestSource }) {
+function emptySlot(): IngestSource["slots"][number] {
+  return {
+    mode: "watch",
+    platform: "twitch",
+    channel: "",
+    stream_url: "",
+    channel_error: "",
+    chat_error: "",
+  };
+}
+
+/** Home control: tabbed lives — paste URL → Valider, + to add up to plan max. */
+export function DashboardLiveUrl({
+  source,
+  activeSlot = 0,
+  onActiveSlotChange,
+}: {
+  source: IngestSource;
+  activeSlot?: number;
+  onActiveSlotChange?: (index: number) => void;
+}) {
   const router = useRouter();
-  const inputRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const savedUrls = source.slots.map((slot) => slotUrl(slot));
-  const [values, setValues] = useState(savedUrls);
-  const [editing, setEditing] = useState(() => savedUrls.map((url) => !url));
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const maxSlots = Math.max(1, source.max_slots || source.slot_count || 1);
+  const [slots, setSlots] = useState(() =>
+    source.slots.length ? source.slots.map((slot) => ({ ...slot })) : [emptySlot()],
+  );
+  const [values, setValues] = useState(() => slots.map((slot) => slotUrl(slot)));
+  const [editing, setEditing] = useState(() => slots.map((slot) => !slotUrl(slot)));
+  const [active, setActive] = useState(() =>
+    Math.min(Math.max(0, activeSlot), Math.max(0, slots.length - 1)),
+  );
   const [pending, startTransition] = useTransition();
-  const multi = source.slot_count > 1;
+  const multi = maxSlots > 1;
 
   useEffect(() => {
-    setValues(savedUrls);
-    setEditing(savedUrls.map((url) => !url));
+    const next = source.slots.length ? source.slots.map((slot) => ({ ...slot })) : [emptySlot()];
+    setSlots(next);
+    setValues(next.map((slot) => slotUrl(slot)));
+    setEditing(next.map((slot) => !slotUrl(slot)));
+    setActive((current) => Math.min(current, Math.max(0, next.length - 1)));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset when server slots change
-  }, [savedUrls.join("\0")]);
+  }, [source.slots.map((slot) => `${slot.mode}:${slot.platform}:${slotUrl(slot)}`).join("\0"), source.max_slots]);
 
   useEffect(() => {
-    const index = editing.findIndex(Boolean);
-    if (index >= 0) inputRefs.current[index]?.focus();
-  }, [editing]);
+    onActiveSlotChange?.(active);
+  }, [active, onActiveSlotChange]);
+
+  useEffect(() => {
+    if (editing[active]) inputRef.current?.focus();
+  }, [active, editing]);
+
+  function selectSlot(index: number) {
+    setActive(index);
+    onActiveSlotChange?.(index);
+  }
+
+  function addSlot() {
+    if (slots.length >= maxSlots) return;
+    setSlots((current) => [...current, emptySlot()]);
+    setValues((current) => [...current, ""]);
+    setEditing((current) => [...current, true]);
+    const next = slots.length;
+    setActive(next);
+    onActiveSlotChange?.(next);
+  }
 
   function submit() {
     const trimmed = values.map((value) => value.trim());
-    for (let index = 0; index < source.slot_count; index += 1) {
+    for (let index = 0; index < slots.length; index += 1) {
       if (trimmed[index]!.length < 2) {
         toast(
           multi
@@ -63,13 +110,14 @@ export function DashboardLiveUrl({ source }: { source: IngestSource }) {
             : "Collez l’URL du live ou un pseudo.",
           "error",
         );
+        setActive(index);
         setEditing((current) => current.map((_, i) => i === index || current[i]!));
         return;
       }
     }
 
     const parsedSlots = trimmed.map((value, index) => {
-      const fallback = source.slots[index]?.platform ?? "twitch";
+      const fallback = slots[index]?.platform ?? "twitch";
       return parseLiveInput(value, fallback);
     });
     const invalid = parsedSlots.findIndex((parsed) => !parsed);
@@ -80,13 +128,14 @@ export function DashboardLiveUrl({ source }: { source: IngestSource }) {
           : "URL ou nom de live invalide (Twitch, YouTube, Kick, TikTok).",
         "error",
       );
+      setActive(invalid);
       return;
     }
 
     const data = new FormData();
-    data.set("slot_count", String(source.slot_count));
+    data.set("slot_count", String(slots.length));
     parsedSlots.forEach((parsed, index) => {
-      const slot = source.slots[index];
+      const slot = slots[index];
       data.set(`mode_${index}`, slot?.mode || "watch");
       data.set(`platform_${index}`, parsed!.platform);
       data.set(`channel_${index}`, trimmed[index]!);
@@ -127,87 +176,77 @@ export function DashboardLiveUrl({ source }: { source: IngestSource }) {
     });
   }
 
+  const index = Math.min(active, Math.max(0, slots.length - 1));
+  const slot = slots[index] ?? emptySlot();
+  const savedUrl = slotUrl(slot);
+  const value = values[index] ?? "";
+  const isEditing = editing[index] ?? !savedUrl;
+  const href = externalHref(savedUrl);
+  const platform =
+    detectPlatformFromInput(isEditing ? value : savedUrl) ?? slot.platform ?? null;
+
   return (
     <div className="space-y-3">
-      {source.slots.map((slot, index) => {
-        const savedUrl = savedUrls[index] ?? "";
-        const value = values[index] ?? "";
-        const isEditing = editing[index] ?? !savedUrl;
-        const href = externalHref(savedUrl);
-        const platform =
-          detectPlatformFromInput(isEditing ? value : savedUrl) ?? slot.platform ?? null;
+      <LiveSlotTabs
+        count={slots.length}
+        maxSlots={maxSlots}
+        active={index}
+        onSelect={selectSlot}
+        onAdd={multi ? addSlot : undefined}
+      />
 
-        if (!isEditing && savedUrl) {
-          return (
-            <div
-              key={index}
-              className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 sm:px-5"
-            >
-              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
-                {multi ? (
-                  <span className="shrink-0 text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-                    Live {index + 1}
-                  </span>
-                ) : null}
-                {platform ? (
-                  <span className="shrink-0 rounded-lg bg-white/5 px-2 py-1 text-xs font-medium text-ink-300">
-                    {PLATFORM_LABELS[platform]}
-                  </span>
-                ) : null}
-                {href ? (
-                  <a
-                    href={href}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="min-w-0 flex-1 truncate text-2xl font-semibold tracking-tight text-brand-300 hover:text-brand-200 hover:underline"
-                    title={savedUrl}
-                  >
-                    {savedUrl}
-                  </a>
-                ) : (
-                  <span
-                    className="min-w-0 flex-1 truncate text-2xl font-semibold tracking-tight text-white"
-                    title={savedUrl}
-                  >
-                    {savedUrl}
-                  </span>
-                )}
-              </div>
-              <button
-                type="button"
-                className={buttonClasses({ variant: "secondary", size: "sm" })}
-                onClick={() => {
-                  setValues((current) =>
-                    current.map((item, i) => (i === index ? savedUrl : item)),
-                  );
-                  setEditing((current) => current.map((item, i) => (i === index ? true : item)));
-                }}
-              >
-                Modifier
-              </button>
+      <LiveSlotPanel>
+        {!isEditing && savedUrl ? (
+          <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 sm:px-5">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2.5">
+              {platform ? (
+                <span className="shrink-0 rounded-lg bg-white/5 px-2 py-1 text-xs font-medium text-ink-300">
+                  {PLATFORM_LABELS[platform]}
+                </span>
+              ) : null}
+              {href ? (
+                <a
+                  href={href}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="min-w-0 flex-1 truncate text-2xl font-semibold tracking-tight text-brand-300 hover:text-brand-200 hover:underline"
+                  title={savedUrl}
+                >
+                  {savedUrl}
+                </a>
+              ) : (
+                <span
+                  className="min-w-0 flex-1 truncate text-2xl font-semibold tracking-tight text-white"
+                  title={savedUrl}
+                >
+                  {savedUrl}
+                </span>
+              )}
             </div>
-          );
-        }
-
-        return (
+            <button
+              type="button"
+              className={buttonClasses({ variant: "secondary", size: "sm" })}
+              onClick={() => {
+                setValues((current) =>
+                  current.map((item, i) => (i === index ? savedUrl : item)),
+                );
+                setEditing((current) => current.map((item, i) => (i === index ? true : item)));
+              }}
+            >
+              Modifier
+            </button>
+          </div>
+        ) : (
           <form
-            key={index}
             className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 sm:px-5"
             onSubmit={(event) => {
               event.preventDefault();
               submit();
             }}
           >
-            {multi ? (
-              <p className="mb-2 text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-                Live {index + 1}
-              </p>
-            ) : null}
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
               <input
-                ref={(node) => {
-                  inputRefs.current[index] = node;
-                }}
+                ref={inputRef}
                 value={value}
                 onChange={(event) => {
                   const next = event.target.value;
@@ -252,8 +291,8 @@ export function DashboardLiveUrl({ source }: { source: IngestSource }) {
               </div>
             </div>
           </form>
-        );
-      })}
+        )}
+      </LiveSlotPanel>
     </div>
   );
 }

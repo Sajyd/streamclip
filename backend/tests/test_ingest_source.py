@@ -20,6 +20,7 @@ async def test_ingest_source_defaults_to_one_watch_slot(client: httpx.AsyncClien
     assert current.status_code == 200, current.text
     assert current.json() == {
         "slot_count": 1,
+        "max_slots": 1,
         "slots": [
             {
                 "mode": "watch",
@@ -127,6 +128,16 @@ async def test_two_live_plan_stores_two_channels(
 
 async def _two_slots(client: httpx.AsyncClient) -> None:
     account = await register(client)
+    # Plan allows 2 — start with one live, then grow to two.
+    one = await client.put(
+        f"{API}/ingest/source",
+        headers=account.headers,
+        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": "onlyone"}]},
+    )
+    assert one.status_code == 200, one.text
+    assert one.json()["slot_count"] == 1
+    assert one.json()["max_slots"] == 2
+
     saved = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
@@ -140,6 +151,7 @@ async def _two_slots(client: httpx.AsyncClient) -> None:
     assert saved.status_code == 200, saved.text
     body = saved.json()
     assert body["slot_count"] == 2
+    assert body["max_slots"] == 2
     assert [slot["channel"] for slot in body["slots"]] == ["foo_bar", "OtherChan"]
     assert [slot["mode"] for slot in body["slots"]] == ["watch", "rtmp"]
     assert [slot["platform"] for slot in body["slots"]] == ["twitch", "youtube"]
@@ -147,7 +159,13 @@ async def _two_slots(client: httpx.AsyncClient) -> None:
     refused = await client.put(
         f"{API}/ingest/source",
         headers=account.headers,
-        json={"slots": [{"mode": "watch", "platform": "twitch", "channel": "onlyone"}]},
+        json={
+            "slots": [
+                {"mode": "watch", "platform": "twitch", "channel": "a"},
+                {"mode": "watch", "platform": "twitch", "channel": "b"},
+                {"mode": "watch", "platform": "twitch", "channel": "c"},
+            ]
+        },
     )
     assert refused.status_code == 400
     assert error_code(refused) == "slot_count"

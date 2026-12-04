@@ -4,13 +4,10 @@ import { Suspense } from "react";
 import { resendVerificationAction } from "@/app/actions/auth";
 import { highlightMediaUrlAction } from "@/app/actions/highlights";
 import { PlanSummary } from "@/components/app/billing-widgets";
-import { DashboardLiveUrl } from "@/components/app/dashboard-live-url";
-import { LiveDetector } from "@/components/app/live-detector";
-import { LiveMonitor } from "@/components/app/live-monitor";
+import { DashboardLives } from "@/components/app/dashboard-lives";
 import { LiveNotifications } from "@/components/app/live-notifications";
 import { LiveQuota } from "@/components/app/live-quota";
 import { RecentHighlights } from "@/components/app/recent-highlights";
-import { WatchStarter } from "@/components/app/watch-starter";
 import { ButtonLink } from "@/components/ui/button";
 import { Form, SubmitButton } from "@/components/ui/form";
 import { ToastOnMount } from "@/components/ui/toast";
@@ -89,16 +86,6 @@ async function Dashboard() {
         </div>
       </div>
 
-      {ingestSource ? <DashboardLiveUrl source={ingestSource} /> : null}
-
-      {ingestSource?.slots.some((slot) => slot.mode === "watch" && (slot.channel || slot.stream_url)) ? (
-        <WatchStarter enabled />
-      ) : null}
-
-      {capabilities.ingest_keys ? (
-        <LiveDetector sessions={ingestSessions} persistDetection={false} />
-      ) : null}
-
       {overview.payment_failed ? (
         <ToastOnMount
           tone="error"
@@ -120,22 +107,26 @@ async function Dashboard() {
         </Notice>
       ) : null}
 
-      <div className="grid items-stretch gap-5 lg:grid-cols-2">
-        {capabilities.ingest_keys ? (
-          <LiveMonitor
-            initialPlayback={playback}
-            hlsBase="/live/stream"
-            playerOnly
-          />
-        ) : (
+      {capabilities.ingest_keys ? (
+        <DashboardLives
+          source={ingestSource}
+          sessions={ingestSessions}
+          playback={playback}
+        >
+          <LiveQuota overview={overview} timeZone={timeZone} />
+          <LiveNotifications notifications={notifications} timeZone={timeZone} />
+          <PlanSummary overview={overview} timeZone={timeZone} />
+        </DashboardLives>
+      ) : (
+        <div className="grid items-stretch gap-5 lg:grid-cols-2">
           <div className="flex min-h-[22rem] items-center justify-center rounded-2xl border border-white/10 bg-ink-950 px-6 text-center text-sm text-ink-400">
             Aperçu live indisponible
           </div>
-        )}
-        <LiveQuota overview={overview} timeZone={timeZone} />
-        <LiveNotifications notifications={notifications} timeZone={timeZone} />
-        <PlanSummary overview={overview} timeZone={timeZone} />
-      </div>
+          <LiveQuota overview={overview} timeZone={timeZone} />
+          <LiveNotifications notifications={notifications} timeZone={timeZone} />
+          <PlanSummary overview={overview} timeZone={timeZone} />
+        </div>
+      )}
 
       <RecentHighlights
         highlights={highlights}
