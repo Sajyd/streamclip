@@ -860,6 +860,7 @@ async def mediamtx_auth(body: IngestAuthHookRequest, request: Request, ctx: Ctx)
             organization_id=key.organization_id,
             node_id=node.id if node is not None else None,
         )
+        await ingest_nodes.touch_heartbeat(session, node)
         from app.services.ingest_slots import slot_from_path
 
         live_slot = slot_from_path(body.path)
@@ -1138,6 +1139,7 @@ async def mediamtx_event(
             return IngestEventHookOut(message="ignored")
         caller = _caller_ip(request)
         node = await ingest_nodes.find_node_by_hostname(session, caller)
+        await ingest_nodes.touch_heartbeat(session, node)
         stream_query = (
             select(StreamSession)
             .where(
@@ -1365,6 +1367,11 @@ async def segment_gate(
             from app.services import entitlements
             from app.services.ingest_slots import slot_from_path
 
+            # Segment loop polls prove the current spot is alive (match by IP so
+            # leaked predecessor boxes cannot keep a new row forever healthy).
+            caller = _caller_ip(request)
+            node = await ingest_nodes.find_node_by_hostname(session, caller)
+            await ingest_nodes.touch_heartbeat(session, node)
             ent = await entitlements.get_entitlement(session, key.organization_id)
             remaining = ent.quota.remaining_ms
             if ent.quota.exhausted or remaining <= 0:
@@ -1396,6 +1403,18 @@ async def segment_gate(
                     await ingest_nodes.cancel_idle_termination(
                         session, organization_id=key.organization_id
                     )
+                    # Watch/VOD can buffer several minutes before the first
+                    # 5‑min cut. Without a liveness touch here, close_stale_sessions
+                    # (12 min) ends the live while the recorder is still waiting,
+                    # after which every gate poll returns stop and no highlight
+                    # can ever land. Only extend before any media is billed —
+                    # once segments flow, their events own last_media_at.
+                    if (
+                        node is not None
+                        and (stream.media_duration_ms or 0) <= 0
+                        and (stream.processed_ms or 0) <= 0
+                    ):
+                        stream.last_media_at = datetime.now(UTC)
                     await asr_spot.reconcile(session, ctx.settings)
                     result = SegmentGateOut(stop=False, record_seconds=min(300, remaining // 1000))
     ingest_nodes.kick_publishers(ctx.settings, kicks)

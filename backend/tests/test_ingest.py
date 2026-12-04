@@ -116,6 +116,147 @@ async def test_relay_target_starts_unique_dedicated_spot(
     assert other_host != host
 
 
+async def test_segment_gate_refreshes_spot_heartbeat(
+    client: httpx.AsyncClient, ctx: AppContext
+) -> None:
+    """Recorder polls must keep READY from looking stale after 10 minutes."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.models.media import IngestNode
+    from app.services import ingest_nodes
+
+    account = await register(client, email="ingest-gate-hb@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id, _, secret = issued["stream_key"].partition("/")
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+    path = f"live/{public_id}"
+
+    assert (
+        await client.post(
+            f"{API}/ingest/hooks/auth",
+            json={"action": "publish", "path": path, "protocol": "rtmp", "password": secret},
+            headers=hook,
+        )
+    ).status_code == 200
+
+    spot_ip = "203.0.113.77"
+    async with ctx.db.system_tx() as session:
+        node = (
+            await session.execute(
+                select(IngestNode).where(IngestNode.name == f"dedicated-{account.organization_id}")
+            )
+        ).scalar_one()
+        # Middleware only trusts IP literals in X-Forwarded-For.
+        stale = datetime.now(UTC) - timedelta(minutes=9)
+        node.public_hostname = spot_ip
+        node.last_heartbeat_at = stale
+        node.launched_at = stale
+        await session.flush()
+
+    gate = await client.get(
+        f"{API}/ingest/hooks/segment-gate",
+        params={"path": path},
+        headers={**hook, "x-forwarded-for": spot_ip},
+    )
+    assert gate.status_code == 200, gate.text
+    assert gate.json()["stop"] is False
+
+    async with ctx.db.system_tx() as session:
+        node = (
+            await session.execute(
+                select(IngestNode).where(IngestNode.name == f"dedicated-{account.organization_id}")
+            )
+        ).scalar_one()
+        assert node.last_heartbeat_at is not None
+        assert node.last_heartbeat_at > stale
+        assert not ingest_nodes._ready_is_stale(node, now=datetime.now(UTC))
+        from app.models.media import StreamSession
+
+        live = (
+            await session.execute(
+                select(StreamSession)
+                .where(StreamSession.organization_id == account.organization_id)
+                .order_by(StreamSession.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one()
+        # First-cut grace: gate must refresh last_media_at before any segment.
+        assert live.last_media_at is not None
+        assert live.last_media_at > stale
+
+
+async def test_stale_ready_relaunch_terminates_previous_instance(
+    client: httpx.AsyncClient, ctx: AppContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A READY row past the heartbeat window must kill the old EC2 before relaunch."""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import select
+
+    from app.models.enums import IngestNodeStatus
+    from app.models.media import IngestNode
+    from app.services import ingest_nodes
+    from app.services.ingest_launcher import get_launcher
+
+    killed: list[str] = []
+    account = await register(client, email="ingest-stale-kill@example.com")
+    issued = (await client.post(f"{API}/ingest/key", json={}, headers=account.headers)).json()
+    public_id = issued["public_id"]
+    hook = {"x-streamclip-ingest-secret": HOOK_SECRET}
+
+    first = await client.get(
+        f"{API}/ingest/hooks/relay-target",
+        params={"path": f"live/{public_id}/sc_live_a"},
+        headers=hook,
+    )
+    assert first.status_code == 200
+
+    async with ctx.db.system_tx() as session:
+        node = (
+            await session.execute(
+                select(IngestNode).where(IngestNode.name == f"dedicated-{account.organization_id}")
+            )
+        ).scalar_one()
+        old_instance = node.instance_id
+        assert old_instance
+        node.status = IngestNodeStatus.READY
+        node.last_heartbeat_at = datetime.now(UTC) - timedelta(minutes=11)
+        node.launched_at = datetime.now(UTC) - timedelta(minutes=11)
+        await session.flush()
+
+    launcher = get_launcher(ctx.settings)
+    real_terminate = launcher.terminate
+
+    async def tracking_terminate(*, instance_id: str):
+        killed.append(instance_id)
+        return await real_terminate(instance_id=instance_id)
+
+    monkeypatch.setattr(launcher, "terminate", tracking_terminate)
+
+    again = await client.get(
+        f"{API}/ingest/hooks/relay-target",
+        params={"path": f"live/{public_id}/sc_live_b"},
+        headers=hook,
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["status"] == "ready"
+    assert old_instance in killed
+
+    async with ctx.db.system_tx() as session:
+        node = (
+            await session.execute(
+                select(IngestNode).where(IngestNode.name == f"dedicated-{account.organization_id}")
+            )
+        ).scalar_one()
+        assert node.status is IngestNodeStatus.READY
+        # FakeSpotLauncher reuses a deterministic instance id per node name; the
+        # important part is that terminate ran before provision.
+        assert node.instance_id == old_instance
+        assert not ingest_nodes._ready_is_stale(node, now=datetime.now(UTC))
+
+
 async def test_relay_relaunches_spot_after_idle_terminate(
     client: httpx.AsyncClient, ctx: AppContext
 ) -> None:

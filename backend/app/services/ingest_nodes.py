@@ -188,6 +188,21 @@ async def find_node_by_hostname(session: AsyncSession, host: str | None) -> Inge
     ).scalar_one_or_none()
 
 
+async def touch_heartbeat(session: AsyncSession, node: IngestNode | None) -> None:
+    """Recorder / auth traffic proves the spot is alive — keep READY from going stale.
+
+    ``mark_node_ready`` is never called by the agent today; without this, a healthy
+    box is replaced every ``READY_HEARTBEAT_STALE_AFTER`` and never finishes a
+    5‑minute segment (especially watch/VOD which buffers before the first cut).
+    """
+    if node is None:
+        return
+    node.last_heartbeat_at = datetime.now(UTC)
+    if node.status is IngestNodeStatus.DRAINING:
+        node.status = IngestNodeStatus.READY
+    await session.flush()
+
+
 async def preferred_ready_node(
     session: AsyncSession, organization_id: uuid.UUID
 ) -> IngestNode | None:
@@ -524,13 +539,10 @@ async def ensure_dedicated_node(
         )
         session.add(node)
     else:
-        # Relaunch: clear previous instance so a new spot is provisioned.
-        if node.instance_id and node.status in (
-            IngestNodeStatus.TERMINATED,
-            IngestNodeStatus.LOST,
-            IngestNodeStatus.STARTING,
-        ):
-            # Best-effort: previous instance may already be gone.
+        # Relaunch: always kill the previous spot first. Stale READY used to skip
+        # terminate (only TERMINATED/LOST/STARTING were covered), leaking zombies
+        # that keep polling segment-gate while a new IP is launched.
+        if node.instance_id:
             try:
                 await get_launcher(settings).terminate(instance_id=node.instance_id)
             except Exception as exc:  # noqa: BLE001
