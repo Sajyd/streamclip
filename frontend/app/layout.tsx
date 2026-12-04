@@ -1,10 +1,10 @@
 import type { Metadata, Viewport } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
-import { NextIntlClientProvider } from "next-intl";
-import { getLocale, getMessages, getTranslations } from "next-intl/server";
+import { getTranslations } from "next-intl/server";
+import { Suspense } from "react";
 
-import { Toaster } from "@/components/ui/toast";
-import type { Locale } from "@/i18n/config";
+import { IntlShell, IntlShellFallback } from "@/components/intl-shell";
+import { defaultLocale } from "@/i18n/config";
 
 import "./globals.css";
 
@@ -12,8 +12,9 @@ const geistSans = Geist({ variable: "--font-geist-sans", subsets: ["latin"] });
 const geistMono = Geist_Mono({ variable: "--font-geist-mono", subsets: ["latin"] });
 
 export async function generateMetadata(): Promise<Metadata> {
-  const t = await getTranslations("metadata");
-  const locale = (await getLocale()) as Locale;
+  // Pass an explicit locale so metadata does not read cookies()/headers()
+  // during the static generation pass.
+  const t = await getTranslations({ locale: defaultLocale, namespace: "metadata" });
   return {
     metadataBase: new URL(process.env.PUBLIC_APP_URL ?? "http://localhost:3000"),
     title: { default: t("titleDefault"), template: "%s · STREAMCLIP" },
@@ -21,7 +22,7 @@ export async function generateMetadata(): Promise<Metadata> {
     applicationName: "STREAMCLIP",
     openGraph: {
       type: "website",
-      locale: locale === "en" ? "en_US" : "fr_FR",
+      locale: "fr_FR",
       siteName: "STREAMCLIP",
       title: t("titleDefault"),
       description: t("description"),
@@ -34,22 +35,25 @@ export const viewport: Viewport = {
   colorScheme: "dark",
 };
 
-export default async function RootLayout({ children }: LayoutProps<"/">) {
-  const locale = (await getLocale()) as Locale;
-  const messages = await getMessages();
-
+export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html
-      lang={locale}
+      lang={defaultLocale}
       // Smooth scrolling is for in-page anchors, not for route changes.
       data-scroll-behavior="smooth"
       className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      suppressHydrationWarning
     >
       <body className="flex min-h-full flex-col">
-        <NextIntlClientProvider locale={locale} messages={messages}>
-          {children}
-          <Toaster />
-        </NextIntlClientProvider>
+        {/*
+          next-intl resolves the locale from cookies()/headers(). With
+          cacheComponents that access must be under Suspense so routes can
+          still emit a static shell. The fallback must not render `children`
+          (those pages also call getTranslations).
+        */}
+        <Suspense fallback={<IntlShellFallback />}>
+          <IntlShell>{children}</IntlShell>
+        </Suspense>
       </body>
     </html>
   );

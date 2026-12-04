@@ -6,21 +6,19 @@ import { Suspense } from "react";
 import { registerAction } from "@/app/actions/auth";
 import { RedirectIfSignedIn } from "@/components/auth/auth-helpers";
 import { Checkbox, Field, Form, SubmitButton } from "@/components/ui/form";
+import { defaultLocale } from "@/i18n/config";
 import { PASSWORD_MIN_LENGTH } from "@/lib/constants";
 
 export async function generateMetadata(): Promise<Metadata> {
-  const t = await getTranslations("auth");
+  const t = await getTranslations({ locale: defaultLocale, namespace: "auth" });
   return { title: t("registerTitle") };
 }
 
-export default async function RegisterPage() {
+async function RegisterForm() {
   const t = await getTranslations("auth");
 
   return (
     <>
-      <Suspense fallback={null}>
-        <RedirectIfSignedIn />
-      </Suspense>
       <h1 className="text-2xl font-semibold tracking-tight text-white">{t("registerTitle")}</h1>
       <p className="mt-2 mb-6 text-sm text-ink-300">{t("registerSubtitle")}</p>
       <Form action={registerAction}>
@@ -62,6 +60,21 @@ export default async function RegisterPage() {
           {t("signInLink")}
         </Link>
       </p>
+    </>
+  );
+}
+
+export default function RegisterPage() {
+  return (
+    <>
+      <Suspense fallback={null}>
+        <RedirectIfSignedIn />
+      </Suspense>
+      <Suspense
+        fallback={<div className="h-64 animate-pulse rounded-xl bg-white/5" aria-hidden />}
+      >
+        <RegisterForm />
+      </Suspense>
     </>
   );
 }
