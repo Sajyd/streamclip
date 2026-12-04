@@ -31,10 +31,13 @@ USER_DATA_GZIP_LIMIT = 16384
 # Keep this tiny — every byte counts against EC2's 16 KiB gzip user-data cap.
 _PACKED_SYSTEM_PROMPT = (
     # Keep this short — AFK + facecam rules must fit the 16 KiB gzip cap.
-    'SYSTEM_PROMPT="""5m motion;no AFK.cam xy anywhere:'
-    '{"camera":{"detected":true,"x":1400,"y":480},'
-    '"moments":[{"start_ms":0,"end_ms":60000,"score":1,"title":"t",'
-    '"description":"d","hashtags":["t"],"category":"c"}]}"""\n'
+    # Sample xy is (1,1) on purpose: Luna used to echo (1400,480) and crop
+    # gameplay into the facecam pane. onbox/_parse_camera rejects (1,1).
+    'SYSTEM_PROMPT="""5m 60s. Motion only;no AFK. Webcam overlay: measure '
+    "exact center xy on 1920x1080 from frames; NEVER echo sample coords. JSON:"
+    '{"camera":{"detected":true,"x":1,"y":1},'
+    '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t",'
+    '"description":"#t","hashtags":["#t"],"category":"c"}]}"""\n'
 )
 _DEFAULT_BEDROCK_MODEL = "global.openai.gpt-6-luna"
 

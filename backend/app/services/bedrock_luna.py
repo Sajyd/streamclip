@@ -84,10 +84,11 @@ Règles strictes:
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
   Localise le cadre facecam où qu'il soit (coin, centre-droit…). Si visible,
-  camera.detected=true et (x,y)=centre exact du cadre sur 1920x1080. Sinon detected=false.
+  camera.detected=true et (x,y)=centre exact du cadre sur 1920x1080 mesuré sur
+  les frames. Ne copie JAMAIS les coordonnées d'exemple du schéma. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
-  "camera": {"detected": true, "x": 1400, "y": 480},
+  "camera": {"detected": true, "x": 1, "y": 1},
   "moments": [
     {
       "start_ms": 0,
@@ -98,7 +99,7 @@ Règles strictes:
       "hashtags": ["#tag"],
       "category": "punchline",
       "words": [{"text":"mot","start_ms":0,"end_ms":200}],
-      "camera": {"detected": true, "x": 1400, "y": 480}
+      "camera": {"detected": true, "x": 1, "y": 1}
     }
   ]
 }
@@ -122,11 +123,14 @@ def _clamp_moment(raw: dict[str, Any]) -> ViralMoment | None:
     if MIN_MOMENT_MS <= (end - start) < TARGET_MOMENT_MS:
         end = min(start + TARGET_MOMENT_MS, 300_000)
     cam_raw = raw.get("camera") or {}
-    camera = CameraBox(
-        detected=bool(cam_raw.get("detected")),
-        x=max(0, min(1919, int(cam_raw.get("x") or 960))),
-        y=max(0, min(1079, int(cam_raw.get("y") or 200))),
-    )
+    cam_x = max(0, min(1919, int(cam_raw.get("x") or 960)))
+    cam_y = max(0, min(1079, int(cam_raw.get("y") or 200)))
+    cam_detected = bool(cam_raw.get("detected"))
+    # Reject prompt-schema echoes (packed sample was 1400,480 → gameplay crop).
+    if cam_detected and (cam_x, cam_y) in {(1, 1), (1400, 480)}:
+        cam_detected = False
+        cam_x, cam_y = 960, 200
+    camera = CameraBox(detected=cam_detected, x=cam_x, y=cam_y)
     words = []
     for w in raw.get("words") or []:
         try:
@@ -260,11 +264,14 @@ class BedrockLuna:
         raw_items = payload.get("moments") or []
         moments: list[ViralMoment] = []
         dropped = 0
-        segment_camera = CameraBox(
-            detected=bool((payload.get("camera") or {}).get("detected")),
-            x=max(0, min(1919, int((payload.get("camera") or {}).get("x") or 960))),
-            y=max(0, min(1079, int((payload.get("camera") or {}).get("y") or 200))),
-        )
+        seg_raw = payload.get("camera") or {}
+        seg_x = max(0, min(1919, int(seg_raw.get("x") or 960)))
+        seg_y = max(0, min(1079, int(seg_raw.get("y") or 200)))
+        seg_detected = bool(seg_raw.get("detected"))
+        if seg_detected and (seg_x, seg_y) in {(1, 1), (1400, 480)}:
+            seg_detected = False
+            seg_x, seg_y = 960, 200
+        segment_camera = CameraBox(detected=seg_detected, x=seg_x, y=seg_y)
         for item in raw_items:
             if not isinstance(item, dict):
                 dropped += 1

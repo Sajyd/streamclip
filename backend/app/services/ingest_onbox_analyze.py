@@ -65,10 +65,11 @@ Règles strictes:
 - Ne renvoie PAS de words dans les moments (les timings ASR sont déjà fournis).
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
   Localise le cadre facecam où qu'il soit (coin, centre-droit…). Si visible,
-  camera.detected=true et (x,y)=centre exact du cadre sur 1920x1080. Sinon detected=false.
+  camera.detected=true et (x,y)=centre exact du cadre sur 1920x1080 mesuré sur
+  les frames. Ne copie JAMAIS les coordonnées d'exemple du schéma. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
-  "camera": {"detected": true, "x": 1400, "y": 480},
+  "camera": {"detected": true, "x": 1, "y": 1},
   "moments": [
     {
       "start_ms": 0,
@@ -78,7 +79,7 @@ Règles strictes:
       "description": "... #tag",
       "hashtags": ["#tag"],
       "category": "punchline",
-      "camera": {"detected": true, "x": 1400, "y": 480}
+      "camera": {"detected": true, "x": 1, "y": 1}
     }
   ]
 }
@@ -482,13 +483,19 @@ def transcribe(audio: bytes, storage_key: str = "") -> tuple[str, list[dict[str,
     return "", []
 
 
+# Prompt-schema samples Luna must not echo (see spike_signals._CAMERA_PROMPT_ECHO).
+_CAMERA_PROMPT_ECHO = frozenset({(1, 1), (1400, 480)})
+
+
 def _parse_camera(raw: Any) -> dict[str, Any]:
     cam = raw if isinstance(raw, dict) else {}
-    return {
-        "detected": bool(cam.get("detected")),
-        "x": max(0, min(1919, int(cam.get("x") or 960))),
-        "y": max(0, min(1079, int(cam.get("y") or 200))),
-    }
+    x = max(0, min(1919, int(cam.get("x") or 960)))
+    y = max(0, min(1079, int(cam.get("y") or 200)))
+    detected = bool(cam.get("detected"))
+    if detected and (x, y) in _CAMERA_PROMPT_ECHO:
+        detected = False
+        x, y = 960, 200
+    return {"detected": detected, "x": x, "y": y}
 
 
 def _best_camera(

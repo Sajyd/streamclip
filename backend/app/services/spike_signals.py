@@ -188,13 +188,25 @@ def _words_in_range(
     ]
 
 
+# Luna often copies schema-example coords instead of measuring the webcam.
+# These sentinels are (or were) in the prompt samples — treat as undetected.
+_CAMERA_PROMPT_ECHO = frozenset(
+    {
+        (1, 1),  # current packed-prompt placeholder
+        (1400, 480),  # previous packed / full-prompt sample (mid-right gameplay)
+    }
+)
+
+
 def _parse_camera(raw: dict[str, Any] | None) -> dict[str, Any]:
     cam = raw or {}
-    return {
-        "detected": bool(cam.get("detected")),
-        "x": max(0, min(1919, int(cam.get("x") or 960))),
-        "y": max(0, min(1079, int(cam.get("y") or 200))),
-    }
+    x = max(0, min(1919, int(cam.get("x") or 960)))
+    y = max(0, min(1079, int(cam.get("y") or 200)))
+    detected = bool(cam.get("detected"))
+    if detected and (x, y) in _CAMERA_PROMPT_ECHO:
+        detected = False
+        x, y = 960, 200
+    return {"detected": detected, "x": x, "y": y}
 
 
 def _best_camera(
