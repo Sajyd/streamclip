@@ -1,6 +1,7 @@
 "use client";
 
 import type { ReactNode } from "react";
+import { useTranslations } from "next-intl";
 
 import { cx } from "@/lib/format";
 
@@ -20,14 +21,15 @@ export function LiveSlotTabs({
   onAdd?: () => void;
   labels?: string[];
 }) {
+  const t = useTranslations("liveUi");
   const canAdd = Boolean(onAdd) && count < maxSlots && maxSlots > 1;
   if (count <= 1 && !canAdd) return null;
 
   return (
-    <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Lives">
+    <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label={t("slotTabsAria")}>
       {Array.from({ length: count }, (_, index) => {
         const selected = index === active;
-        const label = labels?.[index] || `Live ${index + 1}`;
+        const label = labels?.[index] || t("liveTab", { n: index + 1 });
         return (
           <button
             key={index}
@@ -50,8 +52,8 @@ export function LiveSlotTabs({
         <button
           type="button"
           onClick={onAdd}
-          aria-label={`Ajouter un live (${count}/${maxSlots})`}
-          title={`Ajouter un live (${count}/${maxSlots})`}
+          aria-label={t("addLive", { current: count, max: maxSlots })}
+          title={t("addLive", { current: count, max: maxSlots })}
           className="inline-flex size-10 items-center justify-center rounded-xl bg-ink-950/60 text-lg font-semibold text-brand-300 ring-1 ring-white/10 hover:bg-brand-500/15 hover:text-brand-200"
         >
           +

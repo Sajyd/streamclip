@@ -2,6 +2,7 @@
 
 import { Player } from "@remotion/player";
 import { useActionState, useEffect, useMemo, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { renderHighlightAction } from "@/app/actions/highlights";
 import { HighlightStyleControls } from "@/components/app/highlight-style-controls";
@@ -43,6 +44,8 @@ export function HighlightPlayer({
   timeZone = "UTC",
   liveId,
 }: Props) {
+  const t = useTranslations("highlightsUi");
+  const tc = useTranslations("common");
   const sessionId = liveId ?? highlight.stream_session_id;
   const [src, setSrc] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
@@ -69,7 +72,7 @@ export function HighlightPlayer({
     const result = await mediaUrlAction(highlight.id);
     setLoading(false);
     if (result.error || !result.url) {
-      toast(result.error || "Extrait indisponible", "error");
+      toast(result.error || t("mediaUnavailable"), "error");
       return;
     }
     setSrc(result.url);
@@ -115,7 +118,7 @@ export function HighlightPlayer({
 
   function saveAsDefault() {
     saveDefaultHighlightStyle(style, sessionId);
-    toast("Style enregistré comme défaut", "success");
+    toast(t("styleSavedDefault"), "success");
   }
 
   const styleProps = styleToPlayerProps(style);
@@ -153,10 +156,10 @@ export function HighlightPlayer({
           disabled={loading}
           onClick={() => void loadMedia()}
         >
-          {loading ? "Chargement…" : "Charger l’extrait"}
+          {loading ? tc("loading") : t("loadClip")}
         </button>
       ) : (
-        <p className="text-sm text-ink-400">Extrait bientôt disponible</p>
+        <p className="text-sm text-ink-400">{t("clipSoon")}</p>
       )}
     </div>
   );
@@ -166,7 +169,7 @@ export function HighlightPlayer({
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
-            Score {Math.round(highlight.score * 100)}
+            {t("score", { value: Math.round(highlight.score * 100) })}
           </p>
           <CardTitle className="mt-2 truncate">
             <a href={detailHref} className="hover:text-brand-200">
@@ -183,7 +186,7 @@ export function HighlightPlayer({
                 href={`/live/${highlight.stream_session_id}`}
                 className="text-brand-300 hover:text-brand-200"
               >
-                {highlight.live_title?.trim() || "Voir le live"}
+                {highlight.live_title?.trim() || t("viewLive")}
               </a>
               {" · "}
               {formatDateTime(highlight.created_at, timeZone)}
@@ -192,15 +195,17 @@ export function HighlightPlayer({
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
           <Badge tone="brand">{highlight.category}</Badge>
-          {highlight.camera.detected ? <Badge tone="neutral">Cam streamer</Badge> : null}
-          {highlight.triggers?.includes("chat") ? <Badge tone="neutral">Chat</Badge> : null}
-          {highlight.triggers?.includes("audio") ? <Badge tone="neutral">Volume</Badge> : null}
+          {highlight.camera.detected ? <Badge tone="neutral">{t("streamerCam")}</Badge> : null}
+          {highlight.triggers?.includes("chat") ? <Badge tone="neutral">{t("chat")}</Badge> : null}
+          {highlight.triggers?.includes("audio") ? (
+            <Badge tone="neutral">{t("volume")}</Badge>
+          ) : null}
           {clipStatus === "ready" ? (
             <a href="/clips" className={buttonClasses({ variant: "secondary", size: "sm" })}>
-              Voir le clip
+              {t("viewClip")}
             </a>
           ) : clipStatus === "queued" || clipStatus === "rendering" ? (
-            <span className="text-xs text-ink-300">Rendu en cours</span>
+            <span className="text-xs text-ink-300">{t("rendering")}</span>
           ) : (
             <form action={renderAction}>
               <input type="hidden" name="highlight_id" value={highlight.id} />
@@ -211,7 +216,7 @@ export function HighlightPlayer({
                 disabled={renderPending || !highlight.media_available}
                 className={buttonClasses({ size: "sm" })}
               >
-                {renderPending ? "Envoi…" : clipStatus === "failed" ? "Réessayer" : "Exporter"}
+                {renderPending ? t("submitting") : clipStatus === "failed" ? t("retry") : t("export")}
               </button>
             </form>
           )}
@@ -237,7 +242,7 @@ export function HighlightPlayer({
             <a
               href={detailHref}
               className="block touch-manipulation"
-              aria-label={`Ouvrir ${highlight.title}`}
+              aria-label={t("openTitle", { title: highlight.title })}
             >
               {player}
             </a>

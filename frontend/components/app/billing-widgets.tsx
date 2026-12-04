@@ -1,55 +1,81 @@
+"use client";
+
+import { useLocale, useTranslations } from "next-intl";
+
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import type { Locale } from "@/i18n/config";
 import { cx, formatDate, formatDuration, formatHours, formatPrice } from "@/lib/format";
 import type { BillingOverview } from "@/types/api";
 
-const STATUS_LABELS: Record<string, { label: string; tone: "ok" | "warn" | "danger" | "neutral" }> = {
-  active: { label: "Actif", tone: "ok" },
-  trialing: { label: "Période d'essai", tone: "ok" },
-  past_due: { label: "Paiement en retard", tone: "warn" },
-  unpaid: { label: "Impayé", tone: "danger" },
-  canceled: { label: "Résilié", tone: "neutral" },
-  incomplete: { label: "Paiement à finaliser", tone: "warn" },
-  incomplete_expired: { label: "Paiement expiré", tone: "neutral" },
-  paused: { label: "En pause", tone: "neutral" },
-};
+type StatusTone = "ok" | "warn" | "danger" | "neutral";
 
-export function subscriptionStatus(overview: BillingOverview) {
+const PAID_STATUS_TONES = {
+  active: "ok",
+  trialing: "ok",
+  past_due: "warn",
+  unpaid: "danger",
+  canceled: "neutral",
+  incomplete: "warn",
+  incomplete_expired: "neutral",
+  paused: "neutral",
+} as const satisfies Record<string, StatusTone>;
+
+function subscriptionStatus(
+  overview: BillingOverview,
+  t: ReturnType<typeof useTranslations<"billing">>,
+): { label: string; tone: StatusTone } {
   if (!overview.is_paid) {
-    return { label: "Offre gratuite", tone: "neutral" as const };
+    return { label: t("status.free"), tone: "neutral" };
   }
-  return STATUS_LABELS[overview.status] ?? { label: overview.status, tone: "neutral" as const };
+  const key = overview.status;
+  if (key in PAID_STATUS_TONES) {
+    const statusKey = key as keyof typeof PAID_STATUS_TONES;
+    return { label: t(`status.${statusKey}`), tone: PAID_STATUS_TONES[statusKey] };
+  }
+  return { label: overview.status, tone: "neutral" };
 }
 
 export function PlanSummary({ overview, timeZone }: { overview: BillingOverview; timeZone: string }) {
-  const status = subscriptionStatus(overview);
+  const locale = useLocale() as Locale;
+  const t = useTranslations("billing");
+  const tp = useTranslations("billing.planSummary");
+  const status = subscriptionStatus(overview, t);
   return (
     <Card className="h-full">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Offre</p>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{tp("eyebrow")}</p>
           <CardTitle className="mt-2 text-lg">{overview.plan.name}</CardTitle>
           <CardDescription>{overview.plan.description}</CardDescription>
         </div>
         <Badge tone={status.tone}>{status.label}</Badge>
       </div>
       <p className="mt-6 text-3xl font-semibold tracking-tight text-white">
-        {formatPrice(overview.plan.price_cents, overview.plan.currency)}
+        {formatPrice(overview.plan.price_cents, overview.plan.currency, locale)}
         <span className="ml-1.5 text-sm font-normal text-ink-400">
-          {overview.is_paid ? "TTC / mois" : "sans engagement"}
+          {overview.is_paid ? tp("perMonth") : tp("noCommitment")}
         </span>
       </p>
       <p className="mt-3 text-sm leading-relaxed text-ink-300">
         {overview.is_paid
           ? overview.cancel_at_period_end
-            ? `Résiliation programmée : votre offre reste active jusqu'au ${formatDate(overview.current_period_end, timeZone)}.`
-            : `Prochain renouvellement le ${formatDate(overview.current_period_end, timeZone)}.`
-          : `Votre quota se renouvelle le ${formatDate(overview.current_period_end, timeZone)}.`}
+            ? tp("cancelScheduled", {
+                date: formatDate(overview.current_period_end, timeZone, locale),
+              })
+            : tp("renewal", {
+                date: formatDate(overview.current_period_end, timeZone, locale),
+              })
+          : tp("quotaRenewal", {
+              date: formatDate(overview.current_period_end, timeZone, locale),
+            })}
       </p>
     </Card>
   );
 }
 
 export function QuotaSummary({ overview, timeZone }: { overview: BillingOverview; timeZone: string }) {
+  const locale = useLocale() as Locale;
+  const tq = useTranslations("billing.quotaSummary");
   const { quota } = overview;
   const percent = Math.min(100, Math.round(quota.used_ratio * 100));
   const tone = quota.exhausted ? "bg-danger-500" : quota.warning ? "bg-warn-400" : "bg-brand-500";
@@ -57,27 +83,27 @@ export function QuotaSummary({ overview, timeZone }: { overview: BillingOverview
     <Card className="h-full">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Consommation</p>
-          <CardTitle className="mt-2 text-lg">Ce mois-ci</CardTitle>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{tq("eyebrow")}</p>
+          <CardTitle className="mt-2 text-lg">{tq("title")}</CardTitle>
           <CardDescription>
-            Période en cours jusqu&apos;au {formatDate(overview.current_period_end, timeZone)}.
+            {tq("periodEnd", { date: formatDate(overview.current_period_end, timeZone, locale) })}
           </CardDescription>
         </div>
         {quota.exhausted ? (
-          <Badge tone="danger">Quota atteint</Badge>
+          <Badge tone="danger">{tq("exhaustedBadge")}</Badge>
         ) : quota.warning ? (
-          <Badge tone="warn">Bientôt atteint</Badge>
+          <Badge tone="warn">{tq("warningBadge")}</Badge>
         ) : null}
       </div>
       <p className="mt-6 text-3xl font-semibold tracking-tight text-white">
         {formatDuration(quota.consumed_seconds)}
         <span className="ml-1.5 text-sm font-normal text-ink-400">
-          sur {formatHours(quota.included_seconds)}
+          {tq("of")} {formatHours(quota.included_seconds, locale)}
         </span>
       </p>
       <div
         role="progressbar"
-        aria-label="Part du quota mensuel consommée"
+        aria-label={tq("progressAria")}
         aria-valuemin={0}
         aria-valuemax={100}
         aria-valuenow={percent}
@@ -90,8 +116,8 @@ export function QuotaSummary({ overview, timeZone }: { overview: BillingOverview
       </div>
       <p className="mt-3 text-sm leading-relaxed text-ink-300">
         {quota.exhausted
-          ? "Le traitement est suspendu jusqu'à la prochaine période. Une offre supérieure le rétablit immédiatement."
-          : `Il vous reste ${formatDuration(quota.remaining_seconds)} de traitement.`}
+          ? tq("exhaustedBody")
+          : tq("remaining", { duration: formatDuration(quota.remaining_seconds) })}
       </p>
     </Card>
   );

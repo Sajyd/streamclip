@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 
@@ -55,6 +56,8 @@ export function DashboardLiveUrl({
   onActiveSlotChange?: (index: number) => void;
 }) {
   const router = useRouter();
+  const t = useTranslations("live");
+  const tc = useTranslations("common");
   const inputRef = useRef<HTMLInputElement | null>(null);
   const maxSlots = Math.max(1, source.max_slots || source.slot_count || 1);
   const [slots, setSlots] = useState(() =>
@@ -105,9 +108,7 @@ export function DashboardLiveUrl({
     for (let index = 0; index < slots.length; index += 1) {
       if (trimmed[index]!.length < 2) {
         toast(
-          multi
-            ? `Live ${index + 1} : collez l’URL du live ou un pseudo.`
-            : "Collez l’URL du live ou un pseudo.",
+          multi ? t("pasteUrlErrorSlot", { slot: index + 1 }) : t("pasteUrlError"),
           "error",
         );
         setActive(index);
@@ -123,9 +124,7 @@ export function DashboardLiveUrl({
     const invalid = parsedSlots.findIndex((parsed) => !parsed);
     if (invalid >= 0) {
       toast(
-        multi
-          ? `Live ${invalid + 1} : URL ou nom invalide (Twitch, YouTube, Kick, TikTok).`
-          : "URL ou nom de live invalide (Twitch, YouTube, Kick, TikTok).",
+        multi ? t("invalidUrlSlot", { slot: invalid + 1 }) : t("invalidUrl"),
         "error",
       );
       setActive(invalid);
@@ -144,7 +143,7 @@ export function DashboardLiveUrl({
     startTransition(async () => {
       const result = await saveIngestSourceAction(idleState, data);
       if (result.status === "error") {
-        toast(result.message ?? "Live introuvable.", "error");
+        toast(result.message ?? t("liveNotFound"), "error");
         return;
       }
       setEditing(trimmed.map(() => false));
@@ -159,18 +158,14 @@ export function DashboardLiveUrl({
           message?: string;
         } | null;
         if (payload?.live === true) {
-          toast(payload.message || "Live détecté — démarrage du suivi.", "success");
+          toast(payload.message || t("liveDetected"), "success");
         } else if (payload?.live === false) {
-          toast(
-            payload.message ||
-              "URL enregistrée. Pas de live pour l’instant — détection automatique active.",
-            "success",
-          );
+          toast(payload.message || t("urlSavedNoLive"), "success");
         } else {
-          toast(result.message ?? "Live enregistré.", "success");
+          toast(result.message ?? t("liveSaved"), "success");
         }
       } catch {
-        toast(result.message ?? "Live enregistré.", "success");
+        toast(result.message ?? t("liveSaved"), "success");
       }
       router.refresh();
     });
@@ -233,7 +228,7 @@ export function DashboardLiveUrl({
                 setEditing((current) => current.map((item, i) => (i === index ? true : item)));
               }}
             >
-              Modifier
+              {t("edit")}
             </button>
           </div>
         ) : (
@@ -256,7 +251,7 @@ export function DashboardLiveUrl({
                 autoComplete="off"
                 spellCheck={false}
                 disabled={pending}
-                aria-label={multi ? `URL du live ${index + 1}` : "URL du live"}
+                aria-label={multi ? t("urlEyebrowSlot", { slot: index + 1 }) : t("urlEyebrow")}
                 className={cx(
                   "h-12 min-w-0 flex-1 rounded-xl border border-ink-600 bg-ink-950 px-3 text-2xl font-semibold tracking-tight text-ink-100",
                   "placeholder:text-base placeholder:font-normal placeholder:tracking-normal placeholder:text-ink-500",
@@ -278,7 +273,7 @@ export function DashboardLiveUrl({
                       );
                     }}
                   >
-                    Annuler
+                    {tc("cancel")}
                   </button>
                 ) : null}
                 <button
@@ -286,7 +281,7 @@ export function DashboardLiveUrl({
                   className={buttonClasses({ variant: "primary", size: "md" })}
                   disabled={pending}
                 >
-                  {pending ? "Vérification…" : "Valider"}
+                  {pending ? t("verifying") : t("validate")}
                 </button>
               </div>
             </div>

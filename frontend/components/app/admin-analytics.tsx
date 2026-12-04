@@ -1,22 +1,24 @@
+import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { deltaLabel } from "@/lib/admin";
 import { cx, formatDateTime, formatPrice } from "@/lib/format";
+import type { Locale } from "@/i18n/config";
 import type { AdminAnalytics, AdminAnalyticsPeriod } from "@/types/api";
 
-const PERIODS: { value: AdminAnalyticsPeriod; label: string }[] = [
-  { value: "day", label: "Jour" },
-  { value: "week", label: "Semaine" },
-  { value: "month", label: "Mois" },
-  { value: "year", label: "Année" },
-];
+const PERIOD_VALUES: AdminAnalyticsPeriod[] = ["day", "week", "month", "year"];
 
 /** Chart plot area height in pixels (must match the CSS height class). */
 const CHART_HEIGHT_PX = 144;
 
-function Delta({ current, previous }: { current: number; previous: number }) {
-  const delta = deltaLabel(current, previous);
+async function Delta({ current, previous }: { current: number; previous: number }) {
+  const t = await getTranslations("admin");
+  const delta = deltaLabel(current, previous, {
+    same: t("deltaSame"),
+    vsPrevious: (diff) => t("deltaVsPrevious", { diff }),
+    withPct: (diff, pct) => t("deltaWithPct", { diff, pct }),
+  });
   return (
     <p
       className={cx(
@@ -31,17 +33,20 @@ function Delta({ current, previous }: { current: number; previous: number }) {
   );
 }
 
-function SeriesChart({
+async function SeriesChart({
   series,
   field,
   label,
   timeZone,
+  locale,
 }: {
   series: AdminAnalytics["series"];
   field: "users_new" | "clips_created" | "lives_started" | "exports_created" | "clip_downloads";
   label: string;
   timeZone: string;
+  locale: Locale;
 }) {
+  const t = await getTranslations("admin");
   const values = series.map((bucket) => Number(bucket[field]) || 0);
   const max = Math.max(0, ...values);
   const scale = max > 0 ? max : 1;
@@ -49,17 +54,15 @@ function SeriesChart({
   return (
     <Card className="p-5">
       <CardTitle>{label}</CardTitle>
-      <CardDescription className="mt-1">
-        {series.length} points · max {max}
-      </CardDescription>
+      <CardDescription className="mt-1">{t("chartPoints", { count: series.length, max })}</CardDescription>
       {series.length === 0 ? (
-        <p className="mt-6 text-sm text-ink-400">Aucune donnée sur cette période.</p>
+        <p className="mt-6 text-sm text-ink-400">{t("analyticsNoData")}</p>
       ) : (
         <div
           className="mt-4 flex items-end gap-px sm:gap-1"
           style={{ height: CHART_HEIGHT_PX }}
           role="img"
-          aria-label={`${label} : maximum ${max}`}
+          aria-label={t("chartAria", { label, max })}
         >
           {series.map((bucket, index) => {
             const value = values[index] ?? 0;
@@ -67,7 +70,7 @@ function SeriesChart({
               max === 0
                 ? 2
                 : Math.max(value > 0 ? 6 : 2, Math.round((value / scale) * CHART_HEIGHT_PX));
-            const tip = `${formatDateTime(bucket.bucket_start, timeZone)} : ${value}`;
+            const tip = `${formatDateTime(bucket.bucket_start, timeZone, locale)} : ${value}`;
             return (
               <div
                 key={`${field}-${bucket.bucket_start}`}
@@ -92,16 +95,28 @@ function SeriesChart({
   );
 }
 
-export function AdminPeriodSwitcher({
+export async function AdminPeriodSwitcher({
   period,
   basePath = "/admin",
 }: {
   period: AdminAnalyticsPeriod;
   basePath?: string;
 }) {
+  const t = await getTranslations("admin");
+  const periods = PERIOD_VALUES.map((value) => ({
+    value,
+    label:
+      value === "day"
+        ? t("periodDay")
+        : value === "week"
+          ? t("periodWeek")
+          : value === "month"
+            ? t("periodMonth")
+            : t("periodYear"),
+  }));
   return (
     <div className="flex flex-wrap gap-1 rounded-xl border border-ink-700 bg-ink-900/60 p-1">
-      {PERIODS.map((item) => {
+      {periods.map((item) => {
         const active = item.value === period;
         return (
           <Link
@@ -121,59 +136,69 @@ export function AdminPeriodSwitcher({
   );
 }
 
-export function AdminAnalyticsPanel({
+export async function AdminAnalyticsPanel({
   data,
   timeZone,
 }: {
   data: AdminAnalytics;
   timeZone: string;
 }) {
+  const t = await getTranslations("admin");
+  const locale = (await getLocale()) as Locale;
   const { totals, plans, series, currency } = data;
   return (
     <div className="space-y-6">
       <p className="text-xs text-ink-400">
-        Période du {formatDateTime(data.range_start, timeZone)} au{" "}
-        {formatDateTime(data.range_end, timeZone)} · comparé à la fenêtre précédente
+        {t("analyticsPeriodRange", {
+          start: formatDateTime(data.range_start, timeZone, locale),
+          end: formatDateTime(data.range_end, timeZone, locale),
+        })}
       </p>
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="p-5">
-          <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">MRR</p>
+          <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">{t("mrr")}</p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
-            {formatPrice(totals.mrr_cents, currency)}
+            {formatPrice(totals.mrr_cents, currency, locale)}
           </p>
           <p className="mt-1 text-xs text-ink-400">
-            {totals.paying_subscribers} abonnés payants
+            {t("analyticsPayingSubscribers", { count: totals.paying_subscribers })}
           </p>
         </Card>
         <Card className="p-5">
           <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-            Utilisateurs
+            {t("analyticsUsers")}
           </p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
             {totals.users_total}
           </p>
-          <p className="mt-1 text-xs text-ink-400">+{totals.users_new} sur la période</p>
+          <p className="mt-1 text-xs text-ink-400">
+            {t("analyticsUsersNew", { count: totals.users_new })}
+          </p>
           <Delta current={totals.users_new} previous={totals.users_new_previous} />
         </Card>
         <Card className="p-5">
           <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-            Lives actifs
+            {t("analyticsLivesActive")}
           </p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
             {totals.lives_active}
           </p>
           <p className="mt-1 text-xs text-ink-400">
-            {totals.lives_started} démarrés sur la période
+            {t("analyticsLivesStarted", { count: totals.lives_started })}
           </p>
           <Delta current={totals.lives_started} previous={totals.lives_started_previous} />
         </Card>
         <Card className="p-5">
-          <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">Clips</p>
+          <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
+            {t("analyticsClips")}
+          </p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
             {totals.clips_total}
           </p>
-          <p className="mt-1 text-xs text-ink-400">+{totals.clips_created} sur la période</p>
+          <p className="mt-1 text-xs text-ink-400">
+            {t("analyticsClipsNew", { count: totals.clips_created })}
+          </p>
           <Delta current={totals.clips_created} previous={totals.clips_created_previous} />
         </Card>
       </div>
@@ -181,7 +206,7 @@ export function AdminAnalyticsPanel({
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Card className="p-5">
           <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-            Nouveaux abonnements
+            {t("analyticsSubscriptionsNew")}
           </p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
             {totals.subscriptions_new}
@@ -193,7 +218,7 @@ export function AdminAnalyticsPanel({
         </Card>
         <Card className="p-5">
           <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-            Exports données
+            {t("analyticsExports")}
           </p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
             {totals.exports_created}
@@ -202,7 +227,7 @@ export function AdminAnalyticsPanel({
         </Card>
         <Card className="p-5">
           <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-            Téléchargements clips
+            {t("analyticsDownloads")}
           </p>
           <p className="mt-2 text-2xl font-semibold tracking-tight text-white">
             {totals.clip_downloads}
@@ -211,11 +236,11 @@ export function AdminAnalyticsPanel({
         </Card>
         <Card className="p-5">
           <p className="text-xs font-medium tracking-[0.14em] text-ink-400 uppercase">
-            Répartition MRR
+            {t("analyticsMrrSplit")}
           </p>
           <ul className="mt-3 space-y-2">
             {plans.length === 0 ? (
-              <li className="text-sm text-ink-400">Aucun abonnement payant.</li>
+              <li className="text-sm text-ink-400">{t("analyticsNoPaid")}</li>
             ) : (
               plans.map((plan) => (
                 <li key={plan.plan_code} className="flex items-center justify-between gap-2 text-sm">
@@ -223,7 +248,7 @@ export function AdminAnalyticsPanel({
                     {plan.plan_name}{" "}
                     <span className="text-ink-500">×{plan.subscribers}</span>
                   </span>
-                  <span className="text-white">{formatPrice(plan.mrr_cents, plan.currency)}</span>
+                  <span className="text-white">{formatPrice(plan.mrr_cents, plan.currency, locale)}</span>
                 </li>
               ))
             )}
@@ -232,19 +257,33 @@ export function AdminAnalyticsPanel({
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        <SeriesChart series={series} field="users_new" label="Inscriptions" timeZone={timeZone} />
-        <SeriesChart series={series} field="clips_created" label="Clips créés" timeZone={timeZone} />
+        <SeriesChart
+          series={series}
+          field="users_new"
+          label={t("chartSignups")}
+          timeZone={timeZone}
+          locale={locale}
+        />
+        <SeriesChart
+          series={series}
+          field="clips_created"
+          label={t("chartClipsCreated")}
+          timeZone={timeZone}
+          locale={locale}
+        />
         <SeriesChart
           series={series}
           field="lives_started"
-          label="Lives démarrés"
+          label={t("chartLivesStarted")}
           timeZone={timeZone}
+          locale={locale}
         />
         <SeriesChart
           series={series}
           field="clip_downloads"
-          label="Téléchargements clips"
+          label={t("chartDownloads")}
           timeZone={timeZone}
+          locale={locale}
         />
       </div>
     </div>

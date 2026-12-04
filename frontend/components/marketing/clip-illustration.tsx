@@ -1,3 +1,7 @@
+"use client";
+
+import { useTranslations } from "next-intl";
+
 /**
  * Drawn 3D illustration of the product's output: a 16:9 live turned into a
  * 9:16 captioned clip. Schematic, not a capture of a real clip.
@@ -6,6 +10,7 @@
  * outer 3D transform (rotate / translateZ).
  */
 export function ClipIllustration() {
+  const t = useTranslations("marketingExtra");
   return (
     <figure className="relative mx-auto w-full max-w-xl animate-fade-up [animation-delay:160ms]">
       <div
@@ -78,7 +83,7 @@ export function ClipIllustration() {
               </div>
             </div>
             <p className="mt-3 text-center text-xs font-medium tracking-wide text-ink-400">
-              Live 16:9
+              {t("clipLive169")}
             </p>
           </div>
         </div>
@@ -113,10 +118,10 @@ export function ClipIllustration() {
                   <div className="absolute inset-x-0 top-[16%] mx-auto size-14 rounded-full border border-white/25 bg-white/10 shadow-inner sm:size-16" />
                   <div className="absolute inset-x-3 bottom-[22%] space-y-1.5 text-center">
                     <span className="inline-block rounded-md bg-black/75 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white sm:text-[11px]">
-                      ATTENDS, REGARDE
+                      {t("clipCaption1")}
                     </span>
                     <span className="inline-block rounded-md bg-brand-400 px-1.5 py-0.5 text-[10px] font-bold tracking-wide text-white shadow-md shadow-brand-500/50 sm:text-[11px]">
-                      CE MOMENT !
+                      {t("clipCaption2")}
                     </span>
                   </div>
                   <div className="absolute inset-x-3 bottom-3 h-1 overflow-hidden rounded-full bg-white/20">
@@ -129,14 +134,14 @@ export function ClipIllustration() {
               </div>
             </div>
             <p className="mt-3 text-center text-xs font-medium tracking-wide text-ink-400">
-              Clip 9:16
+              {t("clip916")}
             </p>
           </div>
         </div>
       </div>
 
       <figcaption className="mt-1 text-center text-xs text-ink-500">
-        Illustration schématique du principe.
+        {t("clipFigcaption")}
       </figcaption>
     </figure>
   );

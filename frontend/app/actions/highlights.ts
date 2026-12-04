@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { refresh } from "next/cache";
 
 import { api } from "@/lib/api";
@@ -13,13 +14,15 @@ export async function highlightMediaUrlAction(
 ): Promise<{ url?: string; error?: string }> {
   const { access } = await readSession();
   if (!access) {
-    return { error: "Session expirée" };
+    const t = await getTranslations("actions");
+    return { error: t("sessionExpired") };
   }
   const result = await api<{ url: string }>(`/highlights/${highlightId}/media-url`, {
     token: access,
   });
   if (!result.ok) {
-    return { error: result.error.message || "Extrait indisponible" };
+    const t = await getTranslations("actions");
+    return { error: result.error.message || t("mediaUnavailable") };
   }
   return { url: result.data.url };
 }
@@ -66,7 +69,8 @@ export async function renderHighlightAction(
   const fit = String(formData.get("gameplay_fit") ?? "height");
   const style = parseStyle(String(formData.get("style_json") ?? ""));
   if (!/^[0-9a-f-]{36}$/i.test(highlightId)) {
-    return { status: "error", message: "Highlight invalide." };
+    const t = await getTranslations("actions");
+    return { status: "error", message: t("invalidHighlight") };
   }
   const result = await authorized((token) =>
     api<{ message: string }>(`/highlights/${highlightId}/render`, {
@@ -82,5 +86,6 @@ export async function renderHighlightAction(
     return failure(result.error);
   }
   refresh();
-  return success(result.data.message || "Rendu lancé. Retrouvez-le dans Clips.");
+  const t = await getTranslations("actions");
+  return success(result.data.message || t("renderStarted"));
 }

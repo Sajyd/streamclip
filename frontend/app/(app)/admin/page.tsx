@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { AdminAnalyticsPanel, AdminPeriodSwitcher } from "@/components/app/admin-analytics";
@@ -8,10 +9,10 @@ import { Skeleton } from "@/components/ui/primitives";
 import { adminFetch, one, requireStaff } from "@/lib/admin";
 import type { AdminAnalytics, AdminAnalyticsPeriod, AdminInfra } from "@/types/api";
 
-export const metadata: Metadata = {
-  title: "Administration",
-  robots: { index: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("admin");
+  return { title: t("metaOverview"), robots: { index: false } };
+}
 
 const PATH = "/admin";
 const PERIODS = new Set<AdminAnalyticsPeriod>(["day", "week", "month", "year"]);
@@ -19,6 +20,7 @@ const PERIODS = new Set<AdminAnalyticsPeriod>(["day", "week", "month", "year"]);
 type SearchParams = PageProps<"/admin">["searchParams"];
 
 async function Overview({ searchParams }: { searchParams: SearchParams }) {
+  const t = await getTranslations("admin");
   const { token, me } = await requireStaff(PATH);
   const query = await searchParams;
   const raw = one(query.period);
@@ -32,8 +34,8 @@ async function Overview({ searchParams }: { searchParams: SearchParams }) {
 
   return (
     <AdminShell
-      title="Vue d'ensemble"
-      description="Indicateurs plateforme : utilisateurs, MRR, lives, clips et exports — filtrables par jour, semaine, mois ou année."
+      title={t("overviewTitle")}
+      description={t("overviewDescription")}
       actions={<AdminPeriodSwitcher period={period} />}
     >
       <AdminInfraStatus infra={infra} />
@@ -42,11 +44,12 @@ async function Overview({ searchParams }: { searchParams: SearchParams }) {
   );
 }
 
-export default function AdminOverviewPage({ searchParams }: PageProps<"/admin">) {
+export default async function AdminOverviewPage({ searchParams }: PageProps<"/admin">) {
+  const t = await getTranslations("admin");
   return (
     <Suspense
       fallback={
-        <div className="space-y-3" aria-busy aria-label="Chargement de l'administration">
+        <div className="space-y-3" aria-busy aria-label={t("loadingOverview")}>
           <Skeleton className="h-10 w-56" />
           <Skeleton className="h-32" />
           <Skeleton className="h-48" />

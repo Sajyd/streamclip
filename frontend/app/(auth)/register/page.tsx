@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { registerAction } from "@/app/actions/auth";
@@ -7,55 +8,58 @@ import { RedirectIfSignedIn } from "@/components/auth/auth-helpers";
 import { Checkbox, Field, Form, SubmitButton } from "@/components/ui/form";
 import { PASSWORD_MIN_LENGTH } from "@/lib/constants";
 
-export const metadata: Metadata = { title: "Créer un compte" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("auth");
+  return { title: t("registerTitle") };
+}
 
-export default function RegisterPage() {
+export default async function RegisterPage() {
+  const t = await getTranslations("auth");
+
   return (
     <>
       <Suspense fallback={null}>
         <RedirectIfSignedIn />
       </Suspense>
-      <h1 className="text-2xl font-semibold tracking-tight text-white">Créer un compte</h1>
-      <p className="mt-2 mb-6 text-sm text-ink-300">
-        Offre gratuite : 1 heure de live par mois, sans carte bancaire.
-      </p>
+      <h1 className="text-2xl font-semibold tracking-tight text-white">{t("registerTitle")}</h1>
+      <p className="mt-2 mb-6 text-sm text-ink-300">{t("registerSubtitle")}</p>
       <Form action={registerAction}>
         <Field
           name="display_name"
-          label="Nom ou pseudo"
+          label={t("displayName")}
           autoComplete="nickname"
           maxLength={120}
-          hint="Facultatif."
+          hint={t("displayNameHint")}
         />
-        <Field name="email" type="email" label="Adresse e-mail" autoComplete="email" required />
+        <Field name="email" type="email" label={t("email")} autoComplete="email" required />
         <Field
           name="password"
           type="password"
-          label="Mot de passe"
+          label={t("password")}
           autoComplete="new-password"
           minLength={PASSWORD_MIN_LENGTH}
           required
-          hint={`Au moins ${PASSWORD_MIN_LENGTH} caractères. Une phrase longue vaut mieux qu'un mot compliqué.`}
+          hint={t("passwordHint", { min: PASSWORD_MIN_LENGTH })}
         />
         <Checkbox name="accept_terms" required>
-          J&apos;accepte les{" "}
+          {t("acceptTermsPrefix")}{" "}
           <Link href="/legal/conditions" className="text-brand-300 hover:text-brand-200">
-            conditions d&apos;utilisation
+            {t("acceptTermsTerms")}
           </Link>{" "}
-          et j&apos;ai lu la{" "}
+          {t("acceptTermsMiddle")}{" "}
           <Link href="/legal/confidentialite" className="text-brand-300 hover:text-brand-200">
-            politique de confidentialité
+            {t("acceptTermsPrivacy")}
           </Link>
           .
         </Checkbox>
-        <SubmitButton className="w-full" pendingLabel="Création du compte…">
-          Créer mon compte
+        <SubmitButton className="w-full" pendingLabel={t("registerPending")}>
+          {t("registerSubmit")}
         </SubmitButton>
       </Form>
       <p className="mt-6 text-sm text-ink-300">
-        Déjà inscrit ?{" "}
+        {t("haveAccount")}{" "}
         <Link href="/login" className="text-brand-300 hover:text-brand-200">
-          Se connecter
+          {t("signInLink")}
         </Link>
       </p>
     </>

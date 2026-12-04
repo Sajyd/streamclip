@@ -1,3 +1,4 @@
+import { liteMessage, localeFromDocumentCookie } from "@/i18n/messages-lite";
 import type { Highlight, LivePlayback, StreamSession } from "@/types/api";
 
 function offline(message: string): LivePlayback {
@@ -19,6 +20,7 @@ export async function fetchLivePlayback(
   signal?: AbortSignal,
   slot?: number | null,
 ): Promise<LivePlayback> {
+  const locale = localeFromDocumentCookie();
   try {
     const query =
       typeof slot === "number" && slot >= 0 ? `?slot=${encodeURIComponent(String(slot))}` : "";
@@ -28,11 +30,13 @@ export async function fetchLivePlayback(
       signal,
     });
     if (!res.ok) {
-      return offline(res.status === 401 ? "Session expirée" : "Aperçu indisponible");
+      return offline(
+        liteMessage(locale, res.status === 401 ? "sessionExpired" : "previewUnavailable"),
+      );
     }
     return (await res.json()) as LivePlayback;
   } catch {
-    return offline("Aperçu indisponible");
+    return offline(liteMessage(locale, "previewUnavailable"));
   }
 }
 

@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { loginAction } from "@/app/actions/auth";
@@ -11,16 +12,21 @@ import {
 } from "@/components/auth/auth-helpers";
 import { Field, Form, SubmitButton } from "@/components/ui/form";
 
-export const metadata: Metadata = { title: "Connexion" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("auth");
+  return { title: t("loginTitle") };
+}
 
-export default function LoginPage({ searchParams }: PageProps<"/login">) {
+export default async function LoginPage({ searchParams }: PageProps<"/login">) {
+  const t = await getTranslations("auth");
+
   return (
     <>
       <Suspense fallback={null}>
         <RedirectIfSignedIn />
       </Suspense>
-      <h1 className="text-2xl font-semibold tracking-tight text-white">Connexion</h1>
-      <p className="mt-2 mb-6 text-sm text-ink-300">Retrouvez votre espace STREAMCLIP.</p>
+      <h1 className="text-2xl font-semibold tracking-tight text-white">{t("loginTitle")}</h1>
+      <p className="mt-2 mb-6 text-sm text-ink-300">{t("loginSubtitle")}</p>
       <Suspense fallback={null}>
         <ReasonNotice searchParams={searchParams} />
       </Suspense>
@@ -28,16 +34,16 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
         <Suspense fallback={null}>
           <QueryField searchParams={searchParams} name="next" kind="path" />
         </Suspense>
-        <Field name="email" type="email" label="Adresse e-mail" autoComplete="email" required />
+        <Field name="email" type="email" label={t("email")} autoComplete="email" required />
         <Field
           name="password"
           type="password"
-          label="Mot de passe"
+          label={t("password")}
           autoComplete="current-password"
           required
         />
-        <SubmitButton className="w-full" pendingLabel="Connexion…">
-          Se connecter
+        <SubmitButton className="w-full" pendingLabel={t("loginPending")}>
+          {t("loginSubmit")}
         </SubmitButton>
       </Form>
       <div className="mt-6 flex flex-wrap items-center justify-between gap-3">
@@ -45,9 +51,9 @@ export default function LoginPage({ searchParams }: PageProps<"/login">) {
           <ForgotPasswordLink />
         </Suspense>
         <p className="text-sm text-ink-300">
-          Pas encore de compte ?{" "}
+          {t("noAccount")}{" "}
           <Link href="/register" className="text-brand-300 hover:text-brand-200">
-            Créer un compte
+            {t("createAccount")}
           </Link>
         </p>
       </div>

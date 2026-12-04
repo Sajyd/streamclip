@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { IngestSourceForm } from "@/components/app/ingest-credentials";
 import { LiveMonitor } from "@/components/app/live-monitor";
@@ -19,6 +20,7 @@ export function LiveStudio({
   highlights: Highlight[];
   timeZone: string;
 }) {
+  const t = useTranslations("liveUi");
   const [activeSlot, setActiveSlot] = useState(0);
   const multi = Boolean(source && (source.max_slots || 1) > 1);
 
@@ -34,13 +36,10 @@ export function LiveStudio({
       />
       {source ? (
         <Card>
-          <CardTitle>Réglages du live</CardTitle>
+          <CardTitle>{t("liveSettingsTitle")}</CardTitle>
           <CardDescription>
-            Collez l&apos;URL complète du live (ex. https://www.twitch.tv/…) — la plateforme
-            est détectée automatiquement. On tire la vidéo depuis l&apos;URL ; RTMP reste optionnel.
-            {multi
-              ? ` Ajoutez jusqu’à ${source.max_slots} lives avec + — chacun a son instance.`
-              : null}
+            {t("liveSettingsDesc")}
+            {multi ? t("liveSettingsMulti", { max: source.max_slots }) : null}
           </CardDescription>
           <div className="mt-5">
             <IngestSourceForm

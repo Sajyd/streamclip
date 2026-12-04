@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { cx } from "@/lib/format";
@@ -85,6 +86,7 @@ export function ToastOnMount({ message, tone }: { message: string; tone: ToastTo
 }
 
 export function Toaster() {
+  const t = useTranslations("common");
   const [current, setCurrent] = useState<ToastRecord[]>(empty);
   useEffect(() => subscribe(() => setCurrent(snapshot())), []);
   if (current.length === 0) return null;
@@ -108,7 +110,7 @@ export function Toaster() {
           <button
             type="button"
             onClick={() => dismiss(item.id)}
-            aria-label="Fermer"
+            aria-label={t("toastClose")}
             className={cx(
               "inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-base leading-none",
               "transition-colors hover:bg-white/10",

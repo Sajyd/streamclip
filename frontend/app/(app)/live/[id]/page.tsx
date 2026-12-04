@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Suspense } from "react";
@@ -7,6 +8,7 @@ import { highlightMediaUrlAction } from "@/app/actions/highlights";
 import { LiveHighlightStudio } from "@/components/app/live-highlight-studio";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, Skeleton } from "@/components/ui/primitives";
+import type { Locale } from "@/i18n/config";
 import {
   getBillingOverview,
   getHighlights,
@@ -15,7 +17,10 @@ import {
 } from "@/lib/dal";
 import { formatDateTime, formatDuration } from "@/lib/format";
 
-export const metadata: Metadata = { title: "Live" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("live");
+  return { title: t("metaTitle") };
+}
 
 type Props = { params: Promise<{ id: string }> };
 
@@ -23,6 +28,9 @@ async function LiveDetail({ params }: Props) {
   const { id } = await params;
   if (!/^[0-9a-f-]{36}$/i.test(id)) notFound();
   const path = `/live/${id}`;
+  const locale = (await getLocale()) as Locale;
+  const t = await getTranslations("live");
+  const tc = await getTranslations("common");
   const { token, me } = await requireSession(path);
   if (!me.capabilities.ingest_keys) notFound();
 
@@ -40,27 +48,26 @@ async function LiveDetail({ params }: Props) {
   ]);
 
   const timeZone = me.user.timezone;
-  const title = session.title?.trim() || "Live sans titre";
+  const title = session.title?.trim() || t("untitled");
+  const emDash = tc("emDash");
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Live</p>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{t("eyebrow")}</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">{title}</h1>
-          <p className="mt-1.5 text-sm text-ink-300">
-            Highlights de cette session et options de personnalisation pour l’export vertical.
-          </p>
+          <p className="mt-1.5 text-sm text-ink-300">{t("detailSubtitle")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Link href="/live" className={buttonClasses({ variant: "secondary", size: "sm" })}>
-            Suivi en direct
+            {t("backToLive")}
           </Link>
           <Link
             href={`/highlights?live=${id}`}
             className={buttonClasses({ variant: "secondary", size: "sm" })}
           >
-            Galerie filtrée
+            {t("filteredGallery")}
           </Link>
         </div>
       </div>
@@ -73,21 +80,21 @@ async function LiveDetail({ params }: Props) {
           ) : null}
         </div>
         <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-sm">
-          <dt className="text-ink-400">Créé</dt>
-          <dd className="text-ink-100">{formatDateTime(session.created_at, timeZone)}</dd>
-          <dt className="text-ink-400">Démarré</dt>
+          <dt className="text-ink-400">{t("created")}</dt>
+          <dd className="text-ink-100">{formatDateTime(session.created_at, timeZone, locale)}</dd>
+          <dt className="text-ink-400">{t("started")}</dt>
           <dd className="text-ink-100">
-            {session.started_at ? formatDateTime(session.started_at, timeZone) : "—"}
+            {session.started_at ? formatDateTime(session.started_at, timeZone, locale) : emDash}
           </dd>
-          <dt className="text-ink-400">Terminé</dt>
+          <dt className="text-ink-400">{t("ended")}</dt>
           <dd className="text-ink-100">
-            {session.ended_at ? formatDateTime(session.ended_at, timeZone) : "—"}
+            {session.ended_at ? formatDateTime(session.ended_at, timeZone, locale) : emDash}
           </dd>
-          <dt className="text-ink-400">Traité</dt>
+          <dt className="text-ink-400">{t("processed")}</dt>
           <dd className="text-ink-100">
-            {formatDuration(Math.floor(session.processed_ms / 1000))} · {session.clips_count} clip
-            {session.clips_count > 1 ? "s" : ""} · {highlights.total} highlight
-            {highlights.total > 1 ? "s" : ""}
+            {formatDuration(Math.floor(session.processed_ms / 1000))} ·{" "}
+            {t("clipCount", { count: session.clips_count })} ·{" "}
+            {t("highlightCount", { count: highlights.total })}
           </dd>
         </dl>
       </Card>

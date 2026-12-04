@@ -1,6 +1,7 @@
 "use client";
 
 import { motion, useReducedMotion } from "framer-motion";
+import { useTranslations } from "next-intl";
 
 const EASE = [0.22, 1, 0.36, 1] as const;
 
@@ -91,58 +92,55 @@ function SocialGlyph() {
   );
 }
 
-const STAGES = [
-  {
-    id: "url",
-    label: "Vous collez l’URL",
-    sub: "Twitch, YouTube, Kick ou TikTok",
-    detail:
-      "Collez le lien de votre live (ex. twitch.tv/…). La plateforme est détectée automatiquement. OBS reste optionnel si vous préférez le RTMP.",
-    Glyph: UrlGlyph,
-  },
-  {
-    id: "streamclip",
-    label: "STREAMCLIP suit le live",
-    sub: "Dès qu’il est en ligne, on démarre",
-    detail:
-      "On ping le live, on rattrape depuis le début disponible, puis on reste sur le direct — rires, actions et punches sont repérés en continu.",
-    Glyph: StreamclipGlyph,
-  },
-  {
-    id: "clips",
-    label: "Des clips prêts",
-    sub: "Courts, verticaux et sous-titrés",
-    detail:
-      "Chaque moment fort devient un clip mobile déjà découpé, recadré et sous-titré, prêt pour Shorts, TikTok et Reels.",
-    Glyph: ClipGlyph,
-  },
-  {
-    id: "social",
-    label: "Vous publiez",
-    sub: "En un clic, ou automatiquement",
-    detail:
-      "Publiez directement sur YouTube, TikTok et Instagram, ou téléchargez les clips pour le faire vous-même.",
-    Glyph: SocialGlyph,
-  },
-] as const;
+const STAGE_GLYPHS = {
+  url: UrlGlyph,
+  streamclip: StreamclipGlyph,
+  clips: ClipGlyph,
+  social: SocialGlyph,
+} as const;
 
 export function ConceptFlow() {
+  const t = useTranslations("marketing");
   const reduceMotion = useReducedMotion();
   const animate = !reduceMotion;
+
+  const stages = [
+    {
+      id: "url" as const,
+      label: t("flowUrlLabel"),
+      sub: t("flowUrlSub"),
+      detail: t("flowUrlDetail"),
+    },
+    {
+      id: "streamclip" as const,
+      label: t("flowStreamclipLabel"),
+      sub: t("flowStreamclipSub"),
+      detail: t("flowStreamclipDetail"),
+    },
+    {
+      id: "clips" as const,
+      label: t("flowClipsLabel"),
+      sub: t("flowClipsSub"),
+      detail: t("flowClipsDetail"),
+    },
+    {
+      id: "social" as const,
+      label: t("flowSocialLabel"),
+      sub: t("flowSocialSub"),
+      detail: t("flowSocialDetail"),
+    },
+  ];
 
   return (
     <div id="fonctionnement" className="relative scroll-mt-20">
       <div className="mx-auto max-w-2xl text-center">
         <p className="text-xs font-medium tracking-[0.22em] text-brand-300 uppercase">
-          Fonctionnement
+          {t("flowEyebrow")}
         </p>
         <h2 className="mt-3 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-          Du direct au clip, sans montage
+          {t("flowTitle")}
         </h2>
-        <p className="mt-4 text-base leading-relaxed text-ink-300">
-          Collez l’URL de votre live : STREAMCLIP le détecte, le suit et en sort les meilleurs
-          moments en clips prêts à poster — sans brancher OBS.
-        </p>
+        <p className="mt-4 text-base leading-relaxed text-ink-300">{t("flowIntro")}</p>
       </div>
 
       <div className="relative mx-auto mt-10 max-w-3xl overflow-hidden rounded-[2rem] border border-white/10 bg-ink-950/80 sm:mt-12">
@@ -152,9 +150,9 @@ export function ConceptFlow() {
         />
 
         <ol className="relative flex flex-col px-6 py-10 sm:px-10 sm:py-12">
-          {STAGES.map((stage, index) => {
-            const Glyph = stage.Glyph;
-            const last = index === STAGES.length - 1;
+          {stages.map((stage, index) => {
+            const Glyph = STAGE_GLYPHS[stage.id];
+            const last = index === stages.length - 1;
             return (
               <li key={stage.id} className="relative flex gap-5 sm:gap-6">
                 <div className="flex w-14 shrink-0 flex-col items-center sm:w-16">

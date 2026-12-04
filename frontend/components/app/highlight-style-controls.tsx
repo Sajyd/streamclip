@@ -1,6 +1,7 @@
 "use client";
 
-import type { ReactNode } from "react";
+import { useMemo, type ReactNode } from "react";
+import { useTranslations } from "next-intl";
 
 import type { HighlightStyle } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
@@ -15,26 +16,17 @@ type Props = {
   className?: string;
 };
 
-const FONT_OPTIONS: Array<{ value: HighlightStyle["font"]; label: string }> = [
-  { value: "komika", label: "Komika" },
-  { value: "impact", label: "Impact" },
-  { value: "montserrat", label: "Montserrat" },
-  { value: "bebas", label: "Bebas" },
-  { value: "system", label: "Système" },
+const FONT_VALUES: HighlightStyle["font"][] = [
+  "komika",
+  "impact",
+  "montserrat",
+  "bebas",
+  "system",
 ];
 
-const ANIM_OPTIONS: Array<{ value: HighlightStyle["caption_animation"]; label: string }> = [
-  { value: "none", label: "Aucune" },
-  { value: "scale", label: "Scale" },
-  { value: "bounce", label: "Bounce" },
-  { value: "fade", label: "Fade" },
-];
+const ANIM_VALUES: HighlightStyle["caption_animation"][] = ["none", "scale", "bounce", "fade"];
 
-const POSITION_OPTIONS: Array<{ value: HighlightStyle["caption_position"]; label: string }> = [
-  { value: "top", label: "Haut" },
-  { value: "center", label: "Centre" },
-  { value: "bottom", label: "Bas" },
-];
+const POSITION_VALUES: HighlightStyle["caption_position"][] = ["top", "center", "bottom"];
 
 function FieldLabel({ children }: { children: ReactNode }) {
   return <span className="mb-1.5 block text-xs font-medium text-ink-300">{children}</span>;
@@ -86,6 +78,36 @@ export function HighlightStyleControls({
   onSaveAsDefault,
   className,
 }: Props) {
+  const t = useTranslations("highlightsUi");
+  const fontOptions = useMemo(
+    () =>
+      FONT_VALUES.map((font) => ({
+        value: font,
+        label:
+          font === "system"
+            ? t("fontSystem")
+            : font.charAt(0).toUpperCase() + font.slice(1),
+      })),
+    [t],
+  );
+  const animOptions = useMemo(
+    () =>
+      ANIM_VALUES.map((anim) => ({
+        value: anim,
+        label: anim === "none" ? t("animNone") : anim.charAt(0).toUpperCase() + anim.slice(1),
+      })),
+    [t],
+  );
+  const positionOptions = useMemo(
+    () =>
+      POSITION_VALUES.map((pos) => ({
+        value: pos,
+        label:
+          pos === "top" ? t("posTop") : pos === "center" ? t("posCenter") : t("posBottom"),
+      })),
+    [t],
+  );
+
   function patch(partial: Partial<HighlightStyle>) {
     onChange({ ...value, ...partial });
   }
@@ -93,14 +115,14 @@ export function HighlightStyleControls({
   return (
     <div className={cx("space-y-5", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm font-medium text-white">Personnalisation</p>
+        <p className="text-sm font-medium text-white">{t("customization")}</p>
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             className="text-xs text-brand-300 hover:text-brand-200"
             onClick={() => onChange(DEFAULT_HIGHLIGHT_STYLE)}
           >
-            Réinitialiser
+            {t("reset")}
           </button>
           {onSaveAsDefault ? (
             <button
@@ -108,7 +130,7 @@ export function HighlightStyleControls({
               className={buttonClasses({ variant: "secondary", size: "sm" })}
               onClick={onSaveAsDefault}
             >
-              Enregistrer comme défaut
+              {t("saveAsDefault")}
             </button>
           ) : null}
         </div>
@@ -116,13 +138,13 @@ export function HighlightStyleControls({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <label className="block">
-          <FieldLabel>Police des sous-titres</FieldLabel>
+          <FieldLabel>{t("captionFont")}</FieldLabel>
           <select
             className={selectClassName()}
             value={value.font}
             onChange={(e) => patch({ font: e.target.value as HighlightStyle["font"] })}
           >
-            {FONT_OPTIONS.map((opt) => (
+            {fontOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -131,7 +153,7 @@ export function HighlightStyleControls({
         </label>
 
         <label className="block">
-          <FieldLabel>Animation du mot actif</FieldLabel>
+          <FieldLabel>{t("activeWordAnim")}</FieldLabel>
           <select
             className={selectClassName()}
             value={value.caption_animation}
@@ -141,7 +163,7 @@ export function HighlightStyleControls({
               })
             }
           >
-            {ANIM_OPTIONS.map((opt) => (
+            {animOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -150,7 +172,7 @@ export function HighlightStyleControls({
         </label>
 
         <label className="block">
-          <FieldLabel>Position des sous-titres</FieldLabel>
+          <FieldLabel>{t("captionPosition")}</FieldLabel>
           <select
             className={selectClassName()}
             value={value.caption_position}
@@ -160,7 +182,7 @@ export function HighlightStyleControls({
               })
             }
           >
-            {POSITION_OPTIONS.map((opt) => (
+            {positionOptions.map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
               </option>
@@ -169,7 +191,7 @@ export function HighlightStyleControls({
         </label>
 
         <label className="block">
-          <FieldLabel>Cadrage gameplay</FieldLabel>
+          <FieldLabel>{t("gameplayFit")}</FieldLabel>
           <select
             className={selectClassName()}
             value={value.gameplay_fit}
@@ -177,13 +199,13 @@ export function HighlightStyleControls({
               patch({ gameplay_fit: e.target.value as HighlightStyle["gameplay_fit"] })
             }
           >
-            <option value="height">Hauteur</option>
-            <option value="width">Largeur</option>
+            <option value="height">{t("fitHeight")}</option>
+            <option value="width">{t("fitWidth")}</option>
           </select>
         </label>
 
         <label className="block">
-          <FieldLabel>Couleur sous-titres</FieldLabel>
+          <FieldLabel>{t("captionColor")}</FieldLabel>
           <input
             type="color"
             value={value.caption_color}
@@ -193,7 +215,7 @@ export function HighlightStyleControls({
         </label>
 
         <label className="block">
-          <FieldLabel>Couleur highlight</FieldLabel>
+          <FieldLabel>{t("highlightColor")}</FieldLabel>
           <input
             type="color"
             value={value.highlight_color}
@@ -205,7 +227,7 @@ export function HighlightStyleControls({
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Range
-          label="Échelle gameplay"
+          label={t("gameplayScale")}
           value={Number(value.gameplay_scale.toFixed(2))}
           min={0.6}
           max={1.8}
@@ -213,7 +235,7 @@ export function HighlightStyleControls({
           onChange={(n) => patch({ gameplay_scale: n })}
         />
         <Range
-          label="Échelle caméra"
+          label={t("cameraScale")}
           value={Number(value.camera_scale.toFixed(2))}
           min={0.6}
           max={1.8}
@@ -221,7 +243,7 @@ export function HighlightStyleControls({
           onChange={(n) => patch({ camera_scale: n })}
         />
         <Range
-          label="Gameplay X"
+          label={t("gameplayX")}
           value={value.gameplay_offset_x}
           min={-40}
           max={40}
@@ -230,7 +252,7 @@ export function HighlightStyleControls({
           onChange={(n) => patch({ gameplay_offset_x: n })}
         />
         <Range
-          label="Gameplay Y"
+          label={t("gameplayY")}
           value={value.gameplay_offset_y}
           min={-40}
           max={40}
@@ -239,7 +261,7 @@ export function HighlightStyleControls({
           onChange={(n) => patch({ gameplay_offset_y: n })}
         />
         <Range
-          label="Caméra X"
+          label={t("cameraX")}
           value={value.camera_offset_x}
           min={-40}
           max={40}
@@ -248,7 +270,7 @@ export function HighlightStyleControls({
           onChange={(n) => patch({ camera_offset_x: n })}
         />
         <Range
-          label="Caméra Y"
+          label={t("cameraY")}
           value={value.camera_offset_y}
           min={-40}
           max={40}

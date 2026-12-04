@@ -1,3 +1,4 @@
+import { getTranslations } from "next-intl/server";
 import type { ReactNode } from "react";
 
 import { SiteFooter, SiteHeader } from "@/components/marketing/site-chrome";
@@ -8,7 +9,7 @@ export const publisher = {
   contact: process.env.LEGAL_CONTACT_EMAIL?.trim() || null,
 };
 
-export function LegalPage({
+export async function LegalPage({
   title,
   updated,
   children,
@@ -17,12 +18,13 @@ export function LegalPage({
   updated: string;
   children: ReactNode;
 }) {
+  const t = await getTranslations("legal.shared");
   return (
     <>
       <SiteHeader />
       <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-14 sm:px-6">
         <h1 className="text-3xl font-semibold tracking-tight text-white">{title}</h1>
-        <p className="mt-2 text-sm text-ink-400">Version du {updated}</p>
+        <p className="mt-2 text-sm text-ink-400">{t("versionOf", { date: updated })}</p>
         <div className="mt-10 space-y-10">{children}</div>
       </main>
       <SiteFooter />
@@ -41,21 +43,19 @@ export function LegalSection({ title, children }: { title: string; children: Rea
   );
 }
 
-export function PublisherIdentity() {
+export async function PublisherIdentity() {
+  const t = await getTranslations("legal.shared");
   return (
     <>
       {publisher.identity ? (
-        <p>Le service STREAMCLIP est édité par {publisher.identity}.</p>
+        <p>{t("publisherWithIdentity", { identity: publisher.identity })}</p>
       ) : (
-        <p>
-          Le service STREAMCLIP est opéré en production. L&apos;identité complète de l&apos;éditeur
-          (dénomination, adresse, immatriculation) est publiée sur cette page dès qu&apos;elle est
-          renseignée dans la configuration du site.
-        </p>
+        <p>{t("publisherPending")}</p>
       )}
       {publisher.contact ? (
         <p>
-          Contact : <a href={`mailto:${publisher.contact}`}>{publisher.contact}</a>.
+          {t("contactIntro")}{" "}
+          <a href={`mailto:${publisher.contact}`}>{publisher.contact}</a>.
         </p>
       ) : null}
     </>

@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import {
   connectSocialAction,
@@ -30,6 +31,8 @@ export function SocialConnections({
   initial: SocialAccountList;
   canManage: boolean;
 }) {
+  const t = useTranslations("social");
+  const tc = useTranslations("common");
   const [accounts, setAccounts] = useState(initial.items);
   const [auto, setAuto] = useState(
     () => new Set(initial.items.filter((a) => a.auto_publish).map((a) => a.platform)),
@@ -57,14 +60,13 @@ export function SocialConnections({
 
   return (
     <div className="space-y-5">
-      <Notice tone="neutral" title="Publication automatique">
-        Connectez YouTube, TikTok et Instagram via leurs connexions officielles. Activez ensuite la
-        publication auto : dès qu&apos;un clip est prêt, STREAMCLIP le pousse sur les réseaux choisis.
+      <Notice tone="neutral" title={t("autoPublishTitle")}>
+        {t("autoPublishBody")}
       </Notice>
 
       {!initial.oauth_available ? (
-        <Notice tone="warn" title="Connexion sociale indisponible">
-          La publication automatique n&apos;est pas activée sur cette plateforme.
+        <Notice tone="warn" title={t("oauthUnavailableTitle")}>
+          {t("oauthUnavailableBody")}
         </Notice>
       ) : null}
 
@@ -80,12 +82,12 @@ export function SocialConnections({
             >
               <div className="flex items-center justify-between gap-2">
                 <p className="font-medium text-white">{platform.label}</p>
-                <Badge tone={linked ? "ok" : "warn"}>{linked ? "Connecté" : "Libre"}</Badge>
+                <Badge tone={linked ? "ok" : "warn"}>{linked ? t("connected") : t("available")}</Badge>
               </div>
               {linked ? (
                 <p className="mt-2 truncate text-xs text-ink-400">{linked.display_name}</p>
               ) : (
-                <p className="mt-2 text-xs text-ink-400">Autorisez STREAMCLIP à publier.</p>
+                <p className="mt-2 text-xs text-ink-400">{t("authorizePublish")}</p>
               )}
               {canManage && initial.oauth_available ? (
                 linked ? (
@@ -99,7 +101,7 @@ export function SocialConnections({
                         className: "min-h-11 w-full touch-manipulation",
                       })}
                     >
-                      {disconnecting ? "Déconnexion…" : "Déconnecter"}
+                      {disconnecting ? t("disconnecting") : t("disconnect")}
                     </button>
                   </form>
                 ) : (
@@ -110,7 +112,7 @@ export function SocialConnections({
                       disabled={connecting}
                       className={buttonClasses({ className: "w-full" })}
                     >
-                      {connecting ? "Redirection…" : "Connecter"}
+                      {connecting ? t("redirecting") : t("connect")}
                     </button>
                   </form>
                 )
@@ -122,7 +124,7 @@ export function SocialConnections({
 
       {canManage && initial.oauth_available ? (
         <form action={autoAction} className="space-y-3 rounded-2xl border border-white/10 p-4">
-          <p className="text-sm font-medium text-white">Publier automatiquement sur</p>
+          <p className="text-sm font-medium text-white">{t("autoPublishOn")}</p>
           <div className="flex flex-wrap gap-3">
             {PLATFORMS.map((platform) => {
               const checked = auto.has(platform.id);
@@ -158,7 +160,7 @@ export function SocialConnections({
             disabled={savingAuto}
             className={buttonClasses({ variant: "secondary" })}
           >
-            {savingAuto ? "Enregistrement…" : "Enregistrer"}
+            {savingAuto ? t("saving") : tc("save")}
           </button>
         </form>
       ) : null}

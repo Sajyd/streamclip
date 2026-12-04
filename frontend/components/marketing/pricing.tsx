@@ -1,8 +1,10 @@
+import { getLocale, getTranslations } from "next-intl/server";
 import { connection } from "next/server";
 
 import { PlanCard, PlanGrid } from "@/components/plan-card";
 import { ButtonLink } from "@/components/ui/button";
 import { Notice, Skeleton } from "@/components/ui/primitives";
+import { intlLocale, type Locale } from "@/i18n/config";
 import { getPublicInfo } from "@/lib/dal";
 
 const HIGHLIGHTED_PLAN = "creator";
@@ -11,11 +13,13 @@ const HIGHLIGHTED_PLAN = "creator";
 export async function Pricing() {
   // The API is not reachable while the site is being built.
   await connection();
+  const t = await getTranslations("marketing");
+  const locale = (await getLocale()) as Locale;
   const info = await getPublicInfo();
   if (!info) {
     return (
-      <Notice tone="warn" title="Offres momentanément indisponibles">
-        Le catalogue n&apos;a pas pu être chargé. Rechargez la page dans un instant.
+      <Notice tone="warn" title={t("pricingUnavailableTitle")}>
+        {t("pricingUnavailableBody")}
       </Notice>
     );
   }
@@ -24,9 +28,8 @@ export async function Pricing() {
   return (
     <div className="space-y-6">
       {meta.capabilities.billing_test_mode ? (
-        <Notice tone="warn" title="Paiements en mode test">
-          Les abonnements sont actuellement traités dans l&apos;environnement de test de notre
-          prestataire de paiement : aucune carte réelle n&apos;est débitée.
+        <Notice tone="warn" title={t("pricingTestTitle")}>
+          {t("pricingTestBody")}
         </Notice>
       ) : null}
       <PlanGrid>
@@ -42,7 +45,7 @@ export async function Pricing() {
                   variant={plan.code === HIGHLIGHTED_PLAN ? "primary" : "secondary"}
                   className="w-full"
                 >
-                  {plan.price_cents === 0 ? "Commencer gratuitement" : `Choisir ${plan.name}`}
+                  {plan.price_cents === 0 ? t("ctaStart") : t("pricingChoose", { name: plan.name })}
                 </ButtonLink>
               ) : null
             }
@@ -50,8 +53,9 @@ export async function Pricing() {
         ))}
       </PlanGrid>
       <p className="text-center text-xs text-ink-400">
-        Prix TTC, TVA de {new Intl.NumberFormat("fr-FR").format(catalog.vat_rate_percent)} % incluse.
-        Sans engagement : changez d&apos;offre ou résiliez à tout moment depuis votre espace.
+        {t("pricingVat", {
+          rate: new Intl.NumberFormat(intlLocale(locale)).format(catalog.vat_rate_percent),
+        })}
       </p>
     </div>
   );
@@ -59,7 +63,7 @@ export async function Pricing() {
 
 export function PricingFallback() {
   return (
-    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-5" aria-busy aria-label="Chargement des offres">
+    <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-5" aria-busy>
       {Array.from({ length: 5 }, (_, index) => (
         <Skeleton key={index} className="h-96 rounded-2xl" />
       ))}
@@ -74,11 +78,11 @@ export async function AvailabilityNotice() {
   if (!info || info.meta.capabilities.live_processing) {
     return null;
   }
+  const t = await getTranslations("marketing");
   return (
     <div className="mx-auto w-full max-w-6xl px-4 pt-6 sm:px-6">
-      <Notice tone="brand" title="Ouverture en cours">
-        Le traitement des lives sera disponible sous peu. Vous pouvez déjà créer votre compte et
-        enregistrer l&apos;URL de votre live.
+      <Notice tone="brand" title={t("availabilityTitle")}>
+        {t("availabilityBody")}
       </Notice>
     </div>
   );

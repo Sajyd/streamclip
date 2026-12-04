@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { markNotificationsReadAction } from "@/app/actions/account";
 import { Form, SubmitButton } from "@/components/ui/form";
@@ -44,6 +45,7 @@ function notificationHref(notification: Notification): string | null {
 }
 
 export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Props) {
+  const t = useTranslations("liveUi");
   const [current, setCurrent] = useState(notifications);
   const seen = useRef<Set<string> | null>(null);
 
@@ -89,24 +91,26 @@ export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Pr
     <Card className="flex h-full flex-col">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Activité</p>
-          <CardTitle className="mt-2">Notifications</CardTitle>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
+            {t("activityEyebrow")}
+          </p>
+          <CardTitle className="mt-2">{t("notificationsTitle")}</CardTitle>
           <CardDescription>
             {current.unread_count > 0
-              ? `${current.unread_count} non lue${current.unread_count > 1 ? "s" : ""}`
-              : "Vous êtes à jour."}
+              ? t("unreadCount", { count: current.unread_count })
+              : t("allCaughtUp")}
           </CardDescription>
         </div>
         {current.unread_count > 0 ? (
           <Form action={markNotificationsReadAction} className="space-y-0">
             <SubmitButton variant="ghost" size="sm">
-              Tout marquer comme lu
+              {t("markAllRead")}
             </SubmitButton>
           </Form>
         ) : null}
       </div>
       {current.items.length === 0 ? (
-        <p className="mt-6 text-sm text-ink-400">Aucune notification pour le moment.</p>
+        <p className="mt-6 text-sm text-ink-400">{t("noNotifications")}</p>
       ) : (
         <ul className="mt-4 max-h-56 flex-1 divide-y divide-white/5 overflow-y-auto">
           {current.items.slice(0, 6).map((notification) => {
@@ -126,7 +130,7 @@ export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Pr
                 </p>
                 <p className="mt-1 text-xs text-ink-500">
                   {formatDateTime(notification.created_at, timeZone)}
-                  {href ? " · Ouvrir" : null}
+                  {href ? ` · ${t("open")}` : null}
                 </p>
               </>
             );

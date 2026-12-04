@@ -1,24 +1,25 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
 import { cx } from "@/lib/format";
 
-const LINKS = [
-  { href: "/admin", label: "Vue d'ensemble", exact: true },
-  { href: "/admin/users", label: "Utilisateurs" },
-  { href: "/admin/subscriptions", label: "Abonnements & MRR" },
-  { href: "/admin/lives", label: "Lives" },
-  { href: "/admin/clips", label: "Clips" },
-  { href: "/admin/exports", label: "Exports" },
-];
-
 export function AdminNav() {
+  const t = useTranslations("admin");
   const pathname = usePathname();
+  const links = [
+    { href: "/admin", label: t("navOverview"), exact: true },
+    { href: "/admin/users", label: t("navUsers") },
+    { href: "/admin/subscriptions", label: t("navSubscriptions") },
+    { href: "/admin/lives", label: t("navLives") },
+    { href: "/admin/clips", label: t("navClips") },
+    { href: "/admin/exports", label: t("navExports") },
+  ];
   return (
-    <nav aria-label="Administration" className="flex flex-wrap items-center gap-1">
-      {LINKS.map((link) => {
+    <nav aria-label={t("navAria")} className="flex flex-wrap items-center gap-1">
+      {links.map((link) => {
         const active = link.exact
           ? pathname === link.href
           : pathname === link.href || pathname.startsWith(`${link.href}/`);

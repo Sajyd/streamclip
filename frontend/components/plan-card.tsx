@@ -1,27 +1,12 @@
+"use client";
+
+import { useLocale, useTranslations } from "next-intl";
 import type { ReactNode } from "react";
 
 import { Badge } from "@/components/ui/primitives";
+import type { Locale } from "@/i18n/config";
 import { cx, formatHours, formatPrice } from "@/lib/format";
 import type { Plan } from "@/types/api";
-
-function concurrentLivesLabel(count: number): string {
-  if (count >= 5) return `Jusqu’à ${count} lives à la fois`;
-  if (count > 1) return `${count} lives à la fois`;
-  return "1 live à la fois";
-}
-
-function planFeatures(plan: Plan): string[] {
-  const features = [`${formatHours(plan.included_seconds)} de live analysées par mois`];
-  features.push(
-    plan.max_clips_per_session === null
-      ? "Clips illimités par live"
-      : `${plan.max_clips_per_session} clips maximum par live`,
-  );
-  if (plan.clip_retention_days !== null) {
-    features.push(`Clips conservés ${plan.clip_retention_days} jours`);
-  }
-  return [...features, ...plan.features];
-}
 
 type PlanCardProps = {
   plan: Plan;
@@ -31,7 +16,32 @@ type PlanCardProps = {
   action?: ReactNode;
 };
 
-export function PlanCard({ plan, highlighted = false, current = false, action }: PlanCardProps) {
+export function PlanCard({
+  plan,
+  highlighted = false,
+  current = false,
+  action,
+}: PlanCardProps) {
+  const t = useTranslations("plans");
+  const locale = useLocale() as Locale;
+
+  function concurrentLivesLabel(count: number): string {
+    if (count >= 5) return t("upToLives", { count });
+    if (count > 1) return t("nLives", { count });
+    return t("oneLive");
+  }
+
+  const features = [
+    t("hoursPerMonth", { hours: formatHours(plan.included_seconds, locale) }),
+    plan.max_clips_per_session === null
+      ? t("unlimitedClips")
+      : t("maxClips", { count: plan.max_clips_per_session }),
+    ...(plan.clip_retention_days !== null
+      ? [t("retention", { days: plan.clip_retention_days })]
+      : []),
+    ...plan.features,
+  ];
+
   return (
     <article
       className={cx(
@@ -43,16 +53,16 @@ export function PlanCard({ plan, highlighted = false, current = false, action }:
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-lg font-semibold tracking-tight text-white">{plan.name}</h3>
-        {current ? <Badge tone="ok">Offre actuelle</Badge> : null}
-        {!current && highlighted ? <Badge tone="brand">Le plus choisi</Badge> : null}
+        {current ? <Badge tone="ok">{t("current")}</Badge> : null}
+        {!current && highlighted ? <Badge tone="brand">{t("mostChosen")}</Badge> : null}
       </div>
       <p className="mt-2 min-h-10 text-sm leading-relaxed text-ink-300">{plan.description}</p>
       <p className="mt-5 flex items-baseline gap-1.5">
         <span className="text-4xl font-semibold tracking-tight text-white">
-          {formatPrice(plan.price_cents, plan.currency)}
+          {formatPrice(plan.price_cents, plan.currency, locale)}
         </span>
         <span className="text-sm text-ink-400">
-          {plan.price_cents === 0 ? "pour toujours" : "TTC / mois"}
+          {plan.price_cents === 0 ? t("forever") : t("perMonth")}
         </span>
       </p>
       <p
@@ -64,7 +74,7 @@ export function PlanCard({ plan, highlighted = false, current = false, action }:
         {concurrentLivesLabel(plan.max_concurrent_streams)}
       </p>
       <ul className="mt-4 flex-1 space-y-2.5 text-sm text-ink-200">
-        {planFeatures(plan).map((feature) => (
+        {features.map((feature) => (
           <li key={feature} className="flex gap-2.5">
             <svg viewBox="0 0 20 20" aria-hidden className="mt-0.5 size-4 shrink-0 text-brand-400">
               <path

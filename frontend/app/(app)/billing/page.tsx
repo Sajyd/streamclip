@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { checkoutAction, portalAction } from "@/app/actions/billing";
@@ -11,20 +12,28 @@ import { ToastOnMount } from "@/components/ui/toast";
 import { getBillingOverview, getPublicInfo, requireSession } from "@/lib/dal";
 import type { BillingOverview, Plan } from "@/types/api";
 
-export const metadata: Metadata = { title: "Abonnement" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("billing");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/billing";
 
 type SearchParams = PageProps<"/billing">["searchParams"];
 
-function CheckoutOutcome({ outcome, overview }: { outcome: string | undefined; overview: BillingOverview }) {
+type BillingT = Awaited<ReturnType<typeof getTranslations<"billing">>>;
+
+function CheckoutOutcome({
+  outcome,
+  overview,
+  t,
+}: {
+  outcome: string | undefined;
+  overview: BillingOverview;
+  t: BillingT;
+}) {
   if (outcome === "canceled") {
-    return (
-      <ToastOnMount
-        tone="info"
-        message="Paiement annulé. Aucun montant n'a été débité."
-      />
-    );
+    return <ToastOnMount tone="info" message={t("checkoutCanceled")} />;
   }
   if (outcome !== "success") {
     return null;
@@ -33,26 +42,22 @@ function CheckoutOutcome({ outcome, overview }: { outcome: string | undefined; o
     return (
       <ToastOnMount
         tone="success"
-        message={`Votre offre ${overview.plan.name} est active. Votre quota mensuel a été mis à jour.`}
+        message={t("checkoutSuccess", { plan: overview.plan.name })}
       />
     );
   }
-  // The subscription is activated by the payment provider's confirmation,
-  // never by this return URL: the page waits for it.
   return (
     <>
       <AutoRefresh />
-      <Notice tone="brand" title="Paiement reçu, activation en cours">
-        Votre offre s&apos;active dès la confirmation du paiement, en général en quelques secondes.
-        Cette page se met à jour toute seule.
+      <Notice tone="brand" title={t("checkoutActivatingTitle")}>
+        {t("checkoutActivatingBody")}
       </Notice>
     </>
   );
 }
 
-function planAction(plan: Plan, overview: BillingOverview) {
+function planAction(plan: Plan, overview: BillingOverview, t: BillingT) {
   if (plan.code === overview.plan.code || overview.is_paid) {
-    // Paid subscribers change plan in the customer portal (proration, schedule).
     return null;
   }
   if (!plan.purchasable || !overview.billing_available || !overview.can_manage) {
@@ -61,14 +66,15 @@ function planAction(plan: Plan, overview: BillingOverview) {
   return (
     <Form action={checkoutAction} className="space-y-2">
       <input type="hidden" name="plan_code" value={plan.code} />
-      <SubmitButton className="w-full" pendingLabel="Ouverture du paiement…">
-        Choisir {plan.name}
+      <SubmitButton className="w-full" pendingLabel={t("choosePlanPending")}>
+        {t("choosePlan", { name: plan.name })}
       </SubmitButton>
     </Form>
   );
 }
 
 async function Billing({ searchParams }: { searchParams: SearchParams }) {
+  const t = await getTranslations("billing");
   const { token, me } = await requireSession(PATH);
   const [overview, info, query] = await Promise.all([
     getBillingOverview(token, PATH),
@@ -78,39 +84,33 @@ async function Billing({ searchParams }: { searchParams: SearchParams }) {
   const outcome = Array.isArray(query.checkout) ? query.checkout[0] : query.checkout;
   const timeZone = me.user.timezone;
   const canOpenPortal = overview.has_billing_account && overview.can_manage && overview.billing_available;
-  // The API closes sales (not the portal) while the service is not open.
   const salesClosed =
     overview.billing_available && !overview.is_paid && info !== null && !info.catalog.items.some((plan) => plan.purchasable);
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Abonnement</h1>
-        <p className="mt-1 text-sm text-ink-300">Votre offre, votre quota et vos factures.</p>
+        <h1 className="text-2xl font-semibold tracking-tight text-white">{t("title")}</h1>
+        <p className="mt-1 text-sm text-ink-300">{t("subtitle")}</p>
       </div>
 
-      <CheckoutOutcome outcome={outcome} overview={overview} />
+      <CheckoutOutcome outcome={outcome} overview={overview} t={t} />
 
       {overview.payment_failed ? (
-        <ToastOnMount
-          tone="error"
-          message="Le dernier paiement a échoué. Mettez à jour votre moyen de paiement pour conserver votre offre."
-        />
+        <ToastOnMount tone="error" message={t("paymentFailed")} />
       ) : null}
 
       {!overview.billing_available ? (
-        <Notice tone="warn" title="Paiement indisponible">
-          La souscription en ligne n&apos;est pas activée sur cette plateforme pour le moment.
+        <Notice tone="warn" title={t("paymentUnavailableTitle")}>
+          {t("paymentUnavailableBody")}
         </Notice>
       ) : salesClosed ? (
-        <Notice tone="brand" title="Offres payantes temporairement fermées">
-          Les abonnements payants ne sont pas proposés pour le moment. Votre compte reste sur
-          l&apos;offre gratuite.
+        <Notice tone="brand" title={t("salesClosedTitle")}>
+          {t("salesClosedBody")}
         </Notice>
       ) : overview.billing_test_mode ? (
-        <Notice tone="warn" title="Stripe en mode test">
-          Les clés Stripe de production ne sont pas encore configurées : aucune carte réelle
-          n&apos;est débitée. Carte de test : 4242 4242 4242 4242.
+        <Notice tone="warn" title={t("stripeTestTitle")}>
+          {t("stripeTestBody")}
         </Notice>
       ) : null}
 
@@ -121,34 +121,26 @@ async function Billing({ searchParams }: { searchParams: SearchParams }) {
 
       {canOpenPortal ? (
         <Card>
-          <CardTitle>Gérer mon abonnement</CardTitle>
-          <CardDescription>
-            Changer d&apos;offre, mettre à jour le moyen de paiement, télécharger vos factures ou
-            résilier : tout se fait sur l&apos;espace client sécurisé de Stripe, notre prestataire de
-            paiement.
-          </CardDescription>
+          <CardTitle>{t("manageTitle")}</CardTitle>
+          <CardDescription>{t("manageDesc")}</CardDescription>
           <Form action={portalAction} className="mt-4 space-y-2">
-            <SubmitButton variant="secondary" pendingLabel="Ouverture…">
-              Ouvrir l&apos;espace client
+            <SubmitButton variant="secondary" pendingLabel={t("openPortalPending")}>
+              {t("openPortal")}
             </SubmitButton>
           </Form>
         </Card>
       ) : null}
 
       {!overview.can_manage ? (
-        <Notice tone="neutral">
-          Seul un administrateur de l&apos;espace peut modifier l&apos;abonnement.
-        </Notice>
+        <Notice tone="neutral">{t("adminOnly")}</Notice>
       ) : null}
 
       <section aria-labelledby="offres">
         <h2 id="offres" className="text-lg font-semibold text-white">
-          Les offres
+          {t("plansHeading")}
         </h2>
         <p className="mt-1 mb-5 text-sm text-ink-300">
-          {overview.is_paid
-            ? "Pour passer à une autre offre, ouvrez l'espace client : la montée en gamme est immédiate, la descente prend effet à la fin de la période payée."
-            : "Prix TTC, sans engagement : vous pouvez résilier à tout moment."}
+          {overview.is_paid ? t("plansIntroPaid") : t("plansIntroFree")}
         </p>
         {info ? (
           <PlanGrid>
@@ -158,21 +150,22 @@ async function Billing({ searchParams }: { searchParams: SearchParams }) {
                 plan={plan}
                 current={plan.code === overview.plan.code}
                 highlighted={plan.code === overview.plan.code}
-                action={planAction(plan, overview)}
+                action={planAction(plan, overview, t)}
               />
             ))}
           </PlanGrid>
         ) : (
-          <Notice tone="warn">Le catalogue n&apos;a pas pu être chargé. Rechargez la page.</Notice>
+          <Notice tone="warn">{t("catalogError")}</Notice>
         )}
       </section>
     </div>
   );
 }
 
-function BillingSkeleton() {
+async function BillingSkeleton() {
+  const t = await getTranslations("billing");
   return (
-    <div className="space-y-6" aria-busy aria-label="Chargement de l'abonnement">
+    <div className="space-y-6" aria-busy aria-label={t("loadingAria")}>
       <Skeleton className="h-10 w-48" />
       <div className="grid gap-6 lg:grid-cols-2">
         <Skeleton className="h-56" />

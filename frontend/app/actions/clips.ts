@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { refresh } from "next/cache";
 
 import { api } from "@/lib/api";
@@ -13,8 +14,9 @@ export async function clipDownloadUrlAction(
   formData: FormData,
 ): Promise<DownloadState> {
   const clipId = String(formData.get("clip_id") ?? "");
+  const t = await getTranslations("actions");
   if (!/^[0-9a-f-]{36}$/i.test(clipId)) {
-    return { status: "error", message: "Clip invalide." };
+    return { status: "error", message: t("invalidClip") };
   }
   const result = await authorized((token) =>
     api<{ url: string }>(`/clips/${clipId}/download-url`, { token }),
@@ -22,7 +24,7 @@ export async function clipDownloadUrlAction(
   if (!result.ok) {
     return failure(result.error);
   }
-  return { status: "success", message: "Téléchargement prêt.", url: result.data.url };
+  return { status: "success", message: t("downloadReady"), url: result.data.url };
 }
 
 export async function publishClipAction(
@@ -31,11 +33,12 @@ export async function publishClipAction(
 ): Promise<FormState> {
   const clipId = String(formData.get("clip_id") ?? "");
   const platform = String(formData.get("platform") ?? "");
+  const t = await getTranslations("actions");
   if (!/^[0-9a-f-]{36}$/i.test(clipId)) {
-    return { status: "error", message: "Clip invalide." };
+    return { status: "error", message: t("invalidClip") };
   }
   if (platform !== "youtube" && platform !== "tiktok" && platform !== "instagram") {
-    return { status: "error", message: "Réseau invalide." };
+    return { status: "error", message: t("invalidNetwork") };
   }
   const result = await authorized((token) =>
     api<{ message: string }>(`/clips/${clipId}/publish`, {
@@ -48,5 +51,5 @@ export async function publishClipAction(
     return failure(result.error);
   }
   refresh();
-  return success(result.data.message || "Publication lancée.");
+  return success(result.data.message || t("publishStarted"));
 }

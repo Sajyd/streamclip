@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { refresh } from "next/cache";
 
 import { api } from "@/lib/api";
@@ -43,11 +44,18 @@ export async function saveIngestSourceAction(
     return failure(result.error, values);
   }
   refresh();
+  const t = await getTranslations("actions");
   const saved = result.data.slots
     .map((slot, index) => {
-      const video = slot.mode === "watch" ? "URL" : "RTMP";
+      const video = slot.mode === "watch" ? t("videoUrl") : t("videoRtmp");
       const problem = slot.chat_error ? ` — ${slot.chat_error}` : "";
-      return `Live ${index + 1} : ${video} (${slot.platform}) · ${slot.channel}${problem}`;
+      return t("sourceSavedSlot", {
+        n: index + 1,
+        video,
+        platform: slot.platform,
+        channel: slot.channel,
+        problem,
+      });
     })
     .join(". ");
   return success(`${saved}.`);
@@ -68,13 +76,10 @@ export async function issueIngestKeyAction(
   if (!result.ok) {
     return failure(result.error, { label });
   }
+  const t = await getTranslations("actions");
   // Do not refresh here: a remount would drop the one-time clear secret.
   return {
-    ...success(
-      result.data.stream_key
-        ? "Clé créée. Copiez-la maintenant : elle ne sera plus réaffichée."
-        : "Clé créée.",
-    ),
+    ...success(result.data.stream_key ? t("keyCreatedCopy") : t("keyCreated")),
     key: result.data,
   };
 }
@@ -95,8 +100,9 @@ export async function rotateIngestKeyAction(
     return failure(result.error, { label });
   }
   // Do not refresh here: a remount would drop the one-time clear secret.
+  const t = await getTranslations("actions");
   return {
-    ...success("Nouvelle clé émise. L'ancienne ne fonctionne plus. Copiez la clé maintenant."),
+    ...success(t("keyRotated")),
     key: result.data,
   };
 }
@@ -109,7 +115,8 @@ export async function revokeIngestKeyAction(): Promise<FormState> {
     return failure(result.error);
   }
   refresh();
-  return success("Clé d'ingestion révoquée.");
+  const t = await getTranslations("actions");
+  return success(t("keyRevoked"));
 }
 
 /** Start dedicated spot for the logged-in org → RTMP URL for OBS. */

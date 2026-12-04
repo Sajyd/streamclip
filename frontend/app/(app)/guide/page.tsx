@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { SetupTutorial } from "@/components/app/setup-tutorial";
@@ -6,11 +7,15 @@ import { ButtonLink } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { getIngestKey, requireSession } from "@/lib/dal";
 
-export const metadata: Metadata = { title: "Guide de connexion" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("guide");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/guide";
 
 async function Guide() {
+  const t = await getTranslations("guide");
   const { token, me } = await requireSession(PATH);
   const { user, organization, capabilities } = me;
   const canManage = organization.role === "owner" || organization.role === "admin";
@@ -25,17 +30,12 @@ async function Guide() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Guide</p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">
-            Brancher OBS ou Streamlabs
-          </h1>
-          <p className="mt-1.5 max-w-2xl text-sm text-ink-300">
-            Tutoriel pas à pas, même après l’onboarding. Ajoutez STREAMCLIP en destination
-            supplémentaire — votre diffusion principale ne change pas.
-          </p>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{t("eyebrow")}</p>
+          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">{t("title")}</h1>
+          <p className="mt-1.5 max-w-2xl text-sm text-ink-300">{t("subtitle")}</p>
         </div>
         <ButtonLink href="/settings" variant="secondary" size="sm">
-          Paramètres & clé
+          {t("settingsKey")}
         </ButtonLink>
       </div>
 
@@ -49,9 +49,7 @@ async function Guide() {
           initialPlatform={software}
         />
       ) : (
-        <p className="text-sm text-ink-300">
-          La connexion live n’est pas encore activée sur cette plateforme.
-        </p>
+        <p className="text-sm text-ink-300">{t("ingestUnavailable")}</p>
       )}
     </div>
   );

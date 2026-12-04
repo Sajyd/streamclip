@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useActionState } from "react";
 
 import { cancelPublicationAction } from "@/app/actions/social";
@@ -8,6 +9,7 @@ import { useActionToast } from "@/components/ui/toast";
 import { idleState, type FormState } from "@/lib/form-state";
 
 export function CancelPublicationButton({ publicationId }: { publicationId: string }) {
+  const t = useTranslations("calendar");
   const [state, formAction, pending] = useActionState(
     cancelPublicationAction,
     idleState as FormState,
@@ -21,7 +23,7 @@ export function CancelPublicationButton({ publicationId }: { publicationId: stri
         disabled={pending}
         className={buttonClasses({ variant: "secondary", size: "sm" })}
       >
-        {pending ? "Annulation…" : "Annuler"}
+        {pending ? t("cancelPending") : t("cancel")}
       </button>
     </form>
   );

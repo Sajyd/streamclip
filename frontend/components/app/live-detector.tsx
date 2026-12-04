@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { saveOnboardingAction } from "@/app/actions/onboarding";
 import { Badge } from "@/components/ui/primitives";
@@ -31,6 +32,7 @@ export function LiveDetector({
   /** Dashboard is past onboarding — skip the server action that blocks navigation. */
   persistDetection?: boolean;
 }) {
+  const t = useTranslations("liveUi");
   const [sessions, setSessions] = useState(initialSessions);
   const announced = useRef(false);
   const live = findLive(sessions);
@@ -70,7 +72,7 @@ export function LiveDetector({
   useEffect(() => {
     if (!active || announced.current) return;
     announced.current = true;
-    toast(live ? "Live détecté." : "Reconnexion du live…", "success");
+    toast(live ? t("toastLiveDetected") : t("toastReconnecting"), "success");
     if (!persistDetection) {
       onDetected?.();
       return;
@@ -78,7 +80,7 @@ export function LiveDetector({
     void saveOnboardingAction({ live_detected: true, step: "live" }).then(() => {
       onDetected?.();
     });
-  }, [active, live, onDetected, persistDetection]);
+  }, [active, live, onDetected, persistDetection, t]);
 
   if (live) {
     return (
@@ -88,13 +90,10 @@ export function LiveDetector({
           <span className="relative inline-flex size-3 rounded-full bg-ok-400" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-ok-400">Live détecté</p>
-          <p className="text-sm text-ink-200">
-            STREAMCLIP reçoit votre signal. Vous pouvez laisser tourner — les clips apparaîtront ici
-            dès qu&apos;ils sont prêts.
-          </p>
+          <p className="text-sm font-semibold text-ok-400">{t("detectedTitle")}</p>
+          <p className="text-sm text-ink-200">{t("detectedBody")}</p>
         </div>
-        <Badge tone="ok">En direct</Badge>
+        <Badge tone="ok">{t("onAir")}</Badge>
       </div>
     );
   }
@@ -107,13 +106,10 @@ export function LiveDetector({
           <span className="relative inline-flex size-3 rounded-full bg-warn-400" />
         </span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold text-warn-400">Reconnexion du flux</p>
-          <p className="text-sm text-ink-200">
-            Le signal RTMP a fluctué. Quelques tentatives automatiques, puis le live repasse en
-            attente si le flux ne revient pas.
-          </p>
+          <p className="text-sm font-semibold text-warn-400">{t("reconnectTitle")}</p>
+          <p className="text-sm text-ink-200">{t("reconnectBody")}</p>
         </div>
-        <Badge tone="warn">Reconnexion</Badge>
+        <Badge tone="warn">{t("reconnectBadge")}</Badge>
       </div>
     );
   }
@@ -122,11 +118,8 @@ export function LiveDetector({
     <div className="flex items-center gap-3 rounded-2xl border border-brand-500/30 bg-brand-500/10 px-4 py-3.5">
       <span className="size-3 shrink-0 animate-pulse rounded-full bg-brand-400" />
       <div className="min-w-0">
-        <p className="text-sm font-semibold text-brand-200">En attente du live</p>
-        <p className="text-sm text-ink-200">
-          L&apos;URL est enregistrée. On vérifie régulièrement si le live est en ligne — le
-          serveur démarre tout seul, et s&apos;arrête quand le direct se termine.
-        </p>
+        <p className="text-sm font-semibold text-brand-200">{t("waitingTitle")}</p>
+        <p className="text-sm text-ink-200">{t("waitingBody")}</p>
       </div>
     </div>
   );

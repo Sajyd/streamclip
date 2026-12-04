@@ -1,3 +1,4 @@
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { ClipIllustration } from "@/components/marketing/clip-illustration";
@@ -6,76 +7,6 @@ import { AvailabilityNotice, Pricing, PricingFallback } from "@/components/marke
 import { SiteFooter, SiteHeader } from "@/components/marketing/site-chrome";
 import { ButtonLink } from "@/components/ui/button";
 import { ToastOnMount } from "@/components/ui/toast";
-
-const FEATURES = [
-  {
-    title: "Une URL, et c’est parti",
-    body: "Collez le lien de votre live Twitch, YouTube, Kick ou TikTok. La plateforme est détectée automatiquement — aucun OBS requis.",
-  },
-  {
-    title: "Détection dès que vous êtes en ligne",
-    body: "STREAMCLIP ping votre live, rattrape depuis le début disponible, puis suit le direct. L’aperçu apparaît sur votre tableau de bord comme un vrai flux.",
-  },
-  {
-    title: "Détection multimodale",
-    body: "Transcription, intonation, rires, action à l'écran et type de contenu : un moment fort se reconnaît à plusieurs signaux, pas à un simple pic de volume.",
-  },
-  {
-    title: "Cadrage vertical automatique",
-    body: "Gaming avec webcam, podcast à plusieurs voix, live IRL : le recadrage 9:16 s'adapte à ce qui se passe à l'image.",
-  },
-  {
-    title: "Sous-titres intégrés",
-    body: "Des sous-titres lisibles sur mobile, synchronisés mot à mot avec la parole.",
-  },
-  {
-    title: "Vos accès restent à vous",
-    body: "Aucune clé Twitch, YouTube, Kick ou TikTok n'est demandée. OBS / RTMP reste disponible en option. La publication passe par les autorisations officielles.",
-  },
-];
-
-const QUESTIONS = [
-  {
-    question: "Comment brancher mon live ?",
-    answer:
-      "Collez l’URL complète de votre live (par exemple https://www.twitch.tv/votrepseudo) dans STREAMCLIP. La plateforme est détectée automatiquement. Dès que vous êtes en ligne, le suivi démarre tout seul.",
-  },
-  {
-    question: "Dois-je utiliser OBS ou Streamlabs ?",
-    answer:
-      "Non, ce n’est plus nécessaire. STREAMCLIP tire la vidéo depuis l’URL du live. OBS / Streamlabs en RTMP reste disponible dans les réglages si vous préférez.",
-  },
-  {
-    question: "Dois-je communiquer ma clé de stream ou mes mots de passe ?",
-    answer:
-      "Non. On ne touche jamais à vos clés ni mots de passe Twitch, YouTube, Kick ou TikTok. Seule l’URL publique du live est utilisée pour le suivi.",
-  },
-  {
-    question: "Comment ma consommation est-elle comptée ?",
-    answer:
-      "Seule la durée de live effectivement traitée est décomptée de votre quota mensuel. Un live interrompu ou un flux non reçu n'est pas compté.",
-  },
-  {
-    question: "Que se passe-t-il quand j'atteins mon quota ?",
-    answer:
-      "Vous recevez une alerte à 80 % de votre quota. À 100 %, le traitement s'arrête jusqu'au début de la période suivante : il n'y a jamais de dépassement facturé. Vous pouvez passer à une offre supérieure à tout moment.",
-  },
-  {
-    question: "Puis-je changer d'offre ou résilier ?",
-    answer:
-      "Oui, depuis votre espace. Le passage à une offre supérieure est immédiat, le passage à une offre inférieure prend effet à la fin de la période déjà payée, et une résiliation vous laisse l'accès jusqu'à cette date.",
-  },
-  {
-    question: "La publication sur les réseaux est-elle automatique ?",
-    answer:
-      "Oui, si vous connectez YouTube, TikTok et/ou Instagram dans vos paramètres et activez la publication automatique. Vous pouvez aussi télécharger chaque clip et publier manuellement.",
-  },
-  {
-    question: "Que deviennent mes vidéos et mes données ?",
-    answer:
-      "Les lives complets ne sont pas conservés : seuls les extraits nécessaires à la préparation des clips sont gardés temporairement, puis supprimés. Vous pouvez exporter vos données ou supprimer votre compte à tout moment depuis les paramètres.",
-  },
-];
 
 function SectionHeading({
   eyebrow,
@@ -100,15 +31,33 @@ async function AccountDeletedNotice({ searchParams }: { searchParams: PageProps<
   if ((await searchParams).compte !== "supprime") {
     return null;
   }
-  return (
-    <ToastOnMount
-      tone="success"
-      message="Votre compte est fermé. Votre abonnement éventuel est résilié et vos données sont en cours de suppression."
-    />
-  );
+  const t = await getTranslations("marketing");
+  return <ToastOnMount tone="success" message={t("accountDeleted")} />;
 }
 
-export default function HomePage({ searchParams }: PageProps<"/">) {
+export default async function HomePage({ searchParams }: PageProps<"/">) {
+  const t = await getTranslations("marketing");
+
+  const features = [
+    { title: t("feature1Title"), body: t("feature1Body") },
+    { title: t("feature2Title"), body: t("feature2Body") },
+    { title: t("feature3Title"), body: t("feature3Body") },
+    { title: t("feature4Title"), body: t("feature4Body") },
+    { title: t("feature5Title"), body: t("feature5Body") },
+    { title: t("feature6Title"), body: t("feature6Body") },
+  ];
+
+  const questions = [
+    { question: t("faq1Q"), answer: t("faq1A") },
+    { question: t("faq2Q"), answer: t("faq2A") },
+    { question: t("faq3Q"), answer: t("faq3A") },
+    { question: t("faq4Q"), answer: t("faq4A") },
+    { question: t("faq5Q"), answer: t("faq5A") },
+    { question: t("faq6Q"), answer: t("faq6A") },
+    { question: t("faq7Q"), answer: t("faq7A") },
+    { question: t("faq8Q"), answer: t("faq8A") },
+  ];
+
   return (
     <div className="page-glow flex min-h-full flex-1 flex-col">
       <SiteHeader />
@@ -128,27 +77,22 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
           <div className="relative mx-auto grid w-full max-w-6xl items-center gap-10 px-4 py-16 sm:px-6 lg:grid-cols-[1.05fr_0.95fr] lg:gap-10 lg:py-24">
             <div className="animate-fade-up">
               <p className="text-sm font-medium tracking-[0.2em] text-brand-300 uppercase">
-                STREAMCLIP
+                {t("heroEyebrow")}
               </p>
               <h1 className="mt-4 text-4xl font-semibold tracking-tight text-white sm:text-5xl lg:text-[3.45rem] lg:leading-[1.06]">
-                Collez l’URL de votre live,{" "}
-                <span className="text-gradient">récupérez les clips</span>
+                {t("heroTitleBefore")}{" "}
+                <span className="text-gradient">{t("heroTitleHighlight")}</span>
               </h1>
-              <p className="mt-6 max-w-xl text-lg leading-relaxed text-ink-300">
-                Twitch, YouTube, Kick ou TikTok — une URL suffit. STREAMCLIP détecte le direct,
-                suit le live et en sort les meilleurs moments en clips verticaux sous-titrés.
-              </p>
+              <p className="mt-6 max-w-xl text-lg leading-relaxed text-ink-300">{t("heroBody")}</p>
               <div className="mt-9 flex flex-wrap gap-3">
                 <ButtonLink href="/register" size="lg">
-                  Commencer gratuitement
+                  {t("ctaStart")}
                 </ButtonLink>
                 <ButtonLink href="/#tarifs" size="lg" variant="secondary">
-                  Voir les offres
+                  {t("ctaPricing")}
                 </ButtonLink>
               </div>
-              <p className="mt-5 text-sm text-ink-400">
-                Sans OBS · 1&nbsp;h offerte / mois · Stripe · sans engagement
-              </p>
+              <p className="mt-5 text-sm text-ink-400">{t("heroNote")}</p>
             </div>
             <ClipIllustration />
           </div>
@@ -161,12 +105,12 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
         <section id="fonctionnalites" className="scroll-mt-20 border-t border-white/5 py-20 sm:py-24">
           <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
             <SectionHeading
-              eyebrow="Fonctionnalités"
-              title="Pensé pour les créateurs qui diffusent en direct"
-              intro="Collez une URL, on suit Twitch, YouTube, Kick ou TikTok — gaming, podcasts, IRL et plus."
+              eyebrow={t("featuresEyebrow")}
+              title={t("featuresTitle")}
+              intro={t("featuresIntro")}
             />
             <div className="mt-14 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
-              {FEATURES.map((feature) => (
+              {features.map((feature) => (
                 <article key={feature.title} className="surface p-6 sm:p-7">
                   <div
                     aria-hidden
@@ -183,9 +127,9 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
         <section id="tarifs" className="scroll-mt-20 border-t border-white/5 py-20 sm:py-24">
           <div className="mx-auto w-full max-w-7xl px-4 sm:px-6">
             <SectionHeading
-              eyebrow="Tarifs"
-              title="Une offre pour chaque rythme de diffusion"
-              intro="Commencez gratuitement, puis choisissez le volume d'heures qui vous convient."
+              eyebrow={t("pricingEyebrow")}
+              title={t("pricingTitle")}
+              intro={t("pricingIntro")}
             />
             <div className="mt-12">
               <Suspense fallback={<PricingFallback />}>
@@ -197,9 +141,9 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
 
         <section id="faq" className="scroll-mt-20 border-t border-white/5 py-20 sm:py-24">
           <div className="mx-auto w-full max-w-3xl px-4 sm:px-6">
-            <SectionHeading eyebrow="FAQ" title="Questions fréquentes" />
+            <SectionHeading eyebrow={t("faqEyebrow")} title={t("faqTitle")} />
             <div className="surface mt-10 divide-y divide-white/10 overflow-hidden p-0">
-              {QUESTIONS.map((item) => (
+              {questions.map((item) => (
                 <details key={item.question} className="group px-5 py-4 open:bg-white/[0.02]">
                   <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-medium text-white">
                     {item.question}
@@ -226,14 +170,11 @@ export default function HomePage({ searchParams }: PageProps<"/">) {
               />
               <div className="relative">
                 <h2 className="text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-                  Prêt pour votre prochain live&nbsp;?
+                  {t("ctaTitle")}
                 </h2>
-                <p className="mt-4 text-ink-300">
-                  Compte gratuit en une minute, collez l’URL de votre live, et les clips arrivent
-                  tout seuls — paiement sécurisé Stripe.
-                </p>
+                <p className="mt-4 text-ink-300">{t("ctaBody")}</p>
                 <ButtonLink href="/register" size="lg" className="mt-8">
-                  Commencer gratuitement
+                  {t("ctaStart")}
                 </ButtonLink>
               </div>
             </div>

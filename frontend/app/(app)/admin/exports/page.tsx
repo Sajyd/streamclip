@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getLocale, getTranslations } from "next-intl/server";
 import Link from "next/link";
 import { Suspense } from "react";
 
@@ -8,18 +9,21 @@ import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, Skeleton } from "@/components/ui/primitives";
 import { adminFetch, one, requireStaff } from "@/lib/admin";
 import { formatBytes, formatDateTime } from "@/lib/format";
+import type { Locale } from "@/i18n/config";
 import type { AdminExportList } from "@/types/api";
 
-export const metadata: Metadata = {
-  title: "Administration — exports",
-  robots: { index: false },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("admin");
+  return { title: t("metaExports"), robots: { index: false } };
+}
 
 const PATH = "/admin/exports";
 
 type SearchParams = PageProps<"/admin/exports">["searchParams"];
 
 async function Exports({ searchParams }: { searchParams: SearchParams }) {
+  const t = await getTranslations("admin");
+  const locale = (await getLocale()) as Locale;
   const { token, me } = await requireStaff(PATH);
   const query = await searchParams;
   const search = one(query.q).trim().slice(0, 100);
@@ -36,13 +40,10 @@ async function Exports({ searchParams }: { searchParams: SearchParams }) {
   if (nextCursor) nextParams.set("cursor", nextCursor);
 
   return (
-    <AdminShell
-      title="Exports"
-      description="Exports RGPD des comptes et téléchargements de clips effectués par les utilisateurs."
-    >
+    <AdminShell title={t("exportsTitle")} description={t("exportsDescription")}>
       <form action={PATH} className="flex max-w-md gap-2">
         <label htmlFor="q" className="sr-only">
-          Rechercher par e-mail
+          {t("searchOwnerEmail")}
         </label>
         <input
           id="q"
@@ -50,17 +51,17 @@ async function Exports({ searchParams }: { searchParams: SearchParams }) {
           type="search"
           defaultValue={search}
           maxLength={100}
-          placeholder="E-mail du propriétaire"
+          placeholder={t("searchOwnerEmail")}
           className="block w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2 text-sm text-ink-100 placeholder:text-ink-500"
         />
         <button type="submit" className={buttonClasses({ variant: "secondary", size: "sm" })}>
-          Rechercher
+          {t("search")}
         </button>
       </form>
 
       {items.length === 0 ? (
         <Card>
-          <p className="text-sm text-ink-300">Aucun export trouvé.</p>
+          <p className="text-sm text-ink-300">{t("noExports")}</p>
         </Card>
       ) : (
         <ul className="space-y-3">
@@ -69,20 +70,20 @@ async function Exports({ searchParams }: { searchParams: SearchParams }) {
               <Card className="p-5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge tone={item.kind === "data_export" ? "brand" : "neutral"}>
-                    {item.kind === "data_export" ? "Export données" : "Téléchargement clip"}
+                    {item.kind === "data_export" ? t("exportData") : t("exportClipDownload")}
                   </Badge>
                   <StatusBadge status={item.status} />
                   <p className="min-w-0 truncate text-sm font-medium text-white">
                     {item.kind === "clip_download"
-                      ? item.clip_title || "Clip"
+                      ? item.clip_title || t("clip")
                       : item.owner_email || item.organization_name}
                   </p>
                 </div>
                 <p className="mt-1.5 text-xs text-ink-400">
-                  {item.owner_email ?? "—"} · {formatDateTime(item.created_at, timeZone)}
-                  {item.size_bytes != null ? ` · ${formatBytes(item.size_bytes)}` : ""}
+                  {item.owner_email ?? "—"} · {formatDateTime(item.created_at, timeZone, locale)}
+                  {item.size_bytes != null ? ` · ${formatBytes(item.size_bytes, locale)}` : ""}
                   {item.expires_at
-                    ? ` · expire ${formatDateTime(item.expires_at, timeZone)}`
+                    ? ` · ${t("expires")} ${formatDateTime(item.expires_at, timeZone, locale)}`
                     : ""}
                 </p>
               </Card>
@@ -93,18 +94,19 @@ async function Exports({ searchParams }: { searchParams: SearchParams }) {
 
       {nextCursor ? (
         <Link href={`${PATH}?${nextParams}`} className={buttonClasses({ variant: "secondary", size: "sm" })}>
-          Suivants
+          {t("nextPage")}
         </Link>
       ) : null}
     </AdminShell>
   );
 }
 
-export default function AdminExportsPage({ searchParams }: PageProps<"/admin/exports">) {
+export default async function AdminExportsPage({ searchParams }: PageProps<"/admin/exports">) {
+  const t = await getTranslations("admin");
   return (
     <Suspense
       fallback={
-        <div className="space-y-3" aria-busy aria-label="Chargement des exports">
+        <div className="space-y-3" aria-busy aria-label={t("loadingExports")}>
           <Skeleton className="h-10 w-48" />
           <Skeleton className="h-24" />
         </div>

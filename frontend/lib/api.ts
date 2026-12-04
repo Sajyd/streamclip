@@ -3,6 +3,10 @@ import "server-only";
 import { headers } from "next/headers";
 import { unstable_rethrow } from "next/navigation";
 
+import { liteMessage } from "@/i18n/messages-lite";
+import { requestLocale } from "@/i18n/request-locale";
+import type { Locale } from "@/i18n/config";
+
 /**
  * Server-side client of the STREAMCLIP API.
  *
@@ -33,19 +37,23 @@ type RequestOptions = {
 const API_PREFIX = "/api/v1";
 const TIMEOUT_MS = 15_000;
 
-const UNAVAILABLE: ApiError = {
-  status: 503,
-  code: "api_unreachable",
-  message: "Le service est momentanément indisponible. Réessayez dans un instant.",
-  fields: {},
-};
+function unavailableError(locale: Locale): ApiError {
+  return {
+    status: 503,
+    code: "api_unreachable",
+    message: liteMessage(locale, "apiUnavailable"),
+    fields: {},
+  };
+}
 
-const FIELD_MESSAGES: Record<string, string> = {
-  missing: "Ce champ est obligatoire.",
-  string_too_short: "Cette valeur est trop courte.",
-  string_too_long: "Cette valeur est trop longue.",
-  extra_forbidden: "Ce champ n'est pas accepté.",
-};
+function fieldMessages(locale: Locale): Record<string, string> {
+  return {
+    missing: liteMessage(locale, "fieldMissing"),
+    string_too_short: liteMessage(locale, "fieldTooShort"),
+    string_too_long: liteMessage(locale, "fieldTooLong"),
+    extra_forbidden: liteMessage(locale, "fieldExtra"),
+  };
+}
 
 function baseUrl(): string {
   // On Vercel this is the private binding to the API service; locally, the
@@ -75,30 +83,35 @@ async function clientHeaders(): Promise<Record<string, string>> {
   return forwarded;
 }
 
-function parseError(status: number, payload: unknown): ApiError {
+function parseError(status: number, payload: unknown, locale: Locale): ApiError {
+  const unavailable = unavailableError(locale);
+  const messages = fieldMessages(locale);
   const error = (payload as { error?: Record<string, unknown> } | null)?.error;
   if (!error || typeof error.code !== "string") {
-    return { ...UNAVAILABLE, status };
+    return { ...unavailable, status };
   }
   const fields: Record<string, string> = {};
   const details = error.details as { fields?: unknown } | null | undefined;
   if (Array.isArray(details?.fields)) {
     for (const item of details.fields as { field?: string; type?: string }[]) {
       if (item.field) {
-        fields[item.field] = FIELD_MESSAGES[item.type ?? ""] ?? "Cette valeur n'est pas valide.";
+        fields[item.field] =
+          messages[item.type ?? ""] ??
+          (locale === "en" ? "This value is not valid." : "Cette valeur n'est pas valide.");
       }
     }
   }
   return {
     status,
     code: error.code,
-    message: typeof error.message === "string" ? error.message : UNAVAILABLE.message,
+    message: typeof error.message === "string" ? error.message : unavailable.message,
     fields,
   };
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<ApiResult<T>> {
   const { method = "GET", body, token, forwardClient = true } = options;
+  const locale = await requestLocale();
   const requestHeaders: Record<string, string> = { accept: "application/json" };
   const secret = process.env.BFF_SHARED_SECRET;
   if (secret) {
@@ -132,7 +145,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
       path,
       error: error instanceof Error ? error.message : error,
     });
-    return { ok: false, error: UNAVAILABLE };
+    return { ok: false, error: unavailableError(locale) };
   }
 
   if (response.status === 204) {
@@ -150,7 +163,7 @@ export async function api<T>(path: string, options: RequestOptions = {}): Promis
   if (response.ok) {
     return { ok: true, data: undefined as T };
   }
-  const error = parseError(response.status, payload);
+  const error = parseError(response.status, payload, locale);
   const details = { method, path, status: error.status, code: error.code };
   if (error.status >= 500) {
     console.error("api_error", details);

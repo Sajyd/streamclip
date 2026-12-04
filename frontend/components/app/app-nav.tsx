@@ -2,41 +2,10 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { useTranslations } from "next-intl";
 import { useEffect, useId, useRef, useState } from "react";
 
 import { cx } from "@/lib/format";
-
-const HOME = { href: "/dashboard", label: "Tableau de bord" };
-
-const CATEGORIES = [
-  {
-    id: "contenu",
-    label: "Contenu",
-    items: [
-      { href: "/live", label: "Live" },
-      { href: "/highlights", label: "Highlights" },
-      { href: "/clips", label: "Clips" },
-    ],
-  },
-  {
-    id: "organisation",
-    label: "Organisation",
-    items: [
-      { href: "/calendar", label: "Calendrier" },
-      { href: "/guide", label: "Guide" },
-    ],
-  },
-  {
-    id: "compte",
-    label: "Compte",
-    items: [
-      { href: "/billing", label: "Abonnement" },
-      { href: "/settings", label: "Paramètres" },
-    ],
-  },
-] as const;
-
-type CategoryId = (typeof CATEGORIES)[number]["id"];
 
 function isActivePath(pathname: string, href: string) {
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -61,6 +30,9 @@ function Chevron({ open }: { open: boolean }) {
   );
 }
 
+type NavItem = { href: string; label: string };
+type Category = { id: "contenu" | "organisation" | "compte"; label: string; items: NavItem[] };
+
 function CategoryDropdown({
   category,
   pathname,
@@ -69,7 +41,7 @@ function CategoryDropdown({
   onToggle,
   onClose,
 }: {
-  category: (typeof CATEGORIES)[number];
+  category: Category;
   pathname: string;
   open: boolean;
   align?: "left" | "right";
@@ -163,21 +135,48 @@ function CategoryDropdown({
 }
 
 export function AppNav() {
+  const t = useTranslations("nav");
   const pathname = usePathname();
-  const [openCategory, setOpenCategory] = useState<CategoryId | null>(null);
-  const homeActive = isActivePath(pathname, HOME.href);
+  const [openCategory, setOpenCategory] = useState<Category["id"] | null>(null);
+  const home = { href: "/dashboard", label: t("dashboard") };
+  const homeActive = isActivePath(pathname, home.href);
+
+  const categories: Category[] = [
+    {
+      id: "contenu",
+      label: t("content"),
+      items: [
+        { href: "/live", label: t("live") },
+        { href: "/highlights", label: t("highlights") },
+        { href: "/clips", label: t("clips") },
+      ],
+    },
+    {
+      id: "organisation",
+      label: t("organization"),
+      items: [
+        { href: "/calendar", label: t("calendar") },
+        { href: "/guide", label: t("guide") },
+      ],
+    },
+    {
+      id: "compte",
+      label: t("account"),
+      items: [
+        { href: "/billing", label: t("billing") },
+        { href: "/settings", label: t("settings") },
+      ],
+    },
+  ];
 
   useEffect(() => {
     setOpenCategory(null);
   }, [pathname]);
 
   return (
-    <nav
-      aria-label="Navigation de l'espace"
-      className="flex max-w-full items-center gap-1 px-1"
-    >
+    <nav aria-label={t("app")} className="flex max-w-full items-center gap-1 px-1">
       <Link
-        href={HOME.href}
+        href={home.href}
         aria-current={homeActive ? "page" : undefined}
         className={cx(
           "shrink-0 rounded-xl px-3 py-1.5 text-sm whitespace-nowrap transition-colors sm:px-3.5",
@@ -186,18 +185,18 @@ export function AppNav() {
             : "text-ink-300 hover:bg-white/5 hover:text-white",
         )}
       >
-        {HOME.label}
+        {home.label}
       </Link>
 
       <div className="mx-1 hidden h-4 w-px bg-white/10 sm:block" aria-hidden />
 
-      {CATEGORIES.map((category, index) => (
+      {categories.map((category, index) => (
         <CategoryDropdown
           key={category.id}
           category={category}
           pathname={pathname}
           open={openCategory === category.id}
-          align={index === CATEGORIES.length - 1 ? "right" : "left"}
+          align={index === categories.length - 1 ? "right" : "left"}
           onToggle={() =>
             setOpenCategory((current) => (current === category.id ? null : category.id))
           }

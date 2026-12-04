@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { LiveStudio } from "@/components/app/live-studio";
@@ -6,18 +7,18 @@ import { ButtonLink } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
 import { getHighlights, getIngestSource, getLivePlayback, requireSession } from "@/lib/dal";
 
-export const metadata: Metadata = { title: "Live" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("live");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/live";
 
 async function LiveContent() {
+  const t = await getTranslations("live");
   const { token, me } = await requireSession(PATH);
   if (!me.capabilities.ingest_keys) {
-    return (
-      <p className="text-sm text-ink-300">
-        L&apos;aperçu live n&apos;est pas disponible sur cet environnement.
-      </p>
-    );
+    return <p className="text-sm text-ink-300">{t("unavailable")}</p>;
   }
   const canManage = me.organization.role === "owner" || me.organization.role === "admin";
   const playback = await getLivePlayback(token, PATH);
@@ -41,36 +42,38 @@ async function LiveContent() {
   );
 }
 
-export default function LivePage() {
+async function LiveLoadingFallback() {
+  const t = await getTranslations("live");
+  return (
+    <div className="space-y-4" aria-busy aria-label={t("loadingAria")}>
+      <Skeleton className="aspect-video rounded-2xl" />
+      <Skeleton className="h-40 rounded-3xl" />
+    </div>
+  );
+}
+
+export default async function LivePage() {
+  const t = await getTranslations("live");
+  const tn = await getTranslations("nav");
+
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Live</p>
-          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">
-            Suivi en direct
-          </h1>
-          <p className="mt-1.5 text-sm text-ink-300">
-            Visualisez votre diffusion et les moments forts détectés en temps réel.
-          </p>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{t("eyebrow")}</p>
+          <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">{t("title")}</h1>
+          <p className="mt-1.5 text-sm text-ink-300">{t("subtitle")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <ButtonLink href="/guide" variant="secondary" size="sm">
-            Guide
+            {tn("guide")}
           </ButtonLink>
           <ButtonLink href="/highlights" variant="secondary" size="sm">
-            Highlights
+            {tn("highlights")}
           </ButtonLink>
         </div>
       </div>
-      <Suspense
-        fallback={
-          <div className="space-y-4" aria-busy aria-label="Chargement du live">
-            <Skeleton className="aspect-video rounded-2xl" />
-            <Skeleton className="h-40 rounded-3xl" />
-          </div>
-        }
-      >
+      <Suspense fallback={<LiveLoadingFallback />}>
         <LiveContent />
       </Suspense>
     </div>

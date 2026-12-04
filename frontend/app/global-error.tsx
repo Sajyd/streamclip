@@ -1,10 +1,29 @@
 "use client";
 
+import { useMemo } from "react";
+
+import en from "@/messages/en.json";
+import fr from "@/messages/fr.json";
+import { LOCALE_COOKIE, defaultLocale, isLocale, type Locale } from "@/i18n/config";
+
+function localeFromCookie(): Locale {
+  if (typeof document === "undefined") return defaultLocale;
+  const match = document.cookie.match(new RegExp(`(?:^|; )${LOCALE_COOKIE}=([^;]*)`));
+  const value = match?.[1];
+  return isLocale(value) ? value : defaultLocale;
+}
+
+const MESSAGES = { fr, en } as const;
+
 // Replaces the root layout when it fails itself: it must render the whole
 // document and cannot rely on the application's styles or components.
 export default function GlobalError({ retry }: { error: unknown; retry: () => void }) {
+  const locale = useMemo(() => localeFromCookie(), []);
+  const t = MESSAGES[locale].errors;
+  const retryLabel = MESSAGES[locale].common.retry;
+
   return (
-    <html lang="fr">
+    <html lang={locale}>
       <body
         style={{
           margin: 0,
@@ -21,9 +40,9 @@ export default function GlobalError({ retry }: { error: unknown; retry: () => vo
           fontFamily: "system-ui, sans-serif",
         }}
       >
-        <title>Une erreur est survenue · STREAMCLIP</title>
-        <h1 style={{ fontSize: "1.5rem", margin: 0 }}>Une erreur est survenue</h1>
-        <p style={{ margin: 0, color: "#a3a3b5" }}>La page n&apos;a pas pu être affichée.</p>
+        <title>{`${t.globalTitle} · STREAMCLIP`}</title>
+        <h1 style={{ fontSize: "1.5rem", margin: 0 }}>{t.globalTitle}</h1>
+        <p style={{ margin: 0, color: "#a3a3b5" }}>{t.globalBody}</p>
         <button
           type="button"
           onClick={() => retry()}
@@ -37,7 +56,7 @@ export default function GlobalError({ retry }: { error: unknown; retry: () => vo
             cursor: "pointer",
           }}
         >
-          Réessayer
+          {retryLabel}
         </button>
       </body>
     </html>

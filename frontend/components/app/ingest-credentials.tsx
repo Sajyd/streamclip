@@ -1,6 +1,7 @@
 "use client";
 
 import { useActionState, useEffect, useState } from "react";
+import { useLocale, useTranslations } from "next-intl";
 
 import {
   issueIngestKeyAction,
@@ -15,6 +16,7 @@ import { Form, SubmitButton } from "@/components/ui/form";
 import { toast, useActionToast } from "@/components/ui/toast";
 import { Notice } from "@/components/ui/primitives";
 import { idleState, type FormState } from "@/lib/form-state";
+import { type Locale } from "@/i18n/config";
 import { cx, formatDateTime } from "@/lib/format";
 import {
   detectPlatformFromInput,
@@ -27,6 +29,7 @@ const INITIAL: IssueKeyState = { ...idleState };
 
 /** Full-value copy field — long keys must wrap, never truncate. */
 export function CopyField({ label, value }: { label: string; value: string }) {
+  const tc = useTranslations("common");
   return (
     <div className="space-y-1.5">
       <div className="flex items-center justify-between gap-2">
@@ -37,13 +40,13 @@ export function CopyField({ label, value }: { label: string; value: string }) {
           onClick={async () => {
             try {
               await navigator.clipboard.writeText(value);
-              toast("Copié.", "success");
+              toast(tc("copied"), "success");
             } catch {
-              toast("Copie impossible.", "error");
+              toast(tc("copyFailed"), "error");
             }
           }}
         >
-          Copier
+          {tc("copy")}
         </button>
       </div>
       <code className="block max-h-40 overflow-y-auto rounded-lg border border-ink-700 bg-ink-950 px-3 py-2 font-mono text-sm leading-relaxed break-all whitespace-pre-wrap text-ink-100 select-all">
@@ -94,16 +97,17 @@ function IssueOrRotateForm({
     }
   }, [issued, onIssued]);
 
+  const t = useTranslations("ingest");
   return (
     <div className="space-y-4">
       <form action={formAction} className="space-y-4">
         <label className="block space-y-1.5 text-sm">
-          <span className="font-medium text-ink-200">Libellé (facultatif)</span>
+          <span className="font-medium text-ink-200">{t("labelOptional")}</span>
           <input
             name="label"
             maxLength={80}
             defaultValue={defaultLabel ?? state.values?.label ?? ""}
-            placeholder="OBS principal"
+            placeholder={t("labelPlaceholder")}
             className={cx(
               "h-10 w-full rounded-lg border border-ink-700 bg-ink-950 px-3 text-ink-100",
               "placeholder:text-ink-500 focus:border-brand-400 focus:outline-none",
@@ -145,6 +149,8 @@ export function IngestSourceForm({
   activeSlot?: number;
   onActiveSlotChange?: (index: number) => void;
 }) {
+  const t = useTranslations("ingest");
+  const tl = useTranslations("liveUi");
   const maxSlots = Math.max(1, source.max_slots || source.slot_count || 1);
   const [slotCount, setSlotCount] = useState(() =>
     Math.max(1, Math.min(maxSlots, source.slots.length || 1)),
@@ -169,7 +175,7 @@ export function IngestSourceForm({
   );
 
   const problems = source.slots.flatMap((slot, index) => {
-    const prefix = maxSlots > 1 ? `Live ${index + 1} : ` : "";
+    const prefix = maxSlots > 1 ? tl("slotProblemPrefix", { n: index + 1 }) : "";
     return [slot.channel_error, slot.chat_error]
       .filter(Boolean)
       .map((line) => `${prefix}${line}`);
@@ -222,14 +228,8 @@ export function IngestSourceForm({
         </div>
       ))}
       <p className="text-sm text-ink-400">
-        Collez l&apos;URL complète du live (ex. https://www.twitch.tv/…) — la plateforme
-        est détectée automatiquement. Un pseudo seul fonctionne aussi. On tire la
-        vidéo depuis l&apos;URL (Twitch, YouTube, Kick, TikTok). Quand un replay du live
-        existe, on repart du début, on rattrape, puis on suit le direct. RTMP / OBS reste
-        disponible en option.
-        {maxSlots > 1
-          ? ` Votre offre autorise jusqu’à ${maxSlots} lives : ajoutez-en avec +.`
-          : " Pris en compte au prochain démarrage du serveur."}
+        {t("sourceIntro")}
+        {maxSlots > 1 ? t("sourceIntroMulti", { max: maxSlots }) : t("sourceIntroSingle")}
       </p>
       <LiveSlotTabs
         count={slotCount}
@@ -243,10 +243,10 @@ export function IngestSourceForm({
       />
       <fieldset className="space-y-3 rounded-2xl border border-white/10 p-4">
         <legend className="px-1 text-sm font-medium text-white">
-          {maxSlots > 1 ? `Live ${index + 1}` : "Ce live"}
+          {maxSlots > 1 ? t("liveN", { n: index + 1 }) : t("thisLive")}
         </legend>
         <label className="block text-sm font-medium text-ink-200">
-          URL ou nom du live
+          {t("urlLabel")}
           <input
             value={channels[index] ?? ""}
             onChange={(event) => onChannelChange(index, event.target.value)}
@@ -258,7 +258,7 @@ export function IngestSourceForm({
           />
         </label>
         <label className="block text-sm font-medium text-ink-200">
-          Plateforme
+          {t("platformLabel")}
           <select
             value={platform}
             onChange={(event) => {
@@ -278,16 +278,14 @@ export function IngestSourceForm({
           </select>
           {fromUrl ? (
             <span className="mt-1.5 block text-xs text-ink-400">
-              Détectée via l&apos;URL : {PLATFORM_LABELS[platform]}
+              {t("platformDetected", { platform: PLATFORM_LABELS[platform] })}
             </span>
           ) : (
-            <span className="mt-1.5 block text-xs text-ink-400">
-              Choisissez la plateforme si vous entrez seulement un pseudo.
-            </span>
+            <span className="mt-1.5 block text-xs text-ink-400">{t("platformManual")}</span>
           )}
         </label>
         <label className="block text-sm font-medium text-ink-200">
-          Source vidéo
+          {t("videoSource")}
           <select
             value={modes[index] || "watch"}
             onChange={(event) => {
@@ -296,13 +294,13 @@ export function IngestSourceForm({
             }}
             className={selectClass}
           >
-            <option value="watch">Suivi par URL (recommandé)</option>
-            <option value="rtmp">OBS / Streamlabs (RTMP)</option>
+            <option value="watch">{t("watchMode")}</option>
+            <option value="rtmp">{t("rtmpMode")}</option>
           </select>
         </label>
       </fieldset>
-      <SubmitButton pendingLabel="Vérification…" variant="secondary">
-        Enregistrer
+      <SubmitButton pendingLabel={t("verifying")} variant="secondary">
+        {t("save")}
       </SubmitButton>
     </Form>
   );
@@ -334,6 +332,8 @@ export function StreamKeyManager({
   showSource?: boolean;
   source?: IngestSource;
 }) {
+  const t = useTranslations("ingest");
+  const locale = useLocale() as Locale;
   const [freshKey, setFreshKey] = useState<StreamKey | null>(null);
   const activeMeta = freshKey ?? existingKey;
   const clearSecret = freshKey?.stream_key ?? null;
@@ -347,58 +347,55 @@ export function StreamKeyManager({
   return (
     <div className="space-y-4">
       {!compact ? (
-        <Notice tone="neutral" title="Connexion OBS / Streamlabs">
-          Collez ce serveur et la clé. Chaque direct détecté démarre sa propre instance,
-          dans la limite de votre offre, puis elle s&apos;éteint quand le direct s&apos;arrête.
-          {source && source.max_slots > 1
-            ? ` Lives supplémentaires : la même clé suivie de /1, /2, …`
-            : ""}
+        <Notice tone="neutral" title={t("obsNoticeTitle")}>
+          {t("obsNoticeBody")}
+          {source && source.max_slots > 1 ? t("obsNoticeMulti") : ""}
         </Notice>
       ) : null}
 
       {!ingestOnline ? (
-        <Notice tone="warn" title="Serveur hors ligne">
-          Vous pouvez créer votre clé ; la connexion OBS sera possible dès le retour en ligne.
+        <Notice tone="warn" title={t("serverOfflineTitle")}>
+          {t("serverOfflineBody")}
         </Notice>
       ) : null}
 
       {serverUrl ? (
         <div className="rounded-2xl border border-white/10 bg-ink-950/70 p-4">
-          <CopyField label="Serveur OBS / Streamlabs" value={serverUrl} />
-          <p className="mt-2 text-xs text-ink-400">
-            Service = Personnalisé. Cette adresse ne change pas. Le direct la réveille.
-          </p>
+          <CopyField label={t("obsServerLabel")} value={serverUrl} />
+          <p className="mt-2 text-xs text-ink-400">{t("obsServerHint")}</p>
         </div>
       ) : null}
 
       {activeMeta || clearSecret ? (
         <div className="space-y-3 rounded-2xl border border-white/10 bg-ink-950/70 p-4">
           <p className="text-sm font-medium text-white">
-            {compact ? "Votre clé STREAMCLIP" : "Clé active"}
+            {compact ? t("yourKey") : t("activeKey")}
             {!compact && activeMeta?.label ? (
               <span className="ml-2 font-normal text-ink-400">· {activeMeta.label}</span>
             ) : null}
           </p>
           {clearSecret ? (
             <>
-              <Notice tone="warn" title="Copiez la clé maintenant">
-                Elle ne sera plus réaffichée après avoir quitté cette page. L&apos;ancienne clé ne
-                fonctionne plus.
+              <Notice tone="warn" title={t("copyKeyNowTitle")}>
+                {t("copyKeyNowBody")}
               </Notice>
-              {serverUrl ? <CopyField label="Serveur" value={serverUrl} /> : null}
-              <CopyField label="Clé secrète" value={clearSecret} />
+              {serverUrl ? <CopyField label={t("server")} value={serverUrl} /> : null}
+              <CopyField label={t("secretKey")} value={clearSecret} />
             </>
           ) : (
             <p className="text-sm leading-relaxed text-ink-400">
               {compact
-                ? "Le secret n’est plus visible. Régénérez pour l’afficher, puis collez-le dans votre logiciel."
+                ? t("secretHiddenCompact")
                 : timeZone && activeMeta
-                  ? `Créée le ${formatDateTime(activeMeta.created_at, timeZone)}${
-                      activeMeta.last_used_at
-                        ? ` · dernière utilisation ${formatDateTime(activeMeta.last_used_at, timeZone)}`
-                        : ""
-                    }. Le secret n’est plus affiché — régénérez-le pour en obtenir un nouveau.`
-                  : "Le secret n’est plus affiché — régénérez-le pour en obtenir un nouveau."}
+                  ? t("secretMetaCreated", {
+                      created: formatDateTime(activeMeta.created_at, timeZone, locale),
+                      lastUsed: activeMeta.last_used_at
+                        ? t("secretMetaLastUsed", {
+                            at: formatDateTime(activeMeta.last_used_at, timeZone, locale),
+                          })
+                        : "",
+                    }) + t("secretHidden")
+                  : t("secretHidden")}
             </p>
           )}
         </div>
@@ -408,8 +405,8 @@ export function StreamKeyManager({
         !existingKey && !freshKey ? (
           <IssueOrRotateForm
             action={issueIngestKeyAction}
-            submitLabel="Créer ma clé"
-            pendingLabel="Création…"
+            submitLabel={t("createKey")}
+            pendingLabel={t("creatingKey")}
             defaultLabel={defaultLabel}
             onIssued={handleIssued}
           />
@@ -417,8 +414,8 @@ export function StreamKeyManager({
           <div className="space-y-4">
             <IssueOrRotateForm
               action={rotateIngestKeyAction}
-              submitLabel={compact ? "Régénérer pour afficher le secret" : "Régénérer la clé"}
-              pendingLabel="Régénération…"
+              submitLabel={compact ? t("regenerateShow") : t("regenerateKey")}
+              pendingLabel={t("regeneratingKey")}
               defaultLabel={activeMeta?.label || defaultLabel}
               onIssued={handleIssued}
             />
@@ -427,17 +424,15 @@ export function StreamKeyManager({
                 action={revokeIngestKeyAction as (state: FormState) => Promise<FormState>}
                 className="space-y-2"
               >
-                <SubmitButton variant="danger" pendingLabel="Révocation…">
-                  Révoquer la clé
+                <SubmitButton variant="danger" pendingLabel={t("revokingKey")}>
+                  {t("revokeKey")}
                 </SubmitButton>
               </Form>
             ) : null}
           </div>
         )
       ) : (
-        <p className="text-sm text-ink-400">
-          Seul un administrateur de l&apos;espace peut créer ou régénérer la clé.
-        </p>
+        <p className="text-sm text-ink-400">{t("adminOnly")}</p>
       )}
 
       {showSource && canManage && source ? <IngestSourceForm source={source} /> : null}

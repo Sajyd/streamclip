@@ -36,15 +36,26 @@ export async function adminFetch<T>(
   return result.data;
 }
 
-export function deltaLabel(current: number, previous: number): { text: string; tone: "ok" | "danger" | "neutral" } {
+export function deltaLabel(
+  current: number,
+  previous: number,
+  copy: {
+    same: string;
+    vsPrevious: (diff: string) => string;
+    withPct: (diff: string, pct: string) => string;
+  },
+): { text: string; tone: "ok" | "danger" | "neutral" } {
   const diff = current - previous;
   if (diff === 0) {
-    return { text: "identique à la période précédente", tone: "neutral" };
+    return { text: copy.same, tone: "neutral" };
   }
   const sign = diff > 0 ? "+" : "";
   const pct = previous === 0 ? null : Math.round((diff / previous) * 100);
   return {
-    text: pct === null ? `${sign}${diff} vs période précédente` : `${sign}${diff} (${sign}${pct} %)`,
+    text:
+      pct === null
+        ? copy.vsPrevious(`${sign}${diff}`)
+        : copy.withPct(`${sign}${diff}`, `${sign}${pct} %`),
     tone: diff > 0 ? "ok" : "danger",
   };
 }

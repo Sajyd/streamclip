@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { ClipsLibrary } from "@/components/app/clips-library";
 import { Skeleton } from "@/components/ui/primitives";
 import { getClips, getSocialAccounts, requireSession } from "@/lib/dal";
 
-export const metadata: Metadata = { title: "Clips" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("clips");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/clips";
 
@@ -21,22 +25,25 @@ async function ClipsContent() {
   return <ClipsLibrary clips={clips} timeZone={me.user.timezone} platforms={platforms} />;
 }
 
-export default function ClipsPage() {
+async function ClipsLoadingFallback() {
+  const t = await getTranslations("clips");
+  return (
+    <div aria-busy aria-label={t("loadingAria")}>
+      <Skeleton className="h-64 rounded-3xl" />
+    </div>
+  );
+}
+
+export default async function ClipsPage() {
+  const t = await getTranslations("clips");
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Clips</h1>
-        <p className="mt-1 text-sm text-ink-300">
-          Tous vos clips générés — téléchargez-les et publiez-les où vous voulez.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-white">{t("title")}</h1>
+        <p className="mt-1 text-sm text-ink-300">{t("subtitle")}</p>
       </div>
-      <Suspense
-        fallback={
-          <div aria-busy aria-label="Chargement des clips">
-            <Skeleton className="h-64 rounded-3xl" />
-          </div>
-        }
-      >
+      <Suspense fallback={<ClipsLoadingFallback />}>
         <ClipsContent />
       </Suspense>
     </div>

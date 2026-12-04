@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { redirect } from "next/navigation";
 
 import { api } from "@/lib/api";
@@ -18,16 +19,16 @@ function stripeUrl(value: string): string | null {
   }
 }
 
-const UNEXPECTED: FormState = {
-  status: "error",
-  message: "La page de paiement n'a pas pu être ouverte. Réessayez dans un instant.",
-};
+async function unexpectedCheckout(): Promise<FormState> {
+  const t = await getTranslations("actions");
+  return { status: "error", message: t("checkoutFailed") };
+}
 
 /** Start a subscription: the price is chosen by the API from the plan code. */
 export async function checkoutAction(_previous: FormState, formData: FormData): Promise<FormState> {
   const planCode = text(formData, "plan_code");
   if (!/^[a-z0-9_]{1,32}$/.test(planCode)) {
-    return UNEXPECTED;
+    return await unexpectedCheckout();
   }
   const result = await authorized((token) =>
     api<{ url: string }>("/billing/checkout-session", {
@@ -41,7 +42,7 @@ export async function checkoutAction(_previous: FormState, formData: FormData): 
   }
   const url = stripeUrl(result.data.url);
   if (!url) {
-    return UNEXPECTED;
+    return await unexpectedCheckout();
   }
   redirect(url);
 }
@@ -56,7 +57,7 @@ export async function portalAction(): Promise<FormState> {
   }
   const url = stripeUrl(result.data.url);
   if (!url) {
-    return UNEXPECTED;
+    return await unexpectedCheckout();
   }
   redirect(url);
 }

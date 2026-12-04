@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { HighlightsGallery } from "@/components/app/highlights-gallery";
 import { fetchHighlights, mostRecentHighlights } from "@/lib/highlights-poll";
@@ -33,6 +34,7 @@ export function RecentHighlights({
   showWatermark = false,
   pollMs = 5000,
 }: Props) {
+  const t = useTranslations("highlightsUi");
   const [current, setCurrent] = useState(() => mostRecentHighlights(highlights, LIMIT));
 
   useEffect(() => {
@@ -66,11 +68,13 @@ export function RecentHighlights({
     <section className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Highlights</p>
-          <h2 className="mt-2 text-xl font-semibold tracking-tight text-white">Les plus récents</h2>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
+            {t("recentEyebrow")}
+          </p>
+          <h2 className="mt-2 text-xl font-semibold tracking-tight text-white">{t("recentTitle")}</h2>
         </div>
         <a href="/highlights" className="text-sm text-brand-300 hover:text-brand-200">
-          Voir tout
+          {t("viewAll")}
         </a>
       </div>
       <HighlightsGallery

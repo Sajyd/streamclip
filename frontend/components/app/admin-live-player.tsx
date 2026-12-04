@@ -1,19 +1,39 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { LivePlayer } from "@/components/app/live-player";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import type { LivePlayback } from "@/types/api";
 
-async function fetchAdminPlayback(liveId: string, signal?: AbortSignal): Promise<LivePlayback> {
-  try {
-    const res = await fetch(`/api/live/admin/${encodeURIComponent(liveId)}/playback`, {
-      cache: "no-store",
-      credentials: "same-origin",
-      signal,
-    });
-    if (!res.ok) {
+function fetchAdminPlayback(
+  liveId: string,
+  messages: { sessionExpired: string; unavailable: string },
+  signal?: AbortSignal,
+): Promise<LivePlayback> {
+  return (async () => {
+    try {
+      const res = await fetch(`/api/live/admin/${encodeURIComponent(liveId)}/playback`, {
+        cache: "no-store",
+        credentials: "same-origin",
+        signal,
+      });
+      if (!res.ok) {
+        return {
+          status: "offline",
+          session_id: liveId,
+          public_id: null,
+          title: null,
+          rtmp_url: null,
+          preview_available: false,
+          message: res.status === 401 ? messages.sessionExpired : messages.unavailable,
+          stream_key_hint: null,
+          preview_token: null,
+        };
+      }
+      return (await res.json()) as LivePlayback;
+    } catch {
       return {
         status: "offline",
         session_id: liveId,
@@ -21,25 +41,12 @@ async function fetchAdminPlayback(liveId: string, signal?: AbortSignal): Promise
         title: null,
         rtmp_url: null,
         preview_available: false,
-        message: res.status === 401 ? "Session expirée" : "Aperçu indisponible",
+        message: messages.unavailable,
         stream_key_hint: null,
         preview_token: null,
       };
     }
-    return (await res.json()) as LivePlayback;
-  } catch {
-    return {
-      status: "offline",
-      session_id: liveId,
-      public_id: null,
-      title: null,
-      rtmp_url: null,
-      preview_available: false,
-      message: "Aperçu indisponible",
-      stream_key_hint: null,
-      preview_token: null,
-    };
-  }
+  })();
 }
 
 type Props = {
@@ -57,6 +64,11 @@ export function AdminLivePlayer({
   streamKeyHint,
   rtmpUrl,
 }: Props) {
+  const t = useTranslations("admin");
+  const playbackMessages = {
+    sessionExpired: t("playerSessionExpired"),
+    unavailable: t("playerUnavailable"),
+  };
   const [playback, setPlayback] = useState<LivePlayback>(
     initial ?? {
       status: "offline",
@@ -65,7 +77,7 @@ export function AdminLivePlayer({
       title: null,
       rtmp_url: rtmpUrl,
       preview_available: false,
-      message: "Chargement de l'aperçu…",
+      message: t("playerLoading"),
       stream_key_hint: streamKeyHint,
       preview_token: null,
     },
@@ -76,7 +88,7 @@ export function AdminLivePlayer({
     const controller = new AbortController();
     const tick = async () => {
       if (document.visibilityState === "hidden") return;
-      const next = await fetchAdminPlayback(liveId, controller.signal);
+      const next = await fetchAdminPlayback(liveId, playbackMessages, controller.signal);
       if (!cancelled) setPlayback(next);
     };
     void tick();
@@ -91,7 +103,7 @@ export function AdminLivePlayer({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [liveId]);
+  }, [liveId, playbackMessages.sessionExpired, playbackMessages.unavailable]);
 
   const src =
     playback.preview_available &&
@@ -107,14 +119,17 @@ export function AdminLivePlayer({
   return (
     <Card className="space-y-4 p-5">
       <div>
-        <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Aperçu live</p>
-        <CardTitle className="mt-2">Lecteur du live</CardTitle>
+        <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
+          {t("playerEyebrow")}
+        </p>
+        <CardTitle className="mt-2">{t("playerTitle")}</CardTitle>
         <CardDescription>
-          Prévisualisation via session staff
+          {t("playerDescription")}
           {publicId ? (
             <>
               {" "}
-              · flux <span className="font-mono text-ink-200">{publicId}</span>
+              · {t("playerStream")}{" "}
+              <span className="font-mono text-ink-200">{publicId}</span>
               {streamKeyHint ? (
                 <span className="font-mono text-ink-500"> (…{streamKeyHint})</span>
               ) : null}
@@ -134,10 +149,10 @@ export function AdminLivePlayer({
         status={playback.status}
         message={
           playback.status === "live"
-            ? "Live en cours."
+            ? t("playerLive")
             : playback.status === "reconnecting"
-              ? "Reconnexion du flux…"
-              : playback.message || "Aucun live en cours."
+              ? t("playerReconnecting")
+              : playback.message || t("playerNoLive")
         }
       />
     </Card>

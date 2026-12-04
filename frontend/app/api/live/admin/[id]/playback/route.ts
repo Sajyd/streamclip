@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import { liteMessage } from "@/i18n/messages-lite";
+import { requestLocale } from "@/i18n/request-locale";
 import { api } from "@/lib/api";
 import { accessTokenForMutation } from "@/lib/session";
 import type { LivePlayback } from "@/types/api";
@@ -25,7 +27,8 @@ export async function GET(_request: Request, { params }: Props) {
   const { id } = await params;
   const token = await accessTokenForMutation();
   if (!token) {
-    return NextResponse.json(offline("Session expirée"), { status: 401 });
+    const locale = await requestLocale();
+    return NextResponse.json(offline(liteMessage(locale, "sessionExpired")), { status: 401 });
   }
   const result = await api<LivePlayback>(`/admin/lives/${id}/playback`, { token });
   if (!result.ok) {

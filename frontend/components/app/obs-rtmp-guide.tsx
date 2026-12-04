@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, type ReactNode } from "react";
+import { useTranslations } from "next-intl";
 
 import { CopyField } from "@/components/app/ingest-credentials";
 import { buttonClasses } from "@/components/ui/button";
@@ -14,19 +15,16 @@ const PLUGIN_DOWNLOADS = {
     label: "Windows",
     file: `obs-multi-rtmp-${PLUGIN_VERSION}-windows-x64-Installer.exe`,
     url: `https://github.com/sorayuki/obs-multi-rtmp/releases/download/${PLUGIN_VERSION}/obs-multi-rtmp-${PLUGIN_VERSION}-windows-x64-Installer.exe`,
-    hint: "Installeur .exe · 64 bits",
   },
   mac: {
     label: "Mac",
     file: `obs-multi-rtmp-${PLUGIN_VERSION}-macos-universal.pkg`,
     url: `https://github.com/sorayuki/obs-multi-rtmp/releases/download/${PLUGIN_VERSION}/obs-multi-rtmp-${PLUGIN_VERSION}-macos-universal.pkg`,
-    hint: "Package .pkg · Apple Silicon & Intel",
   },
   linux: {
     label: "Linux",
     file: `obs-multi-rtmp-${PLUGIN_VERSION}-x86_64-linux-gnu-ubuntu-24.04.deb`,
     url: `https://github.com/sorayuki/obs-multi-rtmp/releases/download/${PLUGIN_VERSION}/obs-multi-rtmp-${PLUGIN_VERSION}-x86_64-linux-gnu-ubuntu-24.04.deb`,
-    hint: "Paquet .deb · Ubuntu 24.04 / dérivés",
   },
 } as const;
 
@@ -34,27 +32,41 @@ type PluginOs = keyof typeof PLUGIN_DOWNLOADS;
 
 export type Creds = { server: string; streamKey: string };
 
+const OS_HINT_KEYS: Record<PluginOs, "osHintWindows" | "osHintMac" | "osHintLinux"> = {
+  windows: "osHintWindows",
+  mac: "osHintMac",
+  linux: "osHintLinux",
+};
+
+const INSTALL_LINE_KEYS: Record<PluginOs, ["installWin1", "installWin2", "installWin3"] | ["installMac1", "installMac2", "installMac3"] | ["installLinux1", "installLinux2", "installLinux3"]> = {
+  windows: ["installWin1", "installWin2", "installWin3"],
+  mac: ["installMac1", "installMac2", "installMac3"],
+  linux: ["installLinux1", "installLinux2", "installLinux3"],
+};
+
 function CredsCard({
   creds,
-  emptyHint = "Créez ou régénérez votre clé STREAMCLIP pour afficher le serveur et la clé à coller.",
+  emptyHint,
 }: {
   creds: Creds | null;
   emptyHint?: string;
 }) {
+  const t = useTranslations("ingest");
+  const hint = emptyHint ?? t("credsEmpty");
   if (!creds) {
     return (
       <p className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 text-sm text-ink-300">
-        {emptyHint}
+        {hint}
       </p>
     );
   }
   return (
     <div className="space-y-3 rounded-2xl border border-warn-400/35 bg-warn-400/10 p-4">
       <p className="text-xs font-semibold tracking-wide text-warn-400 uppercase">
-        À coller dans votre logiciel de diffusion
+        {t("pasteInSoftware")}
       </p>
-      <CopyField label="Serveur" value={creds.server} />
-      <CopyField label="Clé secrète" value={creds.streamKey} />
+      <CopyField label={t("server")} value={creds.server} />
+      <CopyField label={t("secretKey")} value={creds.streamKey} />
     </div>
   );
 }
@@ -102,12 +114,12 @@ function OsPick({
 
 /** Step: download the plugin — one direct link per OS. */
 export function PluginDownloadStep() {
+  const t = useTranslations("ingest");
   return (
     <div className="space-y-5">
-      <ActionTitle n={1} title="Téléchargez Multiple RTMP" />
+      <ActionTitle n={1} title={t("pluginDownloadTitle")} />
       <p className="text-sm text-ink-300">
-        Version {PLUGIN_VERSION} pour {PLUGIN_OBS_TARGET}. Un clic = le bon fichier, rien à
-        chercher.
+        {t("pluginDownloadDesc", { version: PLUGIN_VERSION, obsTarget: PLUGIN_OBS_TARGET })}
       </p>
       <div className="grid gap-3 sm:grid-cols-3">
         {(Object.keys(PLUGIN_DOWNLOADS) as PluginOs[]).map((id) => {
@@ -122,46 +134,32 @@ export function PluginDownloadStep() {
               className="flex flex-col rounded-2xl border border-white/10 bg-ink-950/60 p-4 transition-colors hover:border-brand-400/50 hover:bg-brand-500/10"
             >
               <span className="text-base font-semibold text-white">{item.label}</span>
-              <span className="mt-1 text-xs text-ink-400">{item.hint}</span>
-              <span className="mt-3 text-sm font-medium text-brand-300">Télécharger →</span>
+              <span className="mt-1 text-xs text-ink-400">{t(OS_HINT_KEYS[id])}</span>
+              <span className="mt-3 text-sm font-medium text-brand-300">{t("pluginDownloadCta")}</span>
             </a>
           );
         })}
       </div>
-      <p className="text-xs text-ink-500">
-        OBS plus ancien ? Prenez une release adaptée sur le dépôt officiel du plugin.
-      </p>
+      <p className="text-xs text-ink-500">{t("pluginLegacyHint")}</p>
     </div>
   );
 }
 
 /** Step: install the plugin. */
 export function PluginInstallStep() {
+  const t = useTranslations("ingest");
   const [os, setOs] = useState<PluginOs>("windows");
   const file = PLUGIN_DOWNLOADS[os].file;
-  const lines: Record<PluginOs, string[]> = {
-    windows: [
-      "Fermez OBS complètement (vérifiez la barre des tâches).",
-      `Double-cliquez sur « ${file} ».`,
-      "Laissez le chemin par défaut, validez.",
-    ],
-    mac: [
-      "Quittez OBS.",
-      `Ouvrez « ${file} » et suivez l’assistant.`,
-      "Si macOS bloque : Réglages → Confidentialité → Autoriser.",
-    ],
-    linux: [
-      "Quittez OBS.",
-      `Installez « ${file} » (double-clic ou sudo apt install ./fichier.deb).`,
-      "Relancez OBS.",
-    ],
-  };
+  const lineKeys = INSTALL_LINE_KEYS[os];
+  const lines = lineKeys.map((key) => t(key, { file }));
+
   return (
     <div className="space-y-5">
-      <ActionTitle n={2} title="Installez le plugin" />
+      <ActionTitle n={2} title={t("installTitle")} />
       <OsPick value={os} onChange={setOs} />
       <p className="text-sm text-ink-400">
-        Fichier : <code className="break-all text-ink-200">{file}</code>
+        {t("installFile")}{" "}
+        <code className="break-all text-ink-200">{file}</code>
       </p>
       <a
         href={PLUGIN_DOWNLOADS[os].url}
@@ -170,11 +168,11 @@ export function PluginInstallStep() {
         rel="noreferrer"
         className={buttonClasses({ variant: "secondary", size: "sm" })}
       >
-        Retélécharger pour {PLUGIN_DOWNLOADS[os].label}
+        {t("redownloadFor", { os: PLUGIN_DOWNLOADS[os].label })}
       </a>
       <ol className="space-y-3">
-        {lines[os].map((line, i) => (
-          <li key={line} className="flex gap-3 text-sm text-ink-200">
+        {lines.map((line, i) => (
+          <li key={lineKeys[i]} className="flex gap-3 text-sm text-ink-200">
             <span className="font-semibold text-brand-300">{i + 1}.</span>
             <span>{line}</span>
           </li>
@@ -186,30 +184,26 @@ export function PluginInstallStep() {
 
 /** Step: verify the dock appears. */
 export function PluginVerifyStep() {
+  const t = useTranslations("ingest");
   return (
     <div className="space-y-5">
-      <ActionTitle n={3} title="Vérifiez le panneau" />
+      <ActionTitle n={3} title={t("verifyTitle")} />
       <ol className="space-y-3 text-sm text-ink-200">
         <li className="flex gap-3">
           <span className="font-semibold text-brand-300">1.</span>
-          <span>Relancez OBS Studio.</span>
+          <span>{t("verifyStep1")}</span>
         </li>
         <li className="flex gap-3">
           <span className="font-semibold text-brand-300">2.</span>
-          <span>
-            Menu <strong className="text-white">Affichage → Panneaux</strong> (ou Docks).
-          </span>
+          <span>{t("verifyStep2")}</span>
         </li>
         <li className="flex gap-3">
           <span className="font-semibold text-brand-300">3.</span>
-          <span>
-            Cochez <strong className="text-white">Multiple RTMP Output</strong>.
-          </span>
+          <span>{t("verifyStep3")}</span>
         </li>
       </ol>
       <p className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 text-sm text-ink-400">
-        Un panneau apparaît en bas ou sur le côté. Sinon : version du plugin ≠ version d’OBS
-        (Aide → À propos).
+        {t("verifyHint")}
       </p>
     </div>
   );
@@ -217,49 +211,22 @@ export function PluginVerifyStep() {
 
 /** Step: paste STREAMCLIP server + key into the plugin. */
 export function PluginConnectStep({ creds }: { creds: Creds | null }) {
+  const t = useTranslations("ingest");
+  const steps = ["connectStep1", "connectStep2", "connectStep3", "connectStep4", "connectStep5"] as const;
   return (
     <div className="space-y-5">
-      <ActionTitle n={4} title="Ajoutez STREAMCLIP" />
+      <ActionTitle n={4} title={t("connectTitle")} />
       <CredsCard creds={creds} />
       <ol className="space-y-3 text-sm text-ink-200">
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">1.</span>
-          <span>
-            Dans Multiple RTMP : <strong className="text-white">Ajouter / Edit targets</strong>.
-          </span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">2.</span>
-          <span>
-            Type = <strong className="text-white">Custom</strong>.
-          </span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">3.</span>
-          <span>Collez le serveur, puis la clé secrète (ci-dessus).</span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">4.</span>
-          <span>
-            Cochez{" "}
-            <strong className="text-white">Synchroniser le démarrage avec OBS</strong> (Sync
-            start with OBS).
-          </span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">5.</span>
-          <span>
-            Paramètres → Stream : laissez Twitch / YouTube inchangés. STREAMCLIP reste dans le
-            plugin.
-          </span>
-        </li>
+        {steps.map((key, i) => (
+          <li key={key} className="flex gap-3">
+            <span className="font-semibold text-brand-300">{i + 1}.</span>
+            <span>{t(key)}</span>
+          </li>
+        ))}
       </ol>
       <p className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 text-sm text-ink-300">
-        Débit vidéo : <strong className="text-white">4 500 Kbps</strong> (6 000 maximum), contrôle{" "}
-        <strong className="text-white">CBR</strong>, intervalle d’images clés{" "}
-        <strong className="text-white">2 secondes</strong>. Dans OBS : Réglages → Avancé → Réseau,
-        activez « Ajuster dynamiquement le débit en cas de congestion ». Au-dessus de ce que
-        l’upload tient, OBS jette les images vidéo et garde le son : le segment fige.
+        {t("bitrateHint")}
       </p>
     </div>
   );
@@ -267,40 +234,29 @@ export function PluginConnectStep({ creds }: { creds: Creds | null }) {
 
 /** Short Streamlabs path (no Multi RTMP plugin). Creds live in StreamKeyManager above. */
 export function StreamlabsConnectStep(_props?: { creds?: Creds | null }) {
+  const t = useTranslations("ingest");
+  const steps = [
+    "streamlabsStep1",
+    "streamlabsStep2",
+    "streamlabsStep3",
+    "streamlabsStep4",
+  ] as const;
   return (
     <div className="space-y-5">
-      <ActionTitle title="Ajoutez STREAMCLIP dans Streamlabs" />
+      <ActionTitle title={t("streamlabsTitle")} />
       <p className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 text-sm text-ink-300">
-        Utilisez le <strong className="text-white">serveur</strong> et la{" "}
-        <strong className="text-white">clé secrète</strong> affichés dans la section « Votre clé
-        STREAMCLIP » ci-dessus (après création ou régénération).
+        {t("streamlabsIntro")}
       </p>
       <ol className="space-y-3 text-sm text-ink-200">
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">1.</span>
-          <span>
-            Engrenage → <strong className="text-white">Stream</strong>.
-          </span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">2.</span>
-          <span>
-            <strong className="text-white">Add Destination</strong> → Custom RTMP.
-          </span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">3.</span>
-          <span>Collez serveur + clé depuis la section clé, nommez « STREAMCLIP ».</span>
-        </li>
-        <li className="flex gap-3">
-          <span className="font-semibold text-brand-300">4.</span>
-          <span>Au Go Live : cochez votre plateforme + STREAMCLIP.</span>
-        </li>
+        {steps.map((key, i) => (
+          <li key={key} className="flex gap-3">
+            <span className="font-semibold text-brand-300">{i + 1}.</span>
+            <span>{t(key)}</span>
+          </li>
+        ))}
       </ol>
       <p className="rounded-2xl border border-white/10 bg-ink-950/60 px-4 py-3 text-sm text-ink-300">
-        Débit vidéo : <strong className="text-white">4 500 Kbps</strong> (6 000 maximum), CBR,
-        image clé toutes les <strong className="text-white">2 secondes</strong>. Si le compteur
-        d’images perdues monte, baissez le débit : sinon la vidéo se fige et le son continue.
+        {t("streamlabsBitrateHint")}
       </p>
     </div>
   );

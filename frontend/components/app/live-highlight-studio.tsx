@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { HighlightPlayer } from "@/components/app/highlight-player";
 import { HighlightStyleControls } from "@/components/app/highlight-style-controls";
@@ -27,6 +28,7 @@ export function LiveHighlightStudio({
   showWatermark = false,
   timeZone = "UTC",
 }: Props) {
+  const t = useTranslations("liveUi");
   const [defaultStyle, setDefaultStyle] = useState<HighlightStyle>(DEFAULT_HIGHLIGHT_STYLE);
 
   useEffect(() => {
@@ -41,11 +43,8 @@ export function LiveHighlightStudio({
   return (
     <div className="space-y-6">
       <Card>
-        <CardTitle>Style par défaut</CardTitle>
-        <CardDescription className="mt-2">
-          Appliqué aux nouveaux highlights de ce live. Chaque highlight peut ensuite être
-          personnalisé individuellement depuis sa page.
-        </CardDescription>
+        <CardTitle>{t("defaultStyleTitle")}</CardTitle>
+        <CardDescription className="mt-2">{t("defaultStyleDesc")}</CardDescription>
         <div className="mt-5">
           <HighlightStyleControls value={defaultStyle} onChange={updateDefaultStyle} />
         </div>
@@ -53,10 +52,8 @@ export function LiveHighlightStudio({
 
       {highlights.length === 0 ? (
         <Card>
-          <CardTitle>Aucun highlight pour ce live</CardTitle>
-          <CardDescription className="mt-2">
-            Les moments détectés pendant la diffusion apparaîtront ici.
-          </CardDescription>
+          <CardTitle>{t("noHighlightsLiveTitle")}</CardTitle>
+          <CardDescription className="mt-2">{t("noHighlightsLiveDesc")}</CardDescription>
         </Card>
       ) : (
         <div className="grid gap-6 lg:grid-cols-2">

@@ -1,7 +1,8 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
-import { useState, useTransition } from "react";
+import { useMemo, useState, useTransition } from "react";
 
 import { checkoutAction } from "@/app/actions/billing";
 import { saveIngestSourceAction } from "@/app/actions/ingest";
@@ -80,53 +81,35 @@ const PLATFORMS: ReadonlyArray<{ id: IngestPlatform; label: string }> = [
   { id: "tiktok", label: "TikTok" },
 ];
 
-const REFERRALS = [
-  { id: "youtube", label: "YouTube" },
-  { id: "twitch", label: "Twitch" },
-  { id: "tiktok", label: "TikTok" },
-  { id: "instagram", label: "Instagram" },
-  { id: "x", label: "X / Twitter" },
-  { id: "discord", label: "Discord" },
-  { id: "friend", label: "Un ami" },
-  { id: "search", label: "Google" },
-  { id: "other", label: "Autre" },
+const REFERRAL_IDS = [
+  "youtube",
+  "twitch",
+  "tiktok",
+  "instagram",
+  "x",
+  "discord",
+  "friend",
+  "search",
+  "other",
 ] as const;
 
-const USAGES = [
-  { id: "gaming", label: "Gaming" },
-  { id: "vlog", label: "Vlog" },
-  { id: "podcast", label: "Podcast" },
-  { id: "concert", label: "Concert" },
-  { id: "interview", label: "Interview" },
-  { id: "just_chatting", label: "Just chatting" },
-  { id: "irl", label: "IRL" },
-  { id: "conference", label: "Conférence" },
-  { id: "other", label: "Autre" },
+const USAGE_IDS = [
+  "gaming",
+  "vlog",
+  "podcast",
+  "concert",
+  "interview",
+  "just_chatting",
+  "irl",
+  "conference",
+  "other",
 ] as const;
 
-const VIRALITY = [
-  {
-    id: "0.25",
-    score: 0.25 as const,
-    title: "Tous les moments",
-    body: "0.25 — chaque moment détecté, même les plus discrets.",
-    icon: "stack" as const,
-  },
-  {
-    id: "0.5",
-    score: 0.5 as const,
-    title: "Probablement viral",
-    body: "0.5 — seulement les moments qui ont de vraies chances de marcher.",
-    icon: "trend" as const,
-  },
-  {
-    id: "0.75",
-    score: 0.75 as const,
-    title: "Les plus viraux",
-    body: "0.75 — uniquement les pics les plus forts du live.",
-    icon: "bolt" as const,
-  },
-];
+const VIRALITY_OPTIONS = [
+  { id: "0.25", score: 0.25 as const, titleKey: "lowTitle", bodyKey: "lowBody", icon: "stack" as const },
+  { id: "0.5", score: 0.5 as const, titleKey: "midTitle", bodyKey: "midBody", icon: "trend" as const },
+  { id: "0.75", score: 0.75 as const, titleKey: "highTitle", bodyKey: "highBody", icon: "bolt" as const },
+] as const;
 
 function ViralityIcon({ kind }: { kind: "stack" | "trend" | "bolt" }) {
   const common = "size-6";
@@ -188,13 +171,12 @@ const SOCIALS = [
 ];
 
 function Progress({ step }: { step: StepId }) {
+  const t = useTranslations("onboarding");
   const index = Math.max(0, STEPS.indexOf(step));
   return (
     <div className="mb-8">
       <div className="flex items-center justify-between text-xs text-ink-400">
-        <span>
-          Étape {index + 1} / {STEPS.length}
-        </span>
+        <span>{t("progress", { current: index + 1, total: STEPS.length })}</span>
         <span>{Math.round(((index + 1) / STEPS.length) * 100)} %</span>
       </div>
       <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-ink-800">
@@ -301,32 +283,32 @@ function WelcomeIcon({ kind }: { kind: "channel" | "watch" | "live" }) {
   );
 }
 
-const WELCOME_STEPS = [
-  {
-    kind: "channel" as const,
-    title: "Indiquez le live",
-    body: "Votre chaîne ou celle d’un autre — Twitch, YouTube, Kick ou TikTok. Nom ou URL.",
-  },
-  {
-    kind: "watch" as const,
-    title: "Du début jusqu’au live",
-    body: "Si le replay du live existe (VOD Twitch / DVR YouTube), on repart de 0:00, on rattrape, puis on reste sur le direct.",
-  },
-  {
-    kind: "live" as const,
-    title: "Clips en automatique",
-    body: "Les highlights couvrent le rattrapage puis continuent en direct.",
-  },
-] as const;
-
 function WelcomeRoadmap() {
+  const t = useTranslations("onboarding");
+  const steps = [
+    {
+      kind: "channel" as const,
+      title: t("welcome.stepChannelTitle"),
+      body: t("welcome.stepChannelBody"),
+    },
+    {
+      kind: "watch" as const,
+      title: t("welcome.stepWatchTitle"),
+      body: t("welcome.stepWatchBody"),
+    },
+    {
+      kind: "live" as const,
+      title: t("welcome.stepLiveTitle"),
+      body: t("welcome.stepLiveBody"),
+    },
+  ];
   return (
     <ol className="relative mt-8 grid gap-3 sm:grid-cols-3 sm:gap-0">
       <div
         aria-hidden
         className="pointer-events-none absolute top-10 right-[16%] left-[16%] hidden h-px bg-gradient-to-r from-brand-500/0 via-brand-400/50 to-brand-500/0 sm:block"
       />
-      {WELCOME_STEPS.map((item, index) => (
+      {steps.map((item, index) => (
         <li key={item.kind} className="relative flex flex-col items-center text-center sm:px-3">
           <div className="relative z-10 flex size-20 items-center justify-center rounded-2xl border border-brand-400/30 bg-gradient-to-b from-brand-500/25 to-ink-950 shadow-lg shadow-brand-500/10">
             <WelcomeIcon kind={item.kind} />
@@ -336,7 +318,7 @@ function WelcomeRoadmap() {
           </div>
           <p className="mt-4 text-sm font-semibold text-white">{item.title}</p>
           <p className="mt-1.5 text-xs leading-relaxed text-ink-400">{item.body}</p>
-          {index < WELCOME_STEPS.length - 1 ? (
+          {index < steps.length - 1 ? (
             <span
               aria-hidden
               className="mt-3 flex items-center justify-center text-brand-400/60 sm:hidden"
@@ -368,8 +350,26 @@ export function OnboardingWizard({
   overview: BillingOverview;
   socialOauth?: boolean;
 }) {
+  const t = useTranslations("onboarding");
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const referrals = useMemo(
+    () => REFERRAL_IDS.map((id) => ({ id, label: t(`referrals.${id}`) })),
+    [t],
+  );
+  const usages = useMemo(
+    () => USAGE_IDS.map((id) => ({ id, label: t(`usages.${id}`) })),
+    [t],
+  );
+  const virality = useMemo(
+    () =>
+      VIRALITY_OPTIONS.map((option) => ({
+        ...option,
+        title: t(`virality.${option.titleKey}`),
+        body: t(`virality.${option.bodyKey}`),
+      })),
+    [t],
+  );
   const [referral, setReferral] = useState<string | null>(initial.referral_source);
   const [usage, setUsage] = useState<string | null>(initial.usage);
   const [highlightScore, setHighlightScore] = useState(
@@ -395,7 +395,7 @@ export function OnboardingWizard({
     startTransition(async () => {
       const result = await saveOnboardingAction(patch);
       if (result.status === "error") {
-        toast(result.message ?? "Enregistrement impossible.", "error");
+        toast(result.message ?? t("toastSaveFailed"), "error");
         return;
       }
       if (next) setStep(next);
@@ -413,7 +413,7 @@ export function OnboardingWizard({
     }
     if (step === "referral") {
       if (!referral) {
-        toast("Choisissez une option.", "error");
+        toast(t("toastPickOption"), "error");
         return;
       }
       persist({ step: next, referral_source: referral }, next);
@@ -421,16 +421,16 @@ export function OnboardingWizard({
     }
     if (step === "usage") {
       if (!usage) {
-        toast("Choisissez un type de contenu.", "error");
+        toast(t("toastPickContentType"), "error");
         return;
       }
       persist({ step: next, usage }, next);
       return;
     }
     if (step === "virality") {
-      const chosen = VIRALITY.find((option) => option.id === highlightScore);
+      const chosen = virality.find((option) => option.id === highlightScore);
       if (!chosen) {
-        toast("Choisissez un seuil.", "error");
+        toast(t("toastPickThreshold"), "error");
         return;
       }
       persist({ step: next, highlight_min_score: chosen.score }, next);
@@ -438,7 +438,7 @@ export function OnboardingWizard({
     }
     if (step === "channel") {
       if (channels.some((name) => name.trim().replace(/^[@#]/, "").length < 2)) {
-        toast("Indiquez le nom du live ou l’URL pour chaque slot.", "error");
+        toast(t("toastChannelRequired"), "error");
         return;
       }
       const data = new FormData();
@@ -451,12 +451,12 @@ export function OnboardingWizard({
       startTransition(async () => {
         const result = await saveIngestSourceAction(idleState, data);
         if (result.status === "error") {
-          toast(result.message ?? "Live introuvable.", "error");
+          toast(result.message ?? t("toastLiveNotFound"), "error");
           return;
         }
         const saved = await saveOnboardingAction({ step: next, ingest_ready: true });
         if (saved.status === "error") {
-          toast(saved.message ?? "Enregistrement impossible.", "error");
+          toast(saved.message ?? t("toastSaveFailed"), "error");
           return;
         }
         setStep(next);
@@ -492,7 +492,7 @@ export function OnboardingWizard({
         ingest_ready: true,
       });
       if (result.status === "error") {
-        toast(result.message ?? "Impossible de terminer.", "error");
+        toast(result.message ?? t("toastFinishFailed"), "error");
         return;
       }
       router.replace("/dashboard");
@@ -514,18 +514,14 @@ export function OnboardingWizard({
           message?: string;
         } | null;
         if (!response.ok) {
-          toast(payload?.message ?? "Impossible de démarrer le suivi.", "error");
+          toast(payload?.message ?? t("toastWatchStartFailed"), "error");
         } else if (payload?.live === true) {
-          toast(payload.message || "Live détecté — démarrage du suivi.", "success");
+          toast(payload.message || t("toastWatchLiveDetected"), "success");
         } else {
-          toast(
-            payload?.message ||
-              "URL enregistrée. Dès que le live est en ligne, le suivi démarre tout seul.",
-            "success",
-          );
+          toast(payload?.message || t("toastWatchUrlSaved"), "success");
         }
       } catch {
-        toast("Impossible de démarrer le suivi.", "error");
+        toast(t("toastWatchStartFailed"), "error");
       } finally {
         setStartingWatch(false);
         router.refresh();
@@ -546,9 +542,11 @@ export function OnboardingWizard({
           <div className="pointer-events-none absolute inset-x-0 top-0 h-36 bg-gradient-to-b from-brand-500/25 via-brand-500/5 to-transparent" />
           <div className="pointer-events-none absolute -right-16 -top-10 size-48 rounded-full bg-flare-500/10 blur-3xl" />
           <StepHeader
-            eyebrow="Bienvenue"
-            title={displayName ? `Salut ${displayName}` : "Salut"}
-            hint="Entrez un live — on tire la vidéo depuis l’URL, on rattrape depuis le début disponible, puis on enchaîne sur le direct."
+            eyebrow={t("welcome.eyebrow")}
+            title={
+              displayName ? t("welcome.titleNamed", { name: displayName }) : t("welcome.title")
+            }
+            hint={t("welcome.hint")}
           />
           <WelcomeRoadmap />
         </Card>
@@ -556,18 +554,18 @@ export function OnboardingWizard({
 
       {step === "referral" ? (
         <Card>
-          <StepHeader eyebrow="Découverte" title="Comment nous avez-vous trouvé ?" />
+          <StepHeader eyebrow={t("referralEyebrow")} title={t("referralTitle")} />
           <div className="mt-6">
-            <ChoiceGrid options={REFERRALS} value={referral} onChange={setReferral} columns={2} />
+            <ChoiceGrid options={referrals} value={referral} onChange={setReferral} columns={2} />
           </div>
         </Card>
       ) : null}
 
       {step === "usage" ? (
         <Card>
-          <StepHeader eyebrow="Contenu" title="Vous streamez quoi ?" />
+          <StepHeader eyebrow={t("usageEyebrow")} title={t("usageTitle")} />
           <div className="mt-6">
-            <ChoiceGrid options={USAGES} value={usage} onChange={setUsage} />
+            <ChoiceGrid options={usages} value={usage} onChange={setUsage} />
           </div>
         </Card>
       ) : null}
@@ -575,12 +573,12 @@ export function OnboardingWizard({
       {step === "virality" ? (
         <Card>
           <StepHeader
-            eyebrow="Highlights"
-            title="À partir de quel score un moment devient un highlight ?"
-            hint="Un seul choix. Vous pourrez le changer plus tard dans les paramètres."
+            eyebrow={t("highlightsEyebrow")}
+            title={t("highlightsTitle")}
+            hint={t("highlightsHint")}
           />
-          <div className="mt-6 grid gap-3" role="radiogroup" aria-label="Score minimum d'un highlight">
-            {VIRALITY.map((option) => {
+          <div className="mt-6 grid gap-3" role="radiogroup" aria-label={t("virality.radiogroupAria")}>
+            {virality.map((option) => {
               const selected = highlightScore === option.id;
               return (
                 <button
@@ -620,12 +618,12 @@ export function OnboardingWizard({
       {step === "channel" ? (
         <Card>
           <StepHeader
-            eyebrow="Live"
-            title={maxSlots > 1 ? "Les lives à suivre" : "Quel live suivre ?"}
+            eyebrow={t("channelEyebrow")}
+            title={maxSlots > 1 ? t("channelTitleMany") : t("channelTitleOne")}
             hint={
               maxSlots > 1
-                ? `Collez l’URL (Twitch, YouTube, Kick, TikTok). Votre offre autorise jusqu’à ${maxSlots} lives — ajoutez-en avec +. Aucun OBS requis.`
-                : "Collez l’URL complète (ex. https://www.twitch.tv/…) — la plateforme est détectée automatiquement. Un pseudo seul fonctionne aussi. Aucun OBS requis — le RTMP reste disponible plus tard dans les réglages."
+                ? t("channelHintMany", { maxSlots })
+                : t("channelHintOne")
             }
           />
           <div className="mt-6 space-y-4">
@@ -653,10 +651,12 @@ export function OnboardingWizard({
               return (
                 <fieldset className="space-y-3 rounded-2xl border border-white/10 p-4">
                   <legend className="px-1 text-sm font-medium text-white">
-                    {maxSlots > 1 ? `Live ${index + 1}` : "Ce live"}
+                    {maxSlots > 1
+                      ? t("channelLegendMany", { index: index + 1 })
+                      : t("channelLegendOne")}
                   </legend>
                   <label className="block text-sm font-medium text-ink-200">
-                    URL ou nom du live
+                    {t("channelUrlLabel")}
                     <input
                       value={name}
                       onChange={(event) => {
@@ -678,7 +678,7 @@ export function OnboardingWizard({
                     />
                   </label>
                   <label className="block text-sm font-medium text-ink-200">
-                    Plateforme
+                    {t("channelPlatformLabel")}
                     <select
                       value={platform}
                       onChange={(event) => {
@@ -701,11 +701,11 @@ export function OnboardingWizard({
                     </select>
                     {fromUrl ? (
                       <span className="mt-1.5 block text-xs text-ink-400">
-                        Détectée via l’URL : {PLATFORM_LABELS[platform]}
+                        {t("channelDetectedUrl", { platform: PLATFORM_LABELS[platform] })}
                       </span>
                     ) : (
                       <span className="mt-1.5 block text-xs text-ink-400">
-                        Choisissez la plateforme si vous entrez seulement un pseudo.
+                        {t("channelChoosePlatform")}
                       </span>
                     )}
                   </label>
@@ -719,9 +719,9 @@ export function OnboardingWizard({
       {step === "social" ? (
         <Card>
           <StepHeader
-            eyebrow="Réseaux"
-            title="Où publiez-vous ?"
-            hint="Optionnel — vous pourrez télécharger vos clips."
+            eyebrow={t("socialEyebrow")}
+            title={t("socialTitle")}
+            hint={t("socialHint")}
           />
           <div className="mt-6 grid gap-3 sm:grid-cols-3">
             {SOCIALS.map((platform) => {
@@ -758,7 +758,7 @@ export function OnboardingWizard({
               persist({ step: "premium", social_platforms: [] }, "premium");
             }}
           >
-            Je publierai à la main
+            {t("socialManualPublish")}
           </button>
         </Card>
       ) : null}
@@ -767,9 +767,9 @@ export function OnboardingWizard({
         <div className="space-y-5">
           <Card>
             <StepHeader
-              eyebrow="Offre"
-              title="Free ou Premium ?"
-              hint="Vous pouvez rester gratuit et changer plus tard."
+              eyebrow={t("premiumEyebrow")}
+              title={t("premiumTitle")}
+              hint={t("premiumHint")}
             />
           </Card>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -784,7 +784,7 @@ export function OnboardingWizard({
                     disabled={pending}
                     onClick={() => persist({ premium_choice: "free", step: "live" }, "live")}
                   >
-                    Rester gratuit
+                    {t("premiumStayFree")}
                   </button>
                 }
               />
@@ -802,7 +802,7 @@ export function OnboardingWizard({
                       disabled={pending}
                       onClick={() => persist({ premium_choice: "free", step: "live" }, "live")}
                     >
-                      Continuer
+                      {t("premiumContinue")}
                     </button>
                   ) : (
                     <Form
@@ -813,8 +813,8 @@ export function OnboardingWizard({
                       }}
                     >
                       <input type="hidden" name="plan_code" value={highlighted.code} />
-                      <SubmitButton className="w-full" pendingLabel="Ouverture…">
-                        Passer à {highlighted.name}
+                      <SubmitButton className="w-full" pendingLabel={t("premiumCheckoutPending")}>
+                        {t("premiumUpgradeTo", { name: highlighted.name })}
                       </SubmitButton>
                     </Form>
                   )
@@ -827,7 +827,7 @@ export function OnboardingWizard({
             className="text-sm text-ink-400 underline-offset-2 hover:text-ink-200 hover:underline"
             onClick={() => persist({ premium_choice: "free", step: "live" }, "live")}
           >
-            Continuer gratuitement
+            {t("premiumContinueFree")}
           </button>
         </div>
       ) : null}
@@ -835,9 +835,9 @@ export function OnboardingWizard({
       {step === "live" ? (
         <Card>
           <StepHeader
-            eyebrow="Go live"
-            title="Démarrez le suivi"
-            hint="On rattrape depuis le début du flux disponible, on produit des highlights en chemin, puis on continue sur le direct."
+            eyebrow={t("liveEyebrow")}
+            title={t("liveTitle")}
+            hint={t("liveHint")}
           />
           <div className="mt-6 space-y-3">
             <button
@@ -846,7 +846,7 @@ export function OnboardingWizard({
               className={buttonClasses({ variant: "secondary" })}
               onClick={startWatching}
             >
-              {startingWatch || pending ? "Démarrage…" : "Lancer le suivi"}
+              {startingWatch || pending ? t("liveStartPending") : t("liveStart")}
             </button>
             <LiveDetector sessions={sessions} onDetected={() => setLiveDetected(true)} />
           </div>
@@ -857,7 +857,7 @@ export function OnboardingWizard({
               className={buttonClasses({ variant: "primary" })}
               onClick={() => finish(liveDetected)}
             >
-              {pending ? "Ouverture…" : "Ouvrir le tableau de bord"}
+              {pending ? t("liveOpenPending") : t("liveOpenDashboard")}
             </button>
             <button
               type="button"
@@ -865,7 +865,7 @@ export function OnboardingWizard({
               className={buttonClasses({ variant: "ghost" })}
               onClick={() => finish(false)}
             >
-              Plus tard
+              {t("liveLater")}
             </button>
           </div>
         </Card>
@@ -879,7 +879,7 @@ export function OnboardingWizard({
             onClick={goBack}
             disabled={step === "welcome" || pending}
           >
-            Retour
+            {t("navBack")}
           </button>
           <button
             type="button"
@@ -888,12 +888,12 @@ export function OnboardingWizard({
             disabled={pending}
           >
             {pending
-              ? "…"
+              ? t("navPending")
               : step === "welcome"
-                ? "C’est parti"
+                ? t("navLetsGo")
                 : step === "channel"
-                  ? "Enregistrer le live"
-                  : "Continuer"}
+                  ? t("navSaveLive")
+                  : t("navContinue")}
           </button>
         </div>
       ) : null}
@@ -906,7 +906,7 @@ export function OnboardingWizard({
             onClick={goBack}
             disabled={pending}
           >
-            Retour
+            {t("navBack")}
           </button>
         </div>
       ) : null}

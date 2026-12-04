@@ -12,6 +12,9 @@ export type FormState = {
 
 export const idleState: FormState = { status: "idle" };
 
+/** Fallback when server actions do not pass a translated validation summary. */
+export const DEFAULT_VALIDATION_MESSAGE = "Certains champs sont à corriger.";
+
 // API error codes that concern one specific form field.
 const CODE_TO_FIELD: Record<string, string> = {
   email_already_registered: "email",
@@ -28,6 +31,7 @@ export function failure(
   error: ApiError,
   values?: Record<string, string>,
   aliases: Record<string, string> = FIELD_ALIASES,
+  validationMessage: string = DEFAULT_VALIDATION_MESSAGE,
 ): FormState {
   const fields: Record<string, string> = {};
   for (const [name, message] of Object.entries(error.fields)) {
@@ -42,7 +46,7 @@ export function failure(
     status: "error",
     message:
       hasFieldErrors && error.code === "validation_error"
-        ? "Certains champs sont à corriger."
+        ? validationMessage
         : hasFieldErrors && field
           ? undefined
           : error.message,
@@ -51,8 +55,12 @@ export function failure(
   };
 }
 
-export function invalid(fields: Record<string, string>, values?: Record<string, string>): FormState {
-  return { status: "error", message: "Certains champs sont à corriger.", fields, values };
+export function invalid(
+  fields: Record<string, string>,
+  values?: Record<string, string>,
+  message: string = DEFAULT_VALIDATION_MESSAGE,
+): FormState {
+  return { status: "error", message, fields, values };
 }
 
 export function success(message: string): FormState {

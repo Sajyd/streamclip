@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import { liteMessage } from "@/i18n/messages-lite";
+import { requestLocale } from "@/i18n/request-locale";
 import { api } from "@/lib/api";
 import { accessTokenForMutation } from "@/lib/session";
 import type { IngestResolve } from "@/types/api";
@@ -8,7 +10,11 @@ import type { IngestResolve } from "@/types/api";
 export async function POST() {
   const token = await accessTokenForMutation();
   if (!token) {
-    return NextResponse.json({ status: "unavailable", message: "Session expirée" }, { status: 401 });
+    const locale = await requestLocale();
+    return NextResponse.json(
+      { status: "unavailable", message: liteMessage(locale, "sessionExpired") },
+      { status: 401 },
+    );
   }
   const result = await api<IngestResolve>("/ingest/resolve", {
     method: "POST",

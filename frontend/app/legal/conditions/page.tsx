@@ -1,120 +1,89 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import Link from "next/link";
 
 import { LegalPage, LegalSection, PublisherIdentity } from "@/components/legal/legal-page";
 
-export const metadata: Metadata = {
-  title: "Conditions d'utilisation",
-  description: "Conditions générales d'utilisation et de vente de STREAMCLIP.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("legal.terms");
+  return { title: t("metaTitle"), description: t("metaDescription") };
+}
 
-export default function TermsPage() {
+export default async function TermsPage() {
+  const t = await getTranslations("legal.terms");
+  const s2Paragraphs = t.raw("s2Paragraphs") as string[];
+  const s3Items = t.raw("s3Items") as string[];
+  const s4Items = t.raw("s4Items") as string[];
+  const s5Items = t.raw("s5Items") as string[];
+  const s6Items = t.raw("s6Items") as string[];
+  const s7Paragraphs = t.raw("s7Paragraphs") as string[];
+
   return (
-    <LegalPage title="Conditions d'utilisation" updated="16 novembre 2026">
-      <LegalSection title="1. Éditeur">
+    <LegalPage title={t("title")} updated={t("updated")}>
+      <LegalSection title={t("s1Title")}>
         <PublisherIdentity />
       </LegalSection>
 
-      <LegalSection title="2. Objet du service">
-        <p>
-          STREAMCLIP est un service en ligne destiné aux créateurs de contenu : il reçoit une copie
-          d&apos;un live que vous lui envoyez depuis votre logiciel de diffusion, en repère les moments
-          forts et en tire des clips verticaux sous-titrés que vous pouvez télécharger ou publier.
-        </p>
-        <p>
-          Le service s&apos;ouvre par étapes. Les fonctions effectivement disponibles sont indiquées sur
-          le site et dans votre espace ; une fonction annoncée comme « pas encore ouverte » ne fait pas
-          partie du service fourni.
-        </p>
+      <LegalSection title={t("s2Title")}>
+        {s2Paragraphs.map((paragraph) => (
+          <p key={paragraph}>{paragraph}</p>
+        ))}
       </LegalSection>
 
-      <LegalSection title="3. Compte">
+      <LegalSection title={t("s3Title")}>
         <ul>
-          <li>Vous devez fournir une adresse e-mail valide et garder votre mot de passe confidentiel.</li>
-          <li>Vous êtes responsable de l&apos;activité réalisée depuis votre compte.</li>
-          <li>
-            STREAMCLIP ne vous demande jamais le mot de passe ni la clé de diffusion de vos comptes
-            Twitch, YouTube, Kick ou de vos réseaux sociaux.
-          </li>
+          {s3Items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
       </LegalSection>
 
-      <LegalSection title="4. Offres, prix et paiement">
+      <LegalSection title={t("s4Title")}>
         <ul>
           <li>
-            L&apos;offre gratuite et les offres payantes, leurs prix toutes taxes comprises et leurs
-            quotas mensuels d&apos;heures de live sont présentés sur la <Link href="/#tarifs">page des offres</Link>.
+            {t("s4Item1Prefix")}
+            <Link href="/#tarifs">{t("pricingLink")}</Link>
+            {t("s4Item1Suffix")}
           </li>
-          <li>
-            Les offres payantes sont des abonnements mensuels sans engagement, renouvelés
-            automatiquement et payables d&apos;avance. Le paiement est opéré par Stripe ; STREAMCLIP
-            ne voit ni ne conserve vos numéros de carte.
-          </li>
-          <li>
-            Vous pouvez résilier à tout moment depuis votre espace : l&apos;offre reste active jusqu&apos;à
-            la fin de la période déjà payée, puis le compte repasse sur l&apos;offre gratuite.
-          </li>
-          <li>
-            Seule la durée de live effectivement traitée est décomptée du quota. À 100 % du quota, le
-            traitement s&apos;arrête jusqu&apos;à la période suivante ou jusqu&apos;à un changement d&apos;offre.
-          </li>
-          <li>
-            Si vous êtes un consommateur, vous disposez du droit de rétractation prévu par la loi, dans
-            les conditions et limites qu&apos;elle fixe pour les services numériques.
-          </li>
+          {s4Items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
       </LegalSection>
 
-      <LegalSection title="5. Vos contenus">
+      <LegalSection title={t("s5Title")}>
         <ul>
-          <li>Vous restez titulaire de tous les droits sur vos lives et sur les clips qui en sont tirés.</li>
-          <li>
-            Vous nous autorisez à traiter ces contenus dans le seul but de vous fournir le service
-            (analyse, découpe, sous-titrage, stockage, mise à disposition).
-          </li>
-          <li>
-            Vous garantissez disposer des droits nécessaires sur ce que vous diffusez (musique, images,
-            personnes filmées) et respecter les règles des plateformes sur lesquelles vous publiez.
-          </li>
+          {s5Items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
       </LegalSection>
 
-      <LegalSection title="6. Usages interdits">
+      <LegalSection title={t("s6Title")}>
         <ul>
-          <li>Envoyer un flux dont vous n&apos;êtes pas l&apos;auteur ou que vous n&apos;avez pas le droit d&apos;exploiter.</li>
-          <li>Diffuser des contenus illicites, ou portant atteinte aux droits de tiers.</li>
-          <li>Tenter de contourner les quotas, la sécurité du service ou les règles d&apos;accès des plateformes tierces.</li>
-          <li>Utiliser le service pour identifier des personnes à partir de leur visage ou de leur voix.</li>
+          {s6Items.map((item) => (
+            <li key={item}>{item}</li>
+          ))}
         </ul>
-        <p>Un compte qui enfreint ces règles peut être suspendu.</p>
+        <p>{t("s6Footer")}</p>
       </LegalSection>
 
-      <LegalSection title="7. Disponibilité et responsabilité">
-        <p>
-          Nous mettons en œuvre les moyens raisonnables pour assurer la disponibilité et la sécurité du
-          service, sans garantir une disponibilité ininterrompue. La détection des moments forts repose
-          sur une analyse automatisée : elle peut manquer un passage ou en retenir un sans intérêt, et
-          il vous appartient de vérifier un clip avant de le publier.
-        </p>
-        <p>
-          Rien dans ces conditions ne limite les droits que la loi reconnaît impérativement aux
-          consommateurs.
-        </p>
+      <LegalSection title={t("s7Title")}>
+        {s7Paragraphs.map((paragraph) => (
+          <p key={paragraph}>{paragraph}</p>
+        ))}
       </LegalSection>
 
-      <LegalSection title="8. Suppression du compte">
+      <LegalSection title={t("s8Title")}>
         <p>
-          Vous pouvez supprimer votre compte à tout moment depuis les paramètres : le compte est fermé
-          immédiatement, l&apos;abonnement en cours est résilié et vos données sont effacées, comme le
-          décrit la <Link href="/legal/confidentialite">politique de confidentialité</Link>.
+          {t("s8BeforePrivacy")}
+          <Link href="/legal/confidentialite">{t("privacyLink")}</Link>
+          {t("s8AfterPrivacy")}
         </p>
       </LegalSection>
 
-      <LegalSection title="9. Évolution des conditions et droit applicable">
-        <p>
-          Ces conditions peuvent évoluer ; la version en vigueur est celle publiée sur cette page, et
-          toute modification substantielle vous est notifiée. Elles sont soumises au droit français.
-        </p>
+      <LegalSection title={t("s9Title")}>
+        <p>{t("s9Paragraph")}</p>
       </LegalSection>
     </LegalPage>
   );

@@ -1,5 +1,7 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
+
 import { api } from "@/lib/api";
 import { readSession } from "@/lib/session";
 import type { Highlight, LivePlayback, StreamSession } from "@/types/api";
@@ -7,7 +9,8 @@ import type { Highlight, LivePlayback, StreamSession } from "@/types/api";
 export async function getLivePlaybackAction(): Promise<LivePlayback> {
   const { access } = await readSession();
   if (!access) {
-    return offline("Session expirée");
+    const t = await getTranslations("actions");
+    return offline(t("sessionExpired"));
   }
   const result = await api<LivePlayback>("/ingest/playback", { token: access });
   if (!result.ok) {
@@ -39,7 +42,8 @@ export async function getLiveHighlightsAction(
 export async function getAdminLivePlaybackAction(liveId: string): Promise<LivePlayback> {
   const { access } = await readSession();
   if (!access) {
-    return offline("Session expirée");
+    const t = await getTranslations("actions");
+    return offline(t("sessionExpired"));
   }
   const result = await api<LivePlayback>(`/admin/lives/${liveId}/playback`, { token: access });
   if (!result.ok) {

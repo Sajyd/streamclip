@@ -1,5 +1,6 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useCallback, useState } from "react";
 
 import { StreamKeyManager } from "@/components/app/ingest-credentials";
@@ -19,13 +20,6 @@ import type { StreamKey } from "@/types/api";
 type Platform = "obs" | "streamlabs";
 type ObsStep = "download" | "install" | "verify" | "connect";
 
-const OBS_STEPS: { id: ObsStep; label: string }[] = [
-  { id: "download", label: "Télécharger" },
-  { id: "install", label: "Installer" },
-  { id: "verify", label: "Vérifier" },
-  { id: "connect", label: "Connecter" },
-];
-
 export function SetupTutorial({
   canManage,
   ingestOnline,
@@ -41,6 +35,7 @@ export function SetupTutorial({
   timeZone: string;
   initialPlatform?: Platform;
 }) {
+  const t = useTranslations("setupTutorial");
   const [platform, setPlatform] = useState<Platform>(initialPlatform);
   const [obsStep, setObsStep] = useState<ObsStep>("download");
   const [creds, setCreds] = useState<Creds | null>(() => {
@@ -53,24 +48,25 @@ export function SetupTutorial({
     return null;
   });
 
-  const onIssued = useCallback(
-    (key: StreamKey) => {
-      const server = key.rtmps_url;
-      if (key.stream_key && server) {
-        setCreds({ server, streamKey: key.stream_key });
-      }
-    },
-    [],
-  );
+  const obsSteps: { id: ObsStep; label: string }[] = [
+    { id: "download", label: t("stepDownload") },
+    { id: "install", label: t("stepInstall") },
+    { id: "verify", label: t("stepVerify") },
+    { id: "connect", label: t("stepConnect") },
+  ];
+
+  const onIssued = useCallback((key: StreamKey) => {
+    const server = key.rtmps_url;
+    if (key.stream_key && server) {
+      setCreds({ server, streamKey: key.stream_key });
+    }
+  }, []);
 
   return (
     <div className="space-y-6">
       <Card>
-        <CardTitle>Votre logiciel</CardTitle>
-        <CardDescription className="mt-2">
-          Choisissez OBS ou Streamlabs — le guide s’adapte. Votre live Twitch / YouTube / Kick ne
-          change pas.
-        </CardDescription>
+        <CardTitle>{t("softwareTitle")}</CardTitle>
+        <CardDescription className="mt-2">{t("softwareBody")}</CardDescription>
         <div className="mt-5 flex flex-wrap gap-2">
           {(
             [
@@ -96,11 +92,8 @@ export function SetupTutorial({
       </Card>
 
       <Card>
-        <CardTitle>Votre clé STREAMCLIP</CardTitle>
-        <CardDescription className="mt-2">
-          Créez ou régénérez la clé ici. Après régénération, le secret remplace le bloc « Clé
-          active » — copiez-le tout de suite.
-        </CardDescription>
+        <CardTitle>{t("keyTitle")}</CardTitle>
+        <CardDescription className="mt-2">{t("keyBody")}</CardDescription>
         <div className="mt-5">
           <StreamKeyManager
             canManage={canManage}
@@ -116,9 +109,9 @@ export function SetupTutorial({
       {platform === "obs" ? (
         <Card>
           <div className="flex flex-wrap gap-2 border-b border-white/10 pb-4">
-            {OBS_STEPS.map((step, index) => {
+            {obsSteps.map((step, index) => {
               const active = step.id === obsStep;
-              const done = OBS_STEPS.findIndex((s) => s.id === obsStep) > index;
+              const done = obsSteps.findIndex((s) => s.id === obsStep) > index;
               return (
                 <button
                   key={step.id}
@@ -150,27 +143,25 @@ export function SetupTutorial({
               className={buttonClasses({ variant: "secondary", size: "sm" })}
               disabled={obsStep === "download"}
               onClick={() => {
-                const i = OBS_STEPS.findIndex((s) => s.id === obsStep);
-                if (i > 0) setObsStep(OBS_STEPS[i - 1]!.id);
+                const i = obsSteps.findIndex((s) => s.id === obsStep);
+                if (i > 0) setObsStep(obsSteps[i - 1]!.id);
               }}
             >
-              Précédent
+              {t("previous")}
             </button>
             {obsStep !== "connect" ? (
               <button
                 type="button"
                 className={buttonClasses({ size: "sm" })}
                 onClick={() => {
-                  const i = OBS_STEPS.findIndex((s) => s.id === obsStep);
-                  if (i < OBS_STEPS.length - 1) setObsStep(OBS_STEPS[i + 1]!.id);
+                  const i = obsSteps.findIndex((s) => s.id === obsStep);
+                  if (i < obsSteps.length - 1) setObsStep(obsSteps[i + 1]!.id);
                 }}
               >
-                Suivant
+                {t("next")}
               </button>
             ) : (
-              <p className="text-sm text-ink-400">
-                Lancez un live de test : STREAMCLIP détecte le flux tout seul.
-              </p>
+              <p className="text-sm text-ink-400">{t("testHint")}</p>
             )}
           </div>
         </Card>

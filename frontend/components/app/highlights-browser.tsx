@@ -1,9 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
+import { useLocale, useTranslations } from "next-intl";
 
 import { HighlightPlayer } from "@/components/app/highlight-player";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
+import { intlLocale, type Locale } from "@/i18n/config";
 import type { Highlight, HighlightList, StreamSession } from "@/types/api";
 
 type SortKey = "date" | "score" | "live";
@@ -48,16 +50,24 @@ async function fetchPage(params: {
   }
 }
 
-function sessionLabel(session: StreamSession, timeZone: string): string {
+function sessionLabel(
+  session: StreamSession,
+  timeZone: string,
+  locale: Locale,
+  t: (key: string, values?: Record<string, string | number>) => string,
+): string {
   const title = session.title?.trim();
-  const when = new Date(session.started_at ?? session.created_at).toLocaleString("fr-FR", {
-    timeZone,
-    day: "2-digit",
-    month: "short",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return title ? `${title} · ${when}` : `Live · ${when}`;
+  const when = new Date(session.started_at ?? session.created_at).toLocaleString(
+    intlLocale(locale),
+    {
+      timeZone,
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    },
+  );
+  return title ? t("sessionWithTitle", { title, when }) : t("sessionLive", { when });
 }
 
 export function HighlightsBrowser({
@@ -68,6 +78,9 @@ export function HighlightsBrowser({
   timeZone = "UTC",
   initialLiveId = null,
 }: Props) {
+  const t = useTranslations("highlightsUi");
+  const tc = useTranslations("common");
+  const locale = useLocale() as Locale;
   const [q, setQ] = useState("");
   const [debouncedQ, setDebouncedQ] = useState("");
   const [liveId, setLiveId] = useState(initialLiveId ?? "");
@@ -149,68 +162,66 @@ export function HighlightsBrowser({
     <div className="space-y-6">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <label className="block sm:col-span-2">
-          <span className="mb-1.5 block text-xs font-medium text-ink-300">Recherche</span>
+          <span className="mb-1.5 block text-xs font-medium text-ink-300">{t("search")}</span>
           <input
             type="search"
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Titre ou description…"
+            placeholder={t("searchPlaceholder")}
             className="w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100 placeholder:text-ink-500 hover:border-ink-500"
           />
         </label>
         <label className="block">
-          <span className="mb-1.5 block text-xs font-medium text-ink-300">Live</span>
+          <span className="mb-1.5 block text-xs font-medium text-ink-300">{t("filterLive")}</span>
           <select
             value={liveId}
             onChange={(e) => setLiveId(e.target.value)}
             className="w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100 hover:border-ink-500"
           >
-            <option value="">Tous les lives</option>
+            <option value="">{t("allLives")}</option>
             {sessions.map((session) => (
               <option key={session.id} value={session.id}>
-                {sessionLabel(session, timeZone)}
+                {sessionLabel(session, timeZone, locale, t)}
               </option>
             ))}
           </select>
         </label>
         <div className="grid grid-cols-2 gap-2">
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-ink-300">Trier par</span>
+            <span className="mb-1.5 block text-xs font-medium text-ink-300">{t("sortBy")}</span>
             <select
               value={sort}
               onChange={(e) => setSort(e.target.value as SortKey)}
               className="w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100 hover:border-ink-500"
             >
-              <option value="date">Date</option>
-              <option value="score">Score</option>
-              <option value="live">Live</option>
+              <option value="date">{t("sortDate")}</option>
+              <option value="score">{t("sortScore")}</option>
+              <option value="live">{t("sortLive")}</option>
             </select>
           </label>
           <label className="block">
-            <span className="mb-1.5 block text-xs font-medium text-ink-300">Ordre</span>
+            <span className="mb-1.5 block text-xs font-medium text-ink-300">{t("order")}</span>
             <select
               value={order}
               onChange={(e) => setOrder(e.target.value as SortOrder)}
               className="w-full rounded-lg border border-ink-600 bg-ink-900 px-3 py-2.5 text-sm text-ink-100 hover:border-ink-500"
             >
-              <option value="desc">Desc</option>
-              <option value="asc">Asc</option>
+              <option value="desc">{t("orderDesc")}</option>
+              <option value="asc">{t("orderAsc")}</option>
             </select>
           </label>
         </div>
       </div>
 
       <p className="text-xs text-ink-500">
-        {total} highlight{total > 1 ? "s" : ""}
-        {pending ? " · Mise à jour…" : null}
+        {t("highlightCount", { count: total })}
+        {pending ? t("updating") : null}
       </p>
 
       {items.length === 0 ? (
         <Card>
-          <CardTitle>Aucun highlight</CardTitle>
-          <CardDescription className="mt-2">
-            Essayez un autre filtre, ou lancez un live pour détecter des moments viraux.
-          </CardDescription>
+          <CardTitle>{t("noneTitle")}</CardTitle>
+          <CardDescription className="mt-2">{t("noneDesc")}</CardDescription>
         </Card>
       ) : (
         <div className="grid gap-6 lg:grid-cols-2">
@@ -228,9 +239,9 @@ export function HighlightsBrowser({
       )}
 
       <div ref={sentinelRef} className="h-8" aria-hidden />
-      {loadingMore ? <p className="text-center text-sm text-ink-400">Chargement…</p> : null}
+      {loadingMore ? <p className="text-center text-sm text-ink-400">{tc("loading")}</p> : null}
       {nextOffset == null && items.length > 0 ? (
-        <p className="text-center text-xs text-ink-500">Fin de la liste</p>
+        <p className="text-center text-xs text-ink-500">{t("endOfList")}</p>
       ) : null}
     </div>
   );

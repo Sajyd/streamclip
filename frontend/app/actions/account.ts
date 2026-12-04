@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { refresh } from "next/cache";
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
@@ -34,7 +35,8 @@ export async function updateProfileAction(
     return failure(result.error, values);
   }
   refresh();
-  return success("Profil mis à jour.");
+  const t = await getTranslations("actions");
+  return success(t("profileUpdated"));
 }
 
 export async function renameOrganizationAction(
@@ -42,8 +44,9 @@ export async function renameOrganizationAction(
   formData: FormData,
 ): Promise<FormState> {
   const name = text(formData, "name");
+  const t = await getTranslations("actions");
   if (!name) {
-    return invalid({ name: "Indiquez un nom." });
+    return invalid({ name: t("nameRequired") });
   }
   const result = await authorized((token) =>
     api("/organization", { method: "PATCH", token, body: { name } }),
@@ -52,7 +55,7 @@ export async function renameOrganizationAction(
     return failure(result.error, { name });
   }
   refresh();
-  return success("Nom de l'espace mis à jour.");
+  return success(t("orgRenamed"));
 }
 
 export async function changePasswordAction(
@@ -61,9 +64,10 @@ export async function changePasswordAction(
 ): Promise<FormState> {
   const currentPassword = secret(formData, "current_password");
   const password = secret(formData, "password");
+  const t = await getTranslations("actions");
   const fields: Record<string, string> = {};
-  if (!currentPassword) fields.current_password = "Indiquez votre mot de passe actuel.";
-  if (!password) fields.password = "Choisissez un nouveau mot de passe.";
+  if (!currentPassword) fields.current_password = t("currentPasswordRequired");
+  if (!password) fields.password = t("newPasswordRequired");
   if (Object.keys(fields).length > 0) {
     return invalid(fields);
   }
@@ -78,7 +82,7 @@ export async function changePasswordAction(
     return failure(result.error);
   }
   refresh();
-  return success("Mot de passe modifié. Vos autres appareils ont été déconnectés.");
+  return success(t("passwordChanged"));
 }
 
 export async function revokeSessionAction(
@@ -86,8 +90,9 @@ export async function revokeSessionAction(
   formData: FormData,
 ): Promise<FormState> {
   const sessionId = text(formData, "session_id");
+  const t = await getTranslations("actions");
   if (!/^[0-9a-f-]{36}$/i.test(sessionId)) {
-    return { status: "error", message: "Session inconnue." };
+    return { status: "error", message: t("unknownSession") };
   }
   const result = await authorized((token) =>
     api(`/auth/sessions/${sessionId}`, { method: "DELETE", token }),
@@ -96,7 +101,7 @@ export async function revokeSessionAction(
     return failure(result.error);
   }
   refresh();
-  return success("Appareil déconnecté.");
+  return success(t("deviceDisconnected"));
 }
 
 export async function logoutEverywhereAction(): Promise<FormState> {
@@ -114,7 +119,8 @@ export async function requestExportAction(): Promise<FormState> {
     return failure(result.error);
   }
   refresh();
-  return success("Export demandé. Il s'affiche dans la liste dès qu'il est prêt.");
+  const t = await getTranslations("actions");
+  return success(t("exportRequested"));
 }
 
 export async function deleteAccountAction(
@@ -123,9 +129,10 @@ export async function deleteAccountAction(
 ): Promise<FormState> {
   const password = secret(formData, "current_password");
   const confirmation = text(formData, "confirmation");
+  const t = await getTranslations("actions");
   const fields: Record<string, string> = {};
-  if (!password) fields.current_password = "Indiquez votre mot de passe.";
-  if (confirmation !== "SUPPRIMER") fields.confirmation = "Saisissez SUPPRIMER pour confirmer.";
+  if (!password) fields.current_password = t("passwordRequired");
+  if (confirmation !== "SUPPRIMER") fields.confirmation = t("deleteConfirmRequired");
   if (Object.keys(fields).length > 0) {
     return invalid(fields);
   }

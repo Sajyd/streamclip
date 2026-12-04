@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { resendVerificationAction } from "@/app/actions/auth";
@@ -22,11 +23,16 @@ import {
   requireSession,
 } from "@/lib/dal";
 
-export const metadata: Metadata = { title: "Tableau de bord" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("dashboard");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/dashboard";
 
 async function Dashboard() {
+  const t = await getTranslations("dashboard");
+  const tn = await getTranslations("nav");
   const { token, me } = await requireSession(PATH);
   const { user, organization, capabilities } = me;
   const canManage = organization.role === "owner" || organization.role === "admin";
@@ -60,48 +66,38 @@ async function Dashboard() {
     <div className="space-y-8">
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
-            Tableau de bord
-          </p>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{t("eyebrow")}</p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">
-            Bonjour{user.display_name ? ` ${user.display_name}` : ""}
+            {user.display_name ? t("greetingWithName", { name: user.display_name }) : t("greeting")}
           </h1>
-          <p className="mt-1.5 text-sm text-ink-300">
-            Lancez votre live — STREAMCLIP détecte et prépare vos highlights.
-          </p>
+          <p className="mt-1.5 text-sm text-ink-300">{t("intro")}</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <ButtonLink href="/live" variant="secondary" size="sm">
-            Live
+            {tn("live")}
           </ButtonLink>
           <ButtonLink href="/guide" variant="secondary" size="sm">
-            Guide
+            {tn("guide")}
           </ButtonLink>
           <ButtonLink href="/highlights" variant="secondary" size="sm">
-            Highlights
+            {tn("highlights")}
           </ButtonLink>
           <ButtonLink href="/billing" variant="secondary" size="sm">
-            {overview.is_paid ? "Abonnement" : "Offres"}
+            {overview.is_paid ? tn("billing") : t("offers")}
           </ButtonLink>
         </div>
       </div>
 
       {overview.payment_failed ? (
-        <ToastOnMount
-          tone="error"
-          message="Le dernier paiement a échoué. Mettez à jour votre moyen de paiement depuis la page Abonnement."
-        />
+        <ToastOnMount tone="error" message={t("paymentFailedToast")} />
       ) : null}
 
       {!user.email_verified && capabilities.email_delivery ? (
-        <Notice tone="warn" title="Confirmez votre adresse e-mail">
-          <p>
-            Un e-mail de confirmation a été envoyé à {user.email}. Il permet de récupérer votre compte
-            en cas d&apos;oubli du mot de passe.
-          </p>
+        <Notice tone="warn" title={t("verifyEmailTitle")}>
+          <p>{t("verifyEmailBody", { email: user.email })}</p>
           <Form action={resendVerificationAction} className="mt-3 space-y-2">
-            <SubmitButton variant="secondary" size="sm" pendingLabel="Envoi…">
-              Renvoyer l&apos;e-mail
+            <SubmitButton variant="secondary" size="sm" pendingLabel={t("resendPending")}>
+              {t("resendEmail")}
             </SubmitButton>
           </Form>
         </Notice>
@@ -120,7 +116,7 @@ async function Dashboard() {
       ) : (
         <div className="grid items-stretch gap-5 lg:grid-cols-2">
           <div className="flex min-h-[22rem] items-center justify-center rounded-2xl border border-white/10 bg-ink-950 px-6 text-center text-sm text-ink-400">
-            Aperçu live indisponible
+            {t("livePreviewUnavailable")}
           </div>
           <LiveQuota overview={overview} timeZone={timeZone} />
           <LiveNotifications notifications={notifications} timeZone={timeZone} />
@@ -137,9 +133,10 @@ async function Dashboard() {
   );
 }
 
-function DashboardSkeleton() {
+async function DashboardSkeleton() {
+  const t = await getTranslations("dashboard");
   return (
-    <div className="space-y-8" aria-busy aria-label="Chargement du tableau de bord">
+    <div className="space-y-8" aria-busy aria-label={t("loadingAria")}>
       <Skeleton className="h-14 w-72" />
       <div className="grid gap-5 lg:grid-cols-2">
         <Skeleton className="h-52 rounded-3xl" />

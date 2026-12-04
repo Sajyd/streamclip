@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
 
+import { liteMessage } from "@/i18n/messages-lite";
+import { requestLocale } from "@/i18n/request-locale";
 import { api } from "@/lib/api";
 import { accessTokenForMutation } from "@/lib/session";
 
@@ -13,8 +15,9 @@ type WatchSync = {
 export async function POST() {
   const token = await accessTokenForMutation();
   if (!token) {
+    const locale = await requestLocale();
     return NextResponse.json(
-      { live: null, status: "unauthorized", message: "Session expirée" },
+      { live: null, status: "unauthorized", message: liteMessage(locale, "sessionExpired") },
       { status: 401 },
     );
   }

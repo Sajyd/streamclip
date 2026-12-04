@@ -2,6 +2,7 @@
 
 import { useActionState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
+import { useTranslations } from "next-intl";
 
 import {
   clipDownloadUrlAction,
@@ -15,21 +16,28 @@ import { idleState, type FormState } from "@/lib/form-state";
 import { cx, formatDateTime } from "@/lib/format";
 import type { Clip } from "@/types/api";
 
-const CATEGORY_LABELS: Record<string, string> = {
-  funny_story: "Histoire drôle",
-  punchline: "Punchline",
-  debate: "Débat",
-  revelation: "Révélation",
-  unexpected_reaction: "Réaction",
-  victory: "Victoire",
-  epic_fail: "Fail",
-  impressive_action: "Action",
-  absurd_situation: "Absurde",
-  emotional_moment: "Émotion",
-  performance: "Performance",
-  interesting_exchange: "Échange",
-  other: "Moment fort",
-};
+const CATEGORY_IDS = [
+  "funny_story",
+  "punchline",
+  "debate",
+  "revelation",
+  "unexpected_reaction",
+  "victory",
+  "epic_fail",
+  "impressive_action",
+  "absurd_situation",
+  "emotional_moment",
+  "performance",
+  "interesting_exchange",
+  "other",
+] as const;
+
+function categoryLabel(category: string, t: (key: string) => string): string {
+  if ((CATEGORY_IDS as readonly string[]).includes(category)) {
+    return t(`category_${category}`);
+  }
+  return category;
+}
 
 function formatDuration(ms: number | null): string {
   if (!ms || ms <= 0) return "—";
@@ -39,20 +47,22 @@ function formatDuration(ms: number | null): string {
   return minutes > 0 ? `${minutes}:${String(seconds).padStart(2, "0")}` : `${seconds}s`;
 }
 
-const STATUS_LABELS: Record<string, string> = {
-  queued: "En file",
-  rendering: "Rendu en cours",
-  ready: "Prêt",
-  failed: "Échec",
-};
-
 const PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
   tiktok: "TikTok",
   instagram: "Instagram",
 };
 
+function statusLabel(status: string, t: (key: string) => string): string {
+  const key = `status_${status}`;
+  if (status === "queued" || status === "rendering" || status === "ready" || status === "failed") {
+    return t(key);
+  }
+  return status;
+}
+
 function PublishButton({ clipId, platform }: { clipId: string; platform: string }) {
+  const t = useTranslations("clipsUi");
   const [state, formAction, pending] = useActionState(publishClipAction, idleState as FormState);
   useActionToast(state);
   return (
@@ -64,13 +74,16 @@ function PublishButton({ clipId, platform }: { clipId: string; platform: string 
         disabled={pending}
         className={buttonClasses({ variant: "secondary", size: "sm" })}
       >
-        {pending ? "Envoi…" : `Publier sur ${PLATFORM_LABELS[platform] ?? platform}`}
+        {pending
+          ? t("sending")
+          : t("publishOn", { platform: PLATFORM_LABELS[platform] ?? platform })}
       </button>
     </form>
   );
 }
 
 function DownloadButton({ clip }: { clip: Clip }) {
+  const t = useTranslations("clipsUi");
   const [state, formAction, pending] = useActionState(
     clipDownloadUrlAction,
     idleState as DownloadState,
@@ -86,7 +99,7 @@ function DownloadButton({ clip }: { clip: Clip }) {
   if (!clip.download_available) {
     return (
       <span className="text-xs text-ink-500">
-        {clip.status === "ready" ? "Fichier bientôt disponible" : "En préparation"}
+        {clip.status === "ready" ? t("fileSoon") : t("preparing")}
       </span>
     );
   }
@@ -95,7 +108,7 @@ function DownloadButton({ clip }: { clip: Clip }) {
     <form action={formAction}>
       <input type="hidden" name="clip_id" value={clip.id} />
       <button type="submit" disabled={pending} className={buttonClasses({ variant: "secondary", size: "sm" })}>
-        {pending ? "Préparation…" : "Télécharger"}
+        {pending ? t("preparingDownload") : t("download")}
       </button>
     </form>
   );
@@ -110,6 +123,7 @@ export function ClipsLibrary({
   timeZone: string;
   platforms?: string[];
 }) {
+  const t = useTranslations("clipsUi");
   const router = useRouter();
   const reportedFailures = useRef(new Set<string>());
   const rendering = clips.some((clip) => clip.status === "queued" || clip.status === "rendering");
@@ -134,23 +148,22 @@ export function ClipsLibrary({
     <Card>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Bibliothèque</p>
-          <CardTitle className="mt-2">Vos clips</CardTitle>
-          <CardDescription>
-            Téléchargez-les ou publiez-les vous-même sur YouTube, TikTok ou Instagram.
-          </CardDescription>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
+            {t("libraryEyebrow")}
+          </p>
+          <CardTitle className="mt-2">{t("libraryTitle")}</CardTitle>
+          <CardDescription>{t("libraryDesc")}</CardDescription>
         </div>
         <Badge tone={clips.length > 0 ? "brand" : "neutral"}>
-          {clips.length} clip{clips.length === 1 ? "" : "s"}
+          {t("clipCount", { count: clips.length })}
         </Badge>
       </div>
 
       {clips.length === 0 ? (
         <div className="mt-6 rounded-2xl border border-dashed border-white/10 bg-ink-950/50 px-5 py-8 text-center">
-          <p className="text-sm font-medium text-white">Aucun clip pour le moment</p>
+          <p className="text-sm font-medium text-white">{t("emptyTitle")}</p>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-ink-400">
-            Depuis Highlights, exportez un moment. Le rendu apparaît ici, prêt à télécharger ou à
-            publier.
+            {t("emptyDesc")}
           </p>
         </div>
       ) : (
@@ -168,11 +181,11 @@ export function ClipsLibrary({
                       clip.status === "ready" ? "ok" : clip.status === "failed" ? "danger" : "brand"
                     }
                   >
-                    {STATUS_LABELS[clip.status] ?? clip.status}
+                    {statusLabel(clip.status, t)}
                   </Badge>
                 </div>
                 <p className="mt-1 text-sm text-ink-400">
-                  {CATEGORY_LABELS[clip.category] ?? clip.category}
+                  {categoryLabel(clip.category, t)}
                   {" · "}
                   {formatDuration(clip.duration_ms)}
                   {" · "}
@@ -191,7 +204,7 @@ export function ClipsLibrary({
                   : null}
                 {clip.download_available && platforms.length === 0 ? (
                   <p className="max-w-48 text-right text-xs text-ink-500">
-                    Téléchargez-le, ou connectez un réseau dans Paramètres pour publier.
+                    {t("connectToPublish")}
                   </p>
                 ) : null}
               </div>

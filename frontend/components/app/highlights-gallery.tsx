@@ -1,5 +1,7 @@
 "use client";
 
+import { useTranslations } from "next-intl";
+
 import { HighlightPlayer } from "@/components/app/highlight-player";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import type { Highlight } from "@/types/api";
@@ -19,14 +21,12 @@ export function HighlightsGallery({
   showWatermark = false,
   timeZone = "UTC",
 }: Props) {
+  const t = useTranslations("highlightsUi");
   if (highlights.length === 0) {
     return (
       <Card>
-        <CardTitle>Aucun highlight pour l’instant</CardTitle>
-        <CardDescription className="mt-2">
-          Dès qu’un live est analysé, les moments viraux apparaissent ici avec sous-titres et
-          score.
-        </CardDescription>
+        <CardTitle>{t("galleryEmptyTitle")}</CardTitle>
+        <CardDescription className="mt-2">{t("galleryEmptyDesc")}</CardDescription>
       </Card>
     );
   }

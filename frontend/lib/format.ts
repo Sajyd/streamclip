@@ -1,14 +1,20 @@
 // Display helpers. Every date is rendered in an explicit time zone so that the
 // server and the browser always produce the same text.
 
+import { defaultLocale, intlLocale, type Locale } from "@/i18n/config";
+
 const DEFAULT_TIME_ZONE = "Europe/Paris";
 
 export function cx(...classes: (string | false | null | undefined)[]): string {
   return classes.filter(Boolean).join(" ");
 }
 
-export function formatPrice(cents: number, currency: string): string {
-  return new Intl.NumberFormat("fr-FR", {
+export function formatPrice(
+  cents: number,
+  currency: string,
+  locale: Locale = defaultLocale,
+): string {
+  return new Intl.NumberFormat(intlLocale(locale), {
     style: "currency",
     currency: currency.toUpperCase(),
     minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
@@ -26,42 +32,52 @@ export function formatDuration(seconds: number): string {
   return minutes === 0 ? `${hours} h` : `${hours} h ${String(minutes).padStart(2, "0")}`;
 }
 
-export function formatHours(seconds: number): string {
+export function formatHours(seconds: number, locale: Locale = defaultLocale): string {
   const hours = seconds / 3600;
-  return `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 }).format(hours)} h`;
+  return `${new Intl.NumberFormat(intlLocale(locale), { maximumFractionDigits: 1 }).format(hours)} h`;
 }
 
-export function formatDate(value: string, timeZone: string = DEFAULT_TIME_ZONE): string {
-  return new Intl.DateTimeFormat("fr-FR", { dateStyle: "long", timeZone: safeZone(timeZone) }).format(
-    new Date(value),
-  );
+export function formatDate(
+  value: string,
+  timeZone: string = DEFAULT_TIME_ZONE,
+  locale: Locale = defaultLocale,
+): string {
+  return new Intl.DateTimeFormat(intlLocale(locale), {
+    dateStyle: "long",
+    timeZone: safeZone(timeZone),
+  }).format(new Date(value));
 }
 
-export function formatDateTime(value: string, timeZone: string = DEFAULT_TIME_ZONE): string {
-  return new Intl.DateTimeFormat("fr-FR", {
+export function formatDateTime(
+  value: string,
+  timeZone: string = DEFAULT_TIME_ZONE,
+  locale: Locale = defaultLocale,
+): string {
+  return new Intl.DateTimeFormat(intlLocale(locale), {
     dateStyle: "medium",
     timeStyle: "short",
     timeZone: safeZone(timeZone),
   }).format(new Date(value));
 }
 
-export function formatBytes(bytes: number): string {
+export function formatBytes(bytes: number, locale: Locale = defaultLocale): string {
+  const tag = intlLocale(locale);
   if (bytes < 1024) {
-    return `${bytes} o`;
+    return locale === "en" ? `${bytes} B` : `${bytes} o`;
   }
-  const units = ["Ko", "Mo", "Go"];
+  const units = locale === "en" ? (["KB", "MB", "GB"] as const) : (["Ko", "Mo", "Go"] as const);
   let value = bytes / 1024;
   let unit = 0;
   while (value >= 1024 && unit < units.length - 1) {
     value /= 1024;
     unit += 1;
   }
-  return `${new Intl.NumberFormat("fr-FR", { maximumFractionDigits: 1 }).format(value)} ${units[unit]}`;
+  return `${new Intl.NumberFormat(tag, { maximumFractionDigits: 1 }).format(value)} ${units[unit]}`;
 }
 
 function safeZone(timeZone: string): string {
   try {
-    new Intl.DateTimeFormat("fr-FR", { timeZone });
+    new Intl.DateTimeFormat("en-US", { timeZone });
     return timeZone;
   } catch {
     return DEFAULT_TIME_ZONE;
@@ -69,9 +85,12 @@ function safeZone(timeZone: string): string {
 }
 
 /** Short, human description of a browser from its user agent. */
-export function describeUserAgent(userAgent: string | null): string {
+export function describeUserAgent(
+  userAgent: string | null,
+  locale: Locale = defaultLocale,
+): string {
   if (!userAgent) {
-    return "Appareil inconnu";
+    return locale === "en" ? "Unknown device" : "Appareil inconnu";
   }
   const browser =
     /Edg\//.test(userAgent)
@@ -82,7 +101,9 @@ export function describeUserAgent(userAgent: string | null): string {
           ? "Chrome"
           : /Safari\//.test(userAgent)
             ? "Safari"
-            : "Navigateur";
+            : locale === "en"
+              ? "Browser"
+              : "Navigateur";
   const system =
     /iPhone|iPad/.test(userAgent)
       ? "iOS"
@@ -95,5 +116,6 @@ export function describeUserAgent(userAgent: string | null): string {
             : /Linux/.test(userAgent)
               ? "Linux"
               : "";
-  return system ? `${browser} sur ${system}` : browser;
+  if (!system) return browser;
+  return locale === "en" ? `${browser} on ${system}` : `${browser} sur ${system}`;
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { LivePlayer } from "@/components/app/live-player";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
@@ -36,6 +37,7 @@ export function LiveMonitor({
   className,
   slot = null,
 }: Props) {
+  const t = useTranslations("liveUi");
   const [playback, setPlayback] = useState(initialPlayback);
   const [highlights, setHighlights] = useState(initialHighlights);
   const [toast, setToast] = useState<Toast | null>(null);
@@ -109,12 +111,12 @@ export function LiveMonitor({
 
   const friendlyMessage =
     playback.status === "live"
-      ? "Votre live est en cours."
+      ? t("statusLive")
       : playback.status === "reconnecting"
-        ? "Reconnexion du flux…"
+        ? t("statusReconnecting")
         : playback.status === "starting"
-          ? "Préparation de l'aperçu…"
-          : "Aucun live en cours pour le moment.";
+          ? t("statusStarting")
+          : t("statusOffline");
 
   if (playerOnly) {
     return (
@@ -142,22 +144,22 @@ export function LiveMonitor({
           className="fixed right-4 bottom-4 z-50 max-w-sm rounded-2xl border border-brand-500/40 bg-ink-900/95 px-4 py-3 shadow-xl backdrop-blur transition hover:border-brand-400"
         >
           <p className="text-xs font-medium tracking-[0.14em] text-brand-300 uppercase">
-            Moment fort détecté
+            {t("momentDetected")}
           </p>
           <p className="mt-1 text-sm font-medium text-white">{toast.title}</p>
           <p className="mt-0.5 text-xs text-ink-400">
-            Score {Math.round(toast.score * 100)} · Ouvrir le highlight
+            {t("openHighlight", { score: Math.round(toast.score * 100) })}
           </p>
         </a>
       ) : null}
 
       <div className="space-y-3">
         <div>
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Live</p>
-          <CardTitle className="mt-2">Aperçu en direct</CardTitle>
-          <CardDescription>
-            Suivez votre diffusion et les moments forts détectés automatiquement.
-          </CardDescription>
+          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
+            {t("liveEyebrow")}
+          </p>
+          <CardTitle className="mt-2">{t("previewTitle")}</CardTitle>
+          <CardDescription>{t("previewDesc")}</CardDescription>
         </div>
         <LivePlayer src={src} status={playback.status} message={friendlyMessage} />
         {playback.session_id ? (
@@ -166,7 +168,7 @@ export function LiveMonitor({
               href={`/live/${playback.session_id}`}
               className="text-brand-300 hover:text-brand-200"
             >
-              Ouvrir la page du live (personnalisation)
+              {t("openLivePage")}
             </a>
           </p>
         ) : null}
@@ -177,18 +179,18 @@ export function LiveMonitor({
           <div className="flex items-center justify-between gap-3">
             <div>
               <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
-                Highlights
+                {t("highlightsEyebrow")}
               </p>
               <CardTitle className="mt-1.5 text-base">
-                Moments détectés
+                {t("momentsTitle")}
                 {sessionHighlights.length > 0 ? ` (${sessionHighlights.length})` : ""}
               </CardTitle>
             </div>
-            {playback.status === "live" ? <Badge tone="ok">Temps réel</Badge> : null}
+            {playback.status === "live" ? <Badge tone="ok">{t("realtime")}</Badge> : null}
           </div>
           {sessionHighlights.length === 0 ? (
             <p className="mt-4 text-sm text-ink-400">
-              Les moments forts apparaîtront ici pendant votre live.
+              {t("momentsEmpty")}
             </p>
           ) : (
             <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
@@ -200,7 +202,7 @@ export function LiveMonitor({
                   >
                     <div className="flex flex-wrap items-center gap-2">
                       <p className="text-sm font-medium text-white">{h.title}</p>
-                      <Badge tone="brand">score {Math.round(h.score * 100)}</Badge>
+                      <Badge tone="brand">{t("score", { value: Math.round(h.score * 100) })}</Badge>
                     </div>
                     <p className="mt-1 text-xs text-ink-500">
                       {Math.round(h.start_ms / 1000)}s → {Math.round(h.end_ms / 1000)}s ·{" "}
@@ -213,7 +215,7 @@ export function LiveMonitor({
           )}
           <p className="mt-4 text-xs text-ink-500">
             <a href="/highlights" className="text-brand-300 hover:text-brand-200">
-              Ouvrir la galerie highlights
+              {t("openGallery")}
             </a>
           </p>
         </Card>

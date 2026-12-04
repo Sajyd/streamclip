@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 
@@ -12,7 +13,10 @@ import {
   requireSession,
 } from "@/lib/dal";
 
-export const metadata: Metadata = { title: "Bienvenue" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("onboarding");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/onboarding";
 
@@ -46,11 +50,12 @@ async function OnboardingContent() {
   );
 }
 
-export default function OnboardingPage() {
+export default async function OnboardingPage() {
+  const t = await getTranslations("onboarding");
   return (
     <Suspense
       fallback={
-        <div className="space-y-6" aria-busy aria-label="Chargement de l'onboarding">
+        <div className="space-y-6" aria-busy aria-label={t("loadingAria")}>
           <Skeleton className="h-2 w-full rounded-full" />
           <Skeleton className="h-64 rounded-3xl" />
         </div>

@@ -1,13 +1,18 @@
 import type { Metadata } from "next";
+import { getLocale, getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { CancelPublicationButton } from "@/components/app/cancel-publication-button";
 import { ButtonLink } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle, Skeleton } from "@/components/ui/primitives";
+import type { Locale } from "@/i18n/config";
 import { getSocialPublications, requireSession } from "@/lib/dal";
 import { formatDateTime } from "@/lib/format";
 
-export const metadata: Metadata = { title: "Calendrier" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("calendar");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/calendar";
 
@@ -15,18 +20,6 @@ const PLATFORM_LABELS: Record<string, string> = {
   youtube: "YouTube",
   tiktok: "TikTok",
   instagram: "Instagram",
-};
-
-const STATUS_LABELS: Record<string, string> = {
-  draft: "Brouillon",
-  scheduled: "Programmée",
-  queued: "En file",
-  uploading: "Envoi…",
-  processing: "Traitement",
-  published: "Publiée",
-  failed: "Échec",
-  canceled: "Annulée",
-  manual_required: "Action manuelle",
 };
 
 const STATUS_TONE: Record<string, "ok" | "warn" | "danger" | "neutral"> = {
@@ -42,6 +35,9 @@ const STATUS_TONE: Record<string, "ok" | "warn" | "danger" | "neutral"> = {
 };
 
 async function Calendar() {
+  const locale = (await getLocale()) as Locale;
+  const t = await getTranslations("calendar");
+  const tn = await getTranslations("nav");
   const { token, me } = await requireSession(PATH);
   const publications = await getSocialPublications(token, PATH, { limit: 50 });
   const timeZone = me.user.timezone || "Europe/Paris";
@@ -49,29 +45,21 @@ async function Calendar() {
   return (
     <div className="space-y-8">
       <div>
-        <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">Calendrier</p>
-        <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">
-          Publications programmées
-        </h1>
-        <p className="mt-1.5 max-w-2xl text-sm text-ink-300">
-          Suivez chaque publication planifiée ou envoyée : plateforme, statut, date et lien
-          externe. Annulez une entrée tant qu’elle n’est pas partie.
-        </p>
+        <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{t("eyebrow")}</p>
+        <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">{t("title")}</h1>
+        <p className="mt-1.5 max-w-2xl text-sm text-ink-300">{t("subtitle")}</p>
       </div>
 
       {publications.items.length === 0 ? (
         <Card>
-          <CardTitle>Aucune publication pour l’instant</CardTitle>
-          <CardDescription className="mt-2 max-w-xl leading-relaxed">
-            Dès qu’un clip est publié ou programmé depuis la bibliothèque, ou via la publication
-            automatique dans Paramètres, il apparaît ici.
-          </CardDescription>
+          <CardTitle>{t("emptyTitle")}</CardTitle>
+          <CardDescription className="mt-2 max-w-xl leading-relaxed">{t("emptyBody")}</CardDescription>
           <div className="mt-6 flex flex-wrap gap-2">
             <ButtonLink href="/clips" size="sm">
-              Voir les clips
+              {t("viewClips")}
             </ButtonLink>
             <ButtonLink href="/settings" variant="secondary" size="sm">
-              Paramètres sociaux
+              {t("socialSettings")}
             </ButtonLink>
           </div>
         </Card>
@@ -82,22 +70,32 @@ async function Calendar() {
             const canCancel = ["draft", "scheduled", "queued", "failed", "manual_required"].includes(
               item.status,
             );
+            const statusKey = `status.${item.status}` as
+              | "status.draft"
+              | "status.scheduled"
+              | "status.queued"
+              | "status.uploading"
+              | "status.processing"
+              | "status.published"
+              | "status.failed"
+              | "status.canceled"
+              | "status.manual_required";
+            const statusLabel =
+              item.status in STATUS_TONE ? t(statusKey) : item.status;
             return (
               <li key={item.id} className="surface p-5 sm:p-6">
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="min-w-0 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <h2 className="truncate font-semibold text-white">
-                        {item.title || "Clip sans titre"}
+                        {item.title || t("untitledClip")}
                       </h2>
-                      <Badge tone={STATUS_TONE[item.status] ?? "neutral"}>
-                        {STATUS_LABELS[item.status] ?? item.status}
-                      </Badge>
+                      <Badge tone={STATUS_TONE[item.status] ?? "neutral"}>{statusLabel}</Badge>
                       <Badge tone="neutral">
                         {PLATFORM_LABELS[item.platform] ?? item.platform}
                       </Badge>
                     </div>
-                    <p className="text-sm text-ink-400">{formatDateTime(when, timeZone)}</p>
+                    <p className="text-sm text-ink-400">{formatDateTime(when, timeZone, locale)}</p>
                     {item.last_error ? (
                       <p className="text-sm text-warn-300">{item.last_error}</p>
                     ) : null}
@@ -108,14 +106,14 @@ async function Calendar() {
                         rel="noreferrer"
                         className="text-sm text-brand-300 hover:underline"
                       >
-                        Ouvrir la publication
+                        {t("openPublication")}
                       </a>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {item.clip_id ? (
                       <ButtonLink href="/clips" variant="secondary" size="sm">
-                        Clips
+                        {tn("clips")}
                       </ButtonLink>
                     ) : null}
                     {canCancel ? <CancelPublicationButton publicationId={item.id} /> : null}

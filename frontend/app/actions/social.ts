@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { refresh } from "next/cache";
 
 import { api } from "@/lib/api";
@@ -23,7 +24,8 @@ export async function connectSocialAction(
   if (!result.ok) {
     return failure(result.error);
   }
-  return { ...success("Redirection…"), authorizeUrl: result.data.authorize_url };
+  const t = await getTranslations("actions");
+  return { ...success(t("redirecting")), authorizeUrl: result.data.authorize_url };
 }
 
 export async function disconnectSocialAction(
@@ -38,7 +40,8 @@ export async function disconnectSocialAction(
     return failure(result.error);
   }
   refresh();
-  return success("Compte déconnecté.");
+  const t = await getTranslations("actions");
+  return success(t("accountDisconnected"));
 }
 
 export async function updateAutoPublishAction(
@@ -57,7 +60,8 @@ export async function updateAutoPublishAction(
     return failure(result.error);
   }
   refresh();
-  return success("Préférences de publication enregistrées.");
+  const t = await getTranslations("actions");
+  return success(t("autoPublishSaved"));
 }
 
 export async function cancelPublicationAction(
@@ -72,5 +76,6 @@ export async function cancelPublicationAction(
     return failure(result.error);
   }
   refresh();
-  return success("Publication annulée.");
+  const t = await getTranslations("actions");
+  return success(t("publicationCancelled"));
 }

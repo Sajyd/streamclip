@@ -2,6 +2,7 @@
 
 import Hls from "hls.js";
 import { useEffect, useRef, useState } from "react";
+import { useTranslations } from "next-intl";
 
 import { Badge } from "@/components/ui/primitives";
 import { toast } from "@/components/ui/toast";
@@ -18,6 +19,7 @@ type Props = {
 };
 
 export function LivePlayer({ src, status, message, className, fill = false }: Props) {
+  const t = useTranslations("liveUi");
   const videoRef = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -117,7 +119,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       }
       if (!Hls.isSupported()) {
         if (!cancelled) {
-          toast("Lecture non supportée sur ce navigateur.", "error");
+          toast(t("playbackUnsupported"), "error");
           setPlaying(false);
           setLoading(false);
         }
@@ -215,7 +217,7 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       video.removeAttribute("src");
       video.load();
     };
-  }, [src]);
+  }, [src, t]);
 
   async function startPlayback() {
     const video = videoRef.current;
@@ -261,14 +263,14 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
           {isLive ? (
             <Badge tone="danger">
               <span className="mr-1.5 inline-block size-1.5 animate-pulse rounded-full bg-danger-400" />
-              EN DIRECT
+              {t("badgeLive")}
             </Badge>
           ) : reconnecting ? (
-            <Badge tone="warn">Reconnexion…</Badge>
+            <Badge tone="warn">{t("badgeReconnecting")}</Badge>
           ) : status === "starting" ? (
-            <Badge tone="warn">Démarrage…</Badge>
+            <Badge tone="warn">{t("badgeStarting")}</Badge>
           ) : (
-            <Badge tone="neutral">Hors ligne</Badge>
+            <Badge tone="neutral">{t("badgeOffline")}</Badge>
           )}
         </div>
         {showOverlay ? (
@@ -282,16 +284,16 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
                 <span className="flex size-14 items-center justify-center rounded-full bg-white/15 text-2xl text-white">
                   ▶
                 </span>
-                <p className="text-sm text-ink-200">Appuyez pour lancer l&apos;aperçu</p>
+                <p className="text-sm text-ink-200">{t("tapToPlay")}</p>
               </button>
             ) : (
               <p className="text-sm text-ink-300">
                 {buffering && playing && canPreview
-                  ? "Chargement…"
+                  ? t("loading")
                   : loading && canPreview
-                    ? "Connexion à l'aperçu…"
+                    ? t("connectingPreview")
                     : message ||
-                      (canPreview ? "Connexion à l'aperçu…" : "En attente de votre diffusion…")}
+                      (canPreview ? t("connectingPreview") : t("waitingBroadcast"))}
               </p>
             )}
           </div>

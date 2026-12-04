@@ -1,5 +1,6 @@
 "use server";
 
+import { getTranslations } from "next-intl/server";
 import { refresh } from "next/cache";
 
 import { api } from "@/lib/api";
@@ -30,10 +31,11 @@ export async function updateHighlightScoreAction(
   _previous: FormState,
   formData: FormData,
 ): Promise<FormState> {
+  const t = await getTranslations("onboarding");
   const raw = text(formData, "highlight_min_score");
   const score = highlightScore(raw);
   if (score === null) {
-    return invalid({ highlight_min_score: "Choisissez un seuil." }, { highlight_min_score: raw });
+    return invalid({ highlight_min_score: t("actionsThresholdRequired") }, { highlight_min_score: raw });
   }
   const result = await authorized((token) =>
     api<Onboarding>("/onboarding", {
@@ -46,22 +48,24 @@ export async function updateHighlightScoreAction(
     return failure(result.error, { highlight_min_score: raw });
   }
   refresh();
-  return success("Seuil des highlights enregistré.");
+  return success(t("actionsThresholdSaved"));
 }
 
 export async function saveOnboardingAction(patch: OnboardingPatch): Promise<FormState & { onboarding?: Onboarding }> {
+  const t = await getTranslations("onboarding");
   const result = await authorized((token) =>
     api<Onboarding>("/onboarding", { method: "PATCH", token, body: patch }),
   );
   if (!result.ok) {
     return failure(result.error);
   }
-  return { status: "success", message: "Progression enregistrée.", onboarding: result.data };
+  return { status: "success", message: t("actionsProgressSaved"), onboarding: result.data };
 }
 
 export async function completeOnboardingAction(
   patch: OnboardingPatch = {},
 ): Promise<FormState & { onboarding?: Onboarding }> {
+  const t = await getTranslations("onboarding");
   const result = await authorized((token) =>
     api<Onboarding>("/onboarding", {
       method: "PATCH",
@@ -72,5 +76,5 @@ export async function completeOnboardingAction(
   if (!result.ok) {
     return failure(result.error);
   }
-  return { status: "success", message: "Onboarding terminé.", onboarding: result.data };
+  return { status: "success", message: t("actionsCompleted"), onboarding: result.data };
 }

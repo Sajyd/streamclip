@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { highlightMediaUrlAction } from "@/app/actions/highlights";
@@ -11,7 +12,10 @@ import {
   requireSession,
 } from "@/lib/dal";
 
-export const metadata: Metadata = { title: "Highlights" };
+export async function generateMetadata(): Promise<Metadata> {
+  const t = await getTranslations("highlights");
+  return { title: t("metaTitle") };
+}
 
 const PATH = "/highlights";
 
@@ -51,23 +55,25 @@ async function HighlightsContent({ searchParams }: { searchParams: SearchParams 
   );
 }
 
-export default function HighlightsPage({ searchParams }: { searchParams: SearchParams }) {
+async function HighlightsLoadingFallback() {
+  const t = await getTranslations("highlights");
+  return (
+    <div aria-busy aria-label={t("loadingAria")}>
+      <Skeleton className="h-96 rounded-3xl" />
+    </div>
+  );
+}
+
+export default async function HighlightsPage({ searchParams }: { searchParams: SearchParams }) {
+  const t = await getTranslations("highlights");
+
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight text-white">Highlights</h1>
-        <p className="mt-1 text-sm text-ink-300">
-          Moments viraux détectés sur vos lives, prêts à publier en format vertical avec
-          sous-titres et cam streamer si détectée.
-        </p>
+        <h1 className="text-2xl font-semibold tracking-tight text-white">{t("title")}</h1>
+        <p className="mt-1 text-sm text-ink-300">{t("subtitle")}</p>
       </div>
-      <Suspense
-        fallback={
-          <div aria-busy aria-label="Chargement des highlights">
-            <Skeleton className="h-96 rounded-3xl" />
-          </div>
-        }
-      >
+      <Suspense fallback={<HighlightsLoadingFallback />}>
         <HighlightsContent searchParams={searchParams} />
       </Suspense>
     </div>
