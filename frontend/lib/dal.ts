@@ -261,9 +261,11 @@ export async function getPublicInfo(): Promise<PublicInfo | null> {
 async function fetchPublicInfo(): Promise<PublicInfo> {
   "use cache";
   cacheLife("minutes");
+  // Explicit locale: this runs inside `"use cache"` and must not call
+  // cookies()/headers() via requestLocale() (breaks the pricing page).
   const [catalog, meta] = await Promise.all([
-    api<PlanCatalog>("/plans", { forwardClient: false }),
-    api<Meta>("/meta", { forwardClient: false }),
+    api<PlanCatalog>("/plans", { forwardClient: false, locale: "fr" }),
+    api<Meta>("/meta", { forwardClient: false, locale: "fr" }),
   ]);
   if (!catalog.ok || !meta.ok) {
     throw new Error("Public information is unavailable");

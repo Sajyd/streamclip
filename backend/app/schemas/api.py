@@ -27,6 +27,13 @@ class UrlResponse(ApiModel):
     url: str
 
 
+class DemoMediaResponse(ApiModel):
+    """Presigned landing-page demo videos (stream → highlight)."""
+
+    stream_url: str
+    highlight_url: str
+
+
 # --- Authentication ----------------------------------------------------------
 
 

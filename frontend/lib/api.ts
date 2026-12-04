@@ -32,6 +32,11 @@ type RequestOptions = {
   token?: string;
   /** Forward the visitor's address and user agent (reads the incoming request). */
   forwardClient?: boolean;
+  /**
+   * When set, skips cookies()/headers() locale detection. Required for callers
+   * inside `"use cache"` (those APIs cannot read the request).
+   */
+  locale?: Locale;
 };
 
 const API_PREFIX = "/api/v1";
@@ -110,8 +115,8 @@ function parseError(status: number, payload: unknown, locale: Locale): ApiError 
 }
 
 export async function api<T>(path: string, options: RequestOptions = {}): Promise<ApiResult<T>> {
-  const { method = "GET", body, token, forwardClient = true } = options;
-  const locale = await requestLocale();
+  const { method = "GET", body, token, forwardClient = true, locale: localeOption } = options;
+  const locale = localeOption ?? (await requestLocale());
   const requestHeaders: Record<string, string> = { accept: "application/json" };
   const secret = process.env.BFF_SHARED_SECRET;
   if (secret) {

@@ -11,14 +11,22 @@ from sqlalchemy import text
 from app.api.deps import Ctx, require_cron_secret
 from app.context import AppContext
 from app.core import release
+from app.core.errors import ServiceUnavailableError
 from app.db.migrations import expected_revision
-from app.schemas.api import Capabilities, MetaResponse
+from app.schemas.api import Capabilities, DemoMediaResponse, MetaResponse
 from app.security.passwords import MIN_PASSWORD_LENGTH
 from app.services.ingest_nodes import ingest_api_url
 from app.tasks.queue import enqueue, run_due_tasks
 
 log = structlog.get_logger(__name__)
 router = APIRouter(tags=["system"])
+
+# Permanent marketing demos in the private media bucket (not under tmp/).
+# Served via short-lived presigned URLs from GET /marketing/demo-media.
+_DEMO_PREFIX = "tenants/00000000-0000-0000-0000-000000000001/marketing/landing"
+_DEMO_STREAM_KEY = f"{_DEMO_PREFIX}/stream-web.mp4"
+_DEMO_HIGHLIGHT_KEY = f"{_DEMO_PREFIX}/highlight-web.mp4"
+_DEMO_URL_TTL_SECONDS = 3600
 
 
 def capabilities(ctx: AppContext) -> Capabilities:
@@ -49,6 +57,26 @@ async def meta(ctx: Ctx) -> MetaResponse:
         password_min_length=MIN_PASSWORD_LENGTH,
         terms_version=ctx.settings.terms_version,
     )
+
+
+@router.get("/marketing/demo-media", response_model=DemoMediaResponse)
+async def marketing_demo_media(ctx: Ctx) -> DemoMediaResponse:
+    """Public before/after demo videos for the landing page."""
+    if ctx.storage is None:
+        raise ServiceUnavailableError("Object storage is not configured")
+    stream_url, highlight_url = await _presigned_demo_urls(ctx)
+    return DemoMediaResponse(stream_url=stream_url, highlight_url=highlight_url)
+
+
+async def _presigned_demo_urls(ctx: AppContext) -> tuple[str, str]:
+    assert ctx.storage is not None
+    stream_url = await ctx.storage.presigned_download_url(
+        _DEMO_STREAM_KEY, expires_seconds=_DEMO_URL_TTL_SECONDS
+    )
+    highlight_url = await ctx.storage.presigned_download_url(
+        _DEMO_HIGHLIGHT_KEY, expires_seconds=_DEMO_URL_TTL_SECONDS
+    )
+    return stream_url, highlight_url
 
 
 @router.get("/healthz")

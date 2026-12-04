@@ -1,8 +1,8 @@
 import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
-import { ClipIllustration } from "@/components/marketing/clip-illustration";
 import { ConceptFlow } from "@/components/marketing/concept-flow";
+import { DemoBeforeAfterLoader } from "@/components/marketing/demo-before-after-loader";
 import { AvailabilityNotice, Pricing, PricingFallback } from "@/components/marketing/pricing";
 import { SiteFooter, SiteHeader } from "@/components/marketing/site-chrome";
 import { ButtonLink } from "@/components/ui/button";
@@ -94,7 +94,9 @@ export default async function HomePage({ searchParams }: PageProps<"/">) {
               </div>
               <p className="mt-5 text-sm text-ink-400">{t("heroNote")}</p>
             </div>
-            <ClipIllustration />
+            <Suspense fallback={null}>
+              <DemoBeforeAfterLoader />
+            </Suspense>
           </div>
 
           <div className="relative mx-auto w-full max-w-6xl px-4 pb-20 sm:px-6 lg:pb-28">

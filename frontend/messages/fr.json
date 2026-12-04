@@ -1033,7 +1033,12 @@
     "clip916": "Clip 9:16",
     "clipCaption1": "ATTENDS, REGARDE",
     "clipCaption2": "CE MOMENT !",
-    "clipFigcaption": "Illustration schématique du principe."
+    "clipFigcaption": "Illustration schématique du principe.",
+    "demoBeforeBadge": "stream",
+    "demoBeforeLabel": "Avant — livestream",
+    "demoAfterBadge": "clip",
+    "demoAfterLabel": "Après — highlight",
+    "demoFigcaption": "Le même moment : stream brut en entrée, highlight vertical en sortie."
   },
   "legal": {
     "shared": {

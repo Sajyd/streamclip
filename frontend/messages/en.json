@@ -1033,7 +1033,12 @@
     "clip916": "Clip 9:16",
     "clipCaption1": "WAIT, WATCH",
     "clipCaption2": "THIS MOMENT!",
-    "clipFigcaption": "Schematic illustration of how it works."
+    "clipFigcaption": "Schematic illustration of how it works.",
+    "demoBeforeBadge": "stream",
+    "demoBeforeLabel": "Before — livestream",
+    "demoAfterBadge": "clip",
+    "demoAfterLabel": "After — highlight",
+    "demoFigcaption": "Same moment: raw stream in, vertical highlight out."
   },
   "legal": {
     "shared": {
