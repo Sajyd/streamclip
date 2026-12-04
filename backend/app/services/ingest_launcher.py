@@ -478,35 +478,12 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
     def _bootstrap_script(self, region: str, *, with_rewind: bool = True) -> str:
         """MediaMTX, segment loop, and systemd units. Runs inside user-data."""
         region_q = region.replace("'", "'\\''")
-        # Inserted via {watch_pull} into the f-string below — use single braces.
-        if with_rewind:
-            watch_pull = (
-                '    _sl(){ if [ -n "${REWIND_URL:-}" ]&&[ ! -f "$WL" ]; then '
-                'streamlink "$REWIND_URL" best -O >>"$WTS" 2>>"$LOG"& '
-                'else streamlink --hls-live-restart "$LIVE" best -O >>"$WTS" 2>>"$LOG"& '
-                'fi; echo $!> "$WPF"; }\n'
-                '    WPID=$(cat "$WPF" 2>/dev/null||true)\n'
-                '    [ -n "$WPID" ]&&kill -0 "$WPID" 2>/dev/null||{ _sl; WPID=$(cat "$WPF"); }\n'
-                '    NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0\n'
-                '    while [ "$WAIT" -lt 480 ]; do\n'
-                '      kill -0 "$WPID" 2>/dev/null||{ touch "$WL"; _sl; WPID=$(cat "$WPF"); }\n'
-                '      SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break\n'
-                '      sleep 2; WAIT=$((WAIT+2))\n'
-                '    done\n'
-            )
-        else:
-            watch_pull = (
-                '    _sl(){ streamlink --hls-live-restart "$LIVE" best -O >>"$WTS" 2>>"$LOG"& '
-                'echo $!> "$WPF"; }\n'
-                '    WPID=$(cat "$WPF" 2>/dev/null||true)\n'
-                '    [ -n "$WPID" ]&&kill -0 "$WPID" 2>/dev/null||{ _sl; WPID=$(cat "$WPF"); }\n'
-                '    NEED=$(((SEQ+1)*RECORD_S*350000)); WAIT=0\n'
-                '    while [ "$WAIT" -lt 480 ]; do\n'
-                '      kill -0 "$WPID" 2>/dev/null||{ _sl; WPID=$(cat "$WPF"); }\n'
-                '      SZ=$(stat -c%s "$WTS" 2>/dev/null||echo 0); [ "$SZ" -ge "$NEED" ] 2>/dev/null&&break\n'
-                '      sleep 2; WAIT=$((WAIT+2))\n'
-                '    done\n'
-            )
+        # Former watch.ts seek/buffer path removed: it waited up to 8 minutes for
+        # ~100MB then often produced <1MB cuts (gate polled every few seconds,
+        # never posted event=segment) while the live RTMP republish was healthy.
+        # Cuts now always read the local MediaMTX path (same feed as HLS).
+        _ = with_rewind
+        watch_pull = ""
         return f"""MTX_VER=1.12.3
 curl -fsSL "https://github.com/bluenviron/mediamtx/releases/download/v${{MTX_VER}}/mediamtx_v${{MTX_VER}}_linux_arm64.tar.gz" \\
   | tar -xz -C /usr/local/bin mediamtx
@@ -564,12 +541,7 @@ while true; do
   INPUT="rtmp://127.0.0.1:1935/${{PATH_NAME}}"
   STARTED_AT=$(date +%s)
   SEEK=""; RWT="-rw_timeout 20000000"
-  LIVE="${{STREAM_URL:-}}"; [ -z "$LIVE" ]&&[ -n "$CH" ]&&LIVE="https://twitch.tv/$CH"
-  if [ "$MODE" = watch ] && [ -n "$LIVE" ]; then
-    WTS="/var/lib/streamclip/segments/${{SAFE}}.watch.ts"; WPF="/var/run/streamclip/watch_${{SAFE}}.pid"; WL="$WPF.live"
-{watch_pull}    INPUT="$WTS"; SEEK="-ss $((SEQ*RECORD_S))"; RWT=""
-  fi
-  ffmpeg -hide_banner -loglevel warning -y -threads 1 $RWT -fflags +genpts+discardcorrupt \\
+{watch_pull}  ffmpeg -hide_banner -loglevel warning -y -threads 1 $RWT -fflags +genpts+discardcorrupt \\
       $SEEK -i "$INPUT" -t "$RECORD_S" -map "0:v:0" -map "0:a:0?" -c copy \\
       -avoid_negative_ts make_zero -f mp4 -movflags frag_keyframe+empty_moov+default_base_moof \\
       "$PART" >>"$LOG" 2>&1 &
