@@ -881,6 +881,9 @@ class SegmentGateOut(ApiModel):
 
     stop: bool
     record_seconds: int = 0
+    # Next free media_segments.sequence for this live. Spots that restarted
+    # mid-session must adopt it or they reuse seg_0000.mp4 keys and get skipped.
+    next_sequence: int | None = None
 
 
 class AsrSpotOut(ApiModel):

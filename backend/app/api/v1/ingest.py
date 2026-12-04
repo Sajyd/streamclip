@@ -1416,7 +1416,22 @@ async def segment_gate(
                     ):
                         stream.last_media_at = datetime.now(UTC)
                     await asr_spot.reconcile(session, ctx.settings)
-                    result = SegmentGateOut(stop=False, record_seconds=min(300, remaining // 1000))
+                    from sqlalchemy import func
+
+                    from app.models.media import MediaSegment
+
+                    max_seq = (
+                        await session.execute(
+                            select(func.max(MediaSegment.sequence)).where(
+                                MediaSegment.stream_session_id == stream.id
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    result = SegmentGateOut(
+                        stop=False,
+                        record_seconds=min(300, remaining // 1000),
+                        next_sequence=(int(max_seq) + 1) if max_seq is not None else 0,
+                    )
     ingest_nodes.kick_publishers(ctx.settings, kicks)
     return result
 
@@ -1480,9 +1495,11 @@ async def segment_analysis_persist(
         ),
         media_ms,
     )
+    from app.services.spike_signals import _parse_camera
+
     moments: list[ViralMoment] = []
     for raw in fused:
-        cam = raw.get("camera") or {}
+        cam = _parse_camera(raw.get("camera") if isinstance(raw.get("camera"), dict) else {})
         triggers = [
             item for item in (raw.get("triggers") or []) if item in ("chat", "audio", "video")
         ]
@@ -1496,9 +1513,9 @@ async def segment_analysis_persist(
                 hashtags=[str(tag) for tag in (raw.get("hashtags") or [])][:12],
                 words=list(raw.get("words") or []),
                 camera=CameraBox(
-                    detected=bool(cam.get("detected")),
-                    x=max(0, min(1919, int(cam.get("x") or 960))),
-                    y=max(0, min(1079, int(cam.get("y") or 200))),
+                    detected=bool(cam["detected"]),
+                    x=int(cam["x"]),
+                    y=int(cam["y"]),
                 ),
                 category=str(raw.get("category") or "punchline")[:32],
                 triggers=tuple(triggers)[:4],
@@ -1509,24 +1526,59 @@ async def segment_analysis_persist(
         stream = await session.get(StreamSession, body.stream_session_id)
         if stream is None:
             raise NotFoundError("Session introuvable.", code="stream_not_found")
-        from sqlalchemy import select as sa_select
+        from sqlalchemy import func, select as sa_select
 
         from app.models.billing import UsageRecord
+        from app.models.media import MediaSegment
         from app.services import entitlements
 
         # One charge per file. A reused sequence number used to skip the meter
         # and still insert a fresh batch of highlights.
-        charge_key = ingest_service.usage_charge_key(stream.id, body.storage_key)
-        already_billed = (
+        storage_key = body.storage_key
+        sequence = int(body.sequence)
+        charge_key = ingest_service.usage_charge_key(stream.id, storage_key)
+        prior = (
             await session.execute(
-                sa_select(UsageRecord.id).where(UsageRecord.idempotency_key == charge_key)
+                sa_select(UsageRecord.id, UsageRecord.created_at).where(
+                    UsageRecord.idempotency_key == charge_key
+                )
             )
-        ).scalar_one_or_none()
-        if already_billed is not None:
-            return SegmentAnalysisHookOut(
-                message="ok",
-                moments=0,
-                stream_session_id=stream.id,
+        ).one_or_none()
+        if prior is not None:
+            billed_at = prior.created_at
+            if billed_at is not None and billed_at.tzinfo is None:
+                billed_at = billed_at.replace(tzinfo=UTC)
+            # True on-box retries land within seconds. Mid-session spot relaunch
+            # resets local seq to 0 and re-uploads under the same S3 key minutes
+            # later — remap so the new cut is still billed and stored.
+            fresh_replay = billed_at is not None and datetime.now(UTC) - billed_at < timedelta(
+                minutes=3
+            )
+            if fresh_replay:
+                return SegmentAnalysisHookOut(
+                    message="ok",
+                    moments=0,
+                    stream_session_id=stream.id,
+                )
+            max_seq = (
+                await session.execute(
+                    sa_select(func.max(MediaSegment.sequence)).where(
+                        MediaSegment.stream_session_id == stream.id
+                    )
+                )
+            ).scalar_one_or_none()
+            sequence = (int(max_seq) + 1) if max_seq is not None else sequence + 1
+            base, _, ext = storage_key.rpartition(".")
+            suffix = ext or "mp4"
+            stem = base or storage_key
+            storage_key = f"{stem}_r{sequence}.{suffix}"
+            charge_key = ingest_service.usage_charge_key(stream.id, storage_key)
+            log.info(
+                "ingest.segment_key_remapped",
+                stream_id=str(stream.id),
+                from_key=body.storage_key,
+                to_key=storage_key,
+                sequence=sequence,
             )
         ent = await entitlements.get_entitlement(session, stream.organization_id)
         # Analysis finishing is not the publisher coming back. Reopening the
@@ -1579,6 +1631,10 @@ async def segment_analysis_persist(
                 stream_session_id=stream.id,
             )
         analysis_log = _segment_analysis_details(body, moments)
+        analysis_log["sequence"] = sequence
+        analysis_log["storage_key"] = storage_key
+        if storage_key != body.storage_key:
+            analysis_log["remapped_from"] = body.storage_key
         analysis_log["highlight_min_score"] = min_score
         analysis_log["billed_ms"] = snapshot.consumed_ms - before_consumed
         analysis_log["media_duration_ms"] = media_ms
@@ -1589,8 +1645,8 @@ async def segment_analysis_persist(
         await persist_segment_analysis(
             session,
             stream=stream,
-            sequence=body.sequence,
-            storage_key=body.storage_key,
+            sequence=sequence,
+            storage_key=storage_key,
             size_bytes=body.size_bytes,
             moments=moments,
             transcript_text=body.transcript_text,

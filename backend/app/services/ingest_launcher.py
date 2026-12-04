@@ -531,9 +531,15 @@ while true; do
   done
   STOP=$(printf '%s' "$GATE" | sed -n 's/.*"stop"[[:space:]]*:[[:space:]]*\\(true\\|false\\).*/\\1/p')
   RECORD_S=$(printf '%s' "$GATE" | sed -n 's/.*"record_seconds"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')
+  NEXT_SEQ=$(printf '%s' "$GATE" | sed -n 's/.*"next_sequence"[[:space:]]*:[[:space:]]*\\([0-9][0-9]*\\).*/\\1/p')
   if [ "$STOP" != "false" ] || [ -z "$RECORD_S" ] || [ "$RECORD_S" -le 0 ]; then
     sleep 30
     continue
+  fi
+  # Mid-session relaunch must not reuse already-billed seg_000N keys.
+  if [ -n "$NEXT_SEQ" ] && [ "$NEXT_SEQ" -gt "$SEQ" ]; then
+    SEQ=$NEXT_SEQ
+    echo "$SEQ" > "$SEQFILE" || true
   fi
   LIVE_ID=$(cat "$SESSIONFILE" 2>/dev/null | tr -d '[:space:]' || true)
   [ -n "$LIVE_ID" ] || LIVE_ID="$SAFE"
