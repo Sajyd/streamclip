@@ -105,13 +105,38 @@ function spokenIndex(words: CaptionWord[], timeMs: number): number {
   return current;
 }
 
-/** Karaoke page only while a word is in timing; blank otherwise. */
+/**
+ * True when consecutive words are close enough that captions stay continuous
+ * (no blank between them). A larger gap means a new sentence / beat.
+ */
+function wordsAreClose(prev: CaptionWord, next: CaptionWord): boolean {
+  return next.start_ms - prev.end_ms <= CAPTION_HOLD_MS;
+}
+
+/**
+ * Karaoke page only while a word is in timing; blank otherwise.
+ * Pages stay within one close-timing run so a later word after a silence
+ * gap is not shown until its own timing window.
+ */
 function captionPage(words: CaptionWord[], timeMs: number): CaptionWord[] {
   if (!words.length) return [];
   const idx = spokenIndex(words, timeMs);
   if (idx < 0) return [];
-  const page = Math.floor(idx / CAPTION_WORDS_PER_PAGE);
-  return words.slice(page * CAPTION_WORDS_PER_PAGE, page * CAPTION_WORDS_PER_PAGE + CAPTION_WORDS_PER_PAGE);
+
+  let start = idx;
+  while (start > 0 && wordsAreClose(words[start - 1]!, words[start]!)) {
+    start -= 1;
+  }
+  let end = idx;
+  while (end < words.length - 1 && wordsAreClose(words[end]!, words[end + 1]!)) {
+    end += 1;
+  }
+
+  const offset = idx - start;
+  const page = Math.floor(offset / CAPTION_WORDS_PER_PAGE);
+  const pageStart = start + page * CAPTION_WORDS_PER_PAGE;
+  const pageEnd = Math.min(pageStart + CAPTION_WORDS_PER_PAGE, end + 1);
+  return words.slice(pageStart, pageEnd);
 }
 
 function isActiveWord(word: CaptionWord, timeMs: number): boolean {
