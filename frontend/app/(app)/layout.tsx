@@ -63,7 +63,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           <a href="/dashboard" aria-label="STREAMCLIP — tableau de bord" className="shrink-0">
             <Logo />
           </a>
-          <div className="hidden min-w-0 flex-1 justify-center overflow-hidden xl:flex">
+          <div className="hidden min-w-0 flex-1 justify-center overflow-visible xl:flex">
             <Suspense fallback={<Skeleton className="h-8 w-64" />}>
               <AppNav />
             </Suspense>
