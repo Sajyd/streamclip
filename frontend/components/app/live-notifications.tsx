@@ -33,6 +33,9 @@ const TOAST_TONE: Record<Notification["severity"], ToastTone> = {
 
 function notificationHref(notification: Notification): string | null {
   const data = notification.data ?? {};
+  if (notification.kind === "clip.ready" || notification.kind === "clip.failed") {
+    return "/clips";
+  }
   const highlightId = typeof data.highlight_id === "string" ? data.highlight_id : null;
   if (notification.kind === "highlight.detected" && highlightId) {
     return `/highlights/${highlightId}`;

@@ -36,19 +36,22 @@ from app.models.enums import (
     ClipVersionKind,
     ClipVersionStatus,
     EventCategory,
+    NotificationSeverity,
 )
 from app.models.identity import OrganizationSettings
 from app.models.media import StreamSession
 from app.services.auth import Principal
 from app.services.entitlements import current_subscription
 from app.services.layout import layout_mode_for
+from app.services.notifications import notify
 from app.storage.s3 import tenant_key
 
 log = structlog.get_logger(__name__)
 
 COMPOSITION_ID = "ViralHighlight"
 OUTPUT_CONTENT_TYPE = "video/mp4"
-ACTIVE_STATUSES = (ClipStatus.QUEUED, ClipStatus.RENDERING, ClipStatus.READY)
+# Only block a second export while one is still in flight. Ready clips can be re-exported.
+IN_FLIGHT_STATUSES = (ClipStatus.QUEUED, ClipStatus.RENDERING)
 # Must match the deployed function. Remotion rejects a different version.
 LAMBDA_VERSION = "4.0.314"
 SERVE_URL = (
@@ -303,7 +306,7 @@ async def start_highlight_render(
         if candidate is None:
             raise NotFoundError("Highlight introuvable.", code="highlight_not_found")
         existing = await _latest_clip(session, principal.organization_id, highlight_id)
-        if existing is not None and existing.status in ACTIVE_STATUSES:
+        if existing is not None and existing.status in IN_FLIGHT_STATUSES:
             return RenderStart(clip_id=existing.id, status=existing.status.value, created=False)
 
         breakdown = candidate.score_breakdown or {}
@@ -553,6 +556,21 @@ async def complete_render(
             version.status = ClipVersionStatus.FAILED
             version.error_code = "render_failed"
             version.error_message = (error or "Rendu échoué.")[:1000]
+            await notify(
+                session,
+                organization_id=clip.organization_id,
+                kind="clip.failed",
+                severity=NotificationSeverity.ERROR,
+                title="Échec du rendu",
+                body=(clip.title or "Clip")[:200],
+                data={
+                    "clip_id": str(clip.id),
+                    "highlight_id": str(clip.highlight_candidate_id)
+                    if clip.highlight_candidate_id
+                    else None,
+                },
+                dedupe_key=f"clip.failed:{clip.id}:{version.id}",
+            )
             return
         if not output_key or not await ctx.storage.object_exists(output_key):
             raise ServiceUnavailableError(
@@ -579,6 +597,21 @@ async def complete_render(
         clip.status = ClipStatus.READY
         org_id = clip.organization_id
         ready_clip_id = clip.id
+        highlight_id = clip.highlight_candidate_id
+        clip_title = (clip.title or "Clip")[:200]
+        await notify(
+            session,
+            organization_id=org_id,
+            kind="clip.ready",
+            severity=NotificationSeverity.SUCCESS,
+            title="Clip prêt",
+            body=clip_title,
+            data={
+                "clip_id": str(ready_clip_id),
+                "highlight_id": str(highlight_id) if highlight_id else None,
+            },
+            dedupe_key=f"clip.ready:{ready_clip_id}",
+        )
 
     # Auto-publish to connected platforms when the org opted in.
     from app.services import social as social_service

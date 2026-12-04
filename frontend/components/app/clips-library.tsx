@@ -126,17 +126,30 @@ export function ClipsLibrary({
   const t = useTranslations("clipsUi");
   const router = useRouter();
   const reportedFailures = useRef(new Set<string>());
+  const reportedReady = useRef(new Set<string>());
+  const knownStatuses = useRef<Map<string, string> | null>(null);
   const rendering = clips.some((clip) => clip.status === "queued" || clip.status === "rendering");
 
   useEffect(() => {
+    if (knownStatuses.current === null) {
+      knownStatuses.current = new Map(clips.map((clip) => [clip.id, clip.status]));
+      return;
+    }
     for (const clip of clips) {
+      const previous = knownStatuses.current.get(clip.id);
+      knownStatuses.current.set(clip.id, clip.status);
+      if (clip.status === "ready" && previous && previous !== "ready") {
+        if (reportedReady.current.has(clip.id)) continue;
+        reportedReady.current.add(clip.id);
+        toast(t("readyToast", { title: clip.title }), "success");
+      }
       if (clip.status !== "failed" || !clip.error) continue;
       const key = `${clip.id}:${clip.error}`;
       if (reportedFailures.current.has(key)) continue;
       reportedFailures.current.add(key);
       toast(`${clip.title} : ${clip.error}`, "error");
     }
-  }, [clips]);
+  }, [clips, t]);
 
   useEffect(() => {
     if (!rendering) return;

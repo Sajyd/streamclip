@@ -1,7 +1,7 @@
 "use client";
 
 import { Player } from "@remotion/player";
-import { useActionState, useEffect, useMemo, useState } from "react";
+import { useActionState, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { renderHighlightAction } from "@/app/actions/highlights";
@@ -15,11 +15,16 @@ import {
   saveHighlightStyle,
   styleToPlayerProps,
 } from "@/lib/highlight-style";
+import { fetchHighlight } from "@/lib/highlights-poll";
 import type { Highlight, HighlightStyle } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
 import { cx, formatDateTime } from "@/lib/format";
+
+function isRenderingStatus(status: string | null | undefined): boolean {
+  return status === "queued" || status === "rendering";
+}
 
 type Props = {
   highlight: Highlight;
@@ -56,11 +61,57 @@ export function HighlightPlayer({
     idleState as FormState,
   );
   useActionToast(renderState);
-  const clipStatus = highlight.clip_status;
+  const [clipStatus, setClipStatus] = useState(highlight.clip_status ?? null);
+  const previousStatus = useRef(highlight.clip_status ?? null);
   const detailHref = `/highlights/${highlight.id}`;
   // Gallery cards: hard navigation (plain <a>) — Next Link soft-nav is aborted by
   // dashboard polls. Detail pages keep an interactive Remotion player.
   const galleryMode = !styleControl;
+
+  useEffect(() => {
+    setClipStatus(highlight.clip_status ?? null);
+  }, [highlight.id, highlight.clip_status]);
+
+  useEffect(() => {
+    if (renderState.status === "success") {
+      setClipStatus("rendering");
+    }
+  }, [renderState]);
+
+  useEffect(() => {
+    const prev = previousStatus.current;
+    previousStatus.current = clipStatus;
+    if (!prev || !isRenderingStatus(prev) || prev === clipStatus) return;
+    if (clipStatus === "ready") {
+      toast(t("renderReady"), "success");
+    } else if (clipStatus === "failed") {
+      toast(t("renderFailed"), "error");
+    }
+  }, [clipStatus, t]);
+
+  useEffect(() => {
+    if (!isRenderingStatus(clipStatus)) return;
+    let cancelled = false;
+    const controller = new AbortController();
+    const tick = async () => {
+      if (document.visibilityState === "hidden") return;
+      const next = await fetchHighlight(highlight.id, controller.signal);
+      if (cancelled || !next) return;
+      setClipStatus(next.clip_status ?? null);
+    };
+    void tick();
+    const timer = window.setInterval(() => void tick(), 4000);
+    const onVis = () => {
+      if (document.visibilityState === "visible") void tick();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVis);
+    };
+  }, [clipStatus, highlight.id]);
 
   const durationInFrames = useMemo(() => {
     const ms = Math.max(1000, playableEndMs - highlight.relative_start_ms);
@@ -204,8 +255,11 @@ export function HighlightPlayer({
             <a href="/clips" className={buttonClasses({ variant: "secondary", size: "sm" })}>
               {t("viewClip")}
             </a>
-          ) : clipStatus === "queued" || clipStatus === "rendering" ? (
-            <span className="text-xs text-ink-300">{t("rendering")}</span>
+          ) : null}
+          {isRenderingStatus(clipStatus) ? (
+            <span className="rounded-full bg-brand-500/15 px-3 py-1 text-xs font-medium text-brand-200">
+              {t("rendering")}
+            </span>
           ) : (
             <form action={renderAction}>
               <input type="hidden" name="highlight_id" value={highlight.id} />
@@ -216,7 +270,11 @@ export function HighlightPlayer({
                 disabled={renderPending || !highlight.media_available}
                 className={buttonClasses({ size: "sm" })}
               >
-                {renderPending ? t("submitting") : clipStatus === "failed" ? t("retry") : t("export")}
+                {renderPending
+                  ? t("submitting")
+                  : clipStatus === "failed"
+                    ? t("retry")
+                    : t("export")}
               </button>
             </form>
           )}
