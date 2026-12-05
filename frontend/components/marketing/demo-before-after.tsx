@@ -52,43 +52,29 @@ export function DemoBeforeAfter({ streamUrl, highlightUrl }: DemoBeforeAfterProp
     >
       <div
         aria-hidden
-        className="animate-soft-pulse absolute top-1/2 left-1/2 -z-10 h-80 w-80 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand-500/35 blur-3xl"
-      />
-      <div
-        aria-hidden
-        className="absolute right-4 bottom-12 -z-10 h-44 w-44 rounded-full bg-brand-400/20 blur-3xl"
+        className="animate-soft-pulse absolute top-1/2 left-1/2 -z-10 h-64 w-64 -translate-x-1/2 -translate-y-1/2 rounded-full bg-brand-500/35 blur-3xl sm:h-80 sm:w-80"
       />
 
       <div
-        className="relative mx-auto h-[420px] w-full sm:h-[460px]"
+        className="relative flex items-center justify-center gap-2 px-1 sm:gap-3 sm:px-2 md:gap-4"
         style={{ perspective: "1200px" }}
       >
+        {/* Before: livestream */}
         <div
-          aria-hidden
-          className="absolute bottom-6 left-1/2 h-12 w-72 -translate-x-1/2 rounded-[100%] bg-black/60 blur-2xl"
-        />
-
-        <div
-          aria-hidden
-          className="absolute top-16 left-1/2 h-52 w-80 -translate-x-1/2 rounded-3xl border border-white/5 bg-ink-850/50"
-          style={{ transform: "translateX(-50%) rotateX(14deg) rotateY(18deg) translateZ(-90px)" }}
-        />
-
-        <div
-          className="absolute top-[18%] left-[2%] z-[1] w-[56%] max-w-[280px] sm:left-[4%]"
+          className="relative z-[1] w-[56%] min-w-0 max-w-[280px] shrink"
           style={{
-            transform: "rotateX(10deg) rotateY(-22deg) translateZ(20px)",
+            transform: "rotateX(8deg) rotateY(-14deg) translateZ(12px)",
             transformStyle: "preserve-3d",
           }}
         >
           <div className="animate-float" style={{ animationDuration: "6.2s" }}>
-            <div className="depth-panel overflow-hidden rounded-2xl">
-              <div className="border-b border-white/10 bg-ink-900/90 px-3 py-1.5">
-                <div className="flex items-center gap-1.5">
-                  <span className="size-1.5 rounded-full bg-white/25" />
-                  <span className="size-1.5 rounded-full bg-white/25" />
-                  <span className="size-1.5 rounded-full bg-white/25" />
-                  <span className="ml-2 text-[10px] tracking-wide text-ink-400">
+            <div className="depth-panel overflow-hidden rounded-xl sm:rounded-2xl">
+              <div className="border-b border-white/10 bg-ink-900/90 px-2 py-1 sm:px-3 sm:py-1.5">
+                <div className="flex items-center gap-1 sm:gap-1.5">
+                  <span className="size-1 rounded-full bg-white/25 sm:size-1.5" />
+                  <span className="size-1 rounded-full bg-white/25 sm:size-1.5" />
+                  <span className="size-1 rounded-full bg-white/25 sm:size-1.5" />
+                  <span className="ml-1.5 truncate text-[9px] tracking-wide text-ink-400 sm:ml-2 sm:text-[10px]">
                     {t("demoBeforeBadge")}
                   </span>
                 </div>
@@ -104,24 +90,25 @@ export function DemoBeforeAfter({ streamUrl, highlightUrl }: DemoBeforeAfterProp
                   preload="metadata"
                   aria-label={t("demoBeforeLabel")}
                 />
-                <span className="absolute top-2.5 left-2.5 inline-flex items-center gap-1.5 rounded-md bg-danger-500 px-1.5 py-0.5 text-[10px] font-semibold tracking-wide text-white shadow-md">
-                  <span className="animate-live-dot size-1.5 rounded-full bg-white" />
+                <span className="absolute top-1.5 left-1.5 inline-flex items-center gap-1 rounded bg-danger-500 px-1 py-0.5 text-[8px] font-semibold tracking-wide text-white shadow-md sm:top-2.5 sm:left-2.5 sm:gap-1.5 sm:rounded-md sm:px-1.5 sm:text-[10px]">
+                  <span className="animate-live-dot size-1 rounded-full bg-white sm:size-1.5" />
                   LIVE
                 </span>
               </div>
             </div>
-            <p className="mt-3 text-center text-xs font-medium tracking-wide text-ink-400">
+            <p className="mt-2 text-center text-[10px] font-medium tracking-wide text-ink-400 sm:mt-3 sm:text-xs">
               {t("demoBeforeLabel")}
             </p>
           </div>
         </div>
 
+        {/* Arrow between live and highlight */}
         <div
           aria-hidden
-          className="absolute top-[42%] left-1/2 z-[2] flex size-11 -translate-x-1/2 items-center justify-center rounded-2xl border border-white/15 bg-ink-850 text-brand-300 shadow-xl shadow-brand-500/30"
-          style={{ transform: "translateX(-50%) rotateX(8deg) translateZ(50px)" }}
+          className="relative z-[2] flex size-8 shrink-0 items-center justify-center rounded-xl border border-white/15 bg-ink-850 text-brand-300 shadow-lg shadow-brand-500/25 sm:size-10 sm:rounded-2xl sm:shadow-xl sm:shadow-brand-500/30 md:size-11"
+          style={{ transform: "rotateX(6deg) translateZ(40px)" }}
         >
-          <svg viewBox="0 0 24 24" className="size-5">
+          <svg viewBox="0 0 24 24" className="size-4 sm:size-5">
             <path
               fill="currentColor"
               d="M13.2 5.3 19.9 12l-6.7 6.7-1.4-1.4 4.3-4.3H4v-2h12.1l-4.3-4.3z"
@@ -129,17 +116,18 @@ export function DemoBeforeAfter({ streamUrl, highlightUrl }: DemoBeforeAfterProp
           </svg>
         </div>
 
+        {/* After: highlight */}
         <div
-          className="absolute top-[6%] right-[1%] z-[3] w-[40%] max-w-[176px] sm:right-[3%]"
+          className="relative z-[3] w-[34%] min-w-0 max-w-[168px] shrink"
           style={{
-            transform: "rotateX(8deg) rotateY(16deg) translateZ(70px)",
+            transform: "rotateX(6deg) rotateY(12deg) translateZ(28px)",
             transformStyle: "preserve-3d",
           }}
         >
           <div className="animate-float" style={{ animationDuration: "5.4s", animationDelay: "0.5s" }}>
-            <div className="depth-panel relative overflow-hidden rounded-[1.85rem] p-[3px]">
-              <div className="relative overflow-hidden rounded-[1.65rem] bg-ink-950">
-                <div className="absolute top-2 left-1/2 z-10 h-1.5 w-12 -translate-x-1/2 rounded-full bg-black/70" />
+            <div className="depth-panel relative overflow-hidden rounded-[1.25rem] p-[2px] sm:rounded-[1.85rem] sm:p-[3px]">
+              <div className="relative overflow-hidden rounded-[1.1rem] bg-ink-950 sm:rounded-[1.65rem]">
+                <div className="absolute top-1.5 left-1/2 z-10 h-1 w-8 -translate-x-1/2 rounded-full bg-black/70 sm:top-2 sm:h-1.5 sm:w-12" />
                 <div className="relative aspect-[9/16]">
                   <video
                     ref={highlightRef}
@@ -151,20 +139,22 @@ export function DemoBeforeAfter({ streamUrl, highlightUrl }: DemoBeforeAfterProp
                     preload="metadata"
                     aria-label={t("demoAfterLabel")}
                   />
-                  <span className="absolute top-3 right-2.5 rounded-md bg-black/55 px-1.5 py-0.5 font-mono text-[10px] text-white">
+                  <span className="absolute top-2 right-1.5 rounded bg-black/55 px-1 py-0.5 font-mono text-[8px] text-white sm:top-3 sm:right-2.5 sm:rounded-md sm:px-1.5 sm:text-[10px]">
                     {t("demoAfterBadge")}
                   </span>
                 </div>
               </div>
             </div>
-            <p className="mt-3 text-center text-xs font-medium tracking-wide text-ink-400">
+            <p className="mt-2 text-center text-[10px] font-medium tracking-wide text-ink-400 sm:mt-3 sm:text-xs">
               {t("demoAfterLabel")}
             </p>
           </div>
         </div>
       </div>
 
-      <figcaption className="mt-1 text-center text-xs text-ink-500">{t("demoFigcaption")}</figcaption>
+      <figcaption className="mt-3 text-center text-[10px] text-ink-500 sm:mt-4 sm:text-xs">
+        {t("demoFigcaption")}
+      </figcaption>
     </figure>
   );
 }
