@@ -70,7 +70,7 @@ export function SocialConnections({
         </Notice>
       ) : null}
 
-      <div className="grid gap-3 sm:grid-cols-3">
+      <div className="grid grid-cols-1 items-stretch gap-3 md:grid-cols-3">
         {PLATFORMS.map((platform) => {
           const linked = accounts.find(
             (a) => a.platform === platform.id && a.status === "connected",
@@ -78,39 +78,43 @@ export function SocialConnections({
           return (
             <div
               key={platform.id}
-              className="rounded-2xl border border-white/10 bg-ink-950/60 p-4"
+              className="flex h-full flex-col rounded-2xl border border-white/10 bg-ink-950/60 p-4"
             >
-              <div className="flex items-center justify-between gap-2">
-                <p className="font-medium text-white">{platform.label}</p>
-                <Badge tone={linked ? "ok" : "warn"}>{linked ? t("connected") : t("available")}</Badge>
+              <div className="flex items-start justify-between gap-3">
+                <p className="min-w-0 text-base font-medium leading-snug text-white">
+                  {platform.label}
+                </p>
+                <span className="shrink-0">
+                  <Badge tone={linked ? "ok" : "warn"}>
+                    {linked ? t("connected") : t("available")}
+                  </Badge>
+                </span>
               </div>
-              {linked ? (
-                <p className="mt-2 truncate text-xs text-ink-400">{linked.display_name}</p>
-              ) : (
-                <p className="mt-2 text-xs text-ink-400">{t("authorizePublish")}</p>
-              )}
+              <p className="mt-2 line-clamp-2 min-h-10 text-sm leading-5 text-ink-400">
+                {linked ? linked.display_name : t("authorizePublish")}
+              </p>
               {canManage && initial.oauth_available ? (
                 linked ? (
-                  <form action={disconnectAction} className="mt-4">
+                  <form action={disconnectAction} className="mt-auto pt-4">
                     <input type="hidden" name="account_id" value={linked.id} />
                     <button
                       type="submit"
                       disabled={disconnecting}
                       className={buttonClasses({
                         variant: "secondary",
-                        className: "min-h-11 w-full touch-manipulation",
+                        className: "h-11 w-full touch-manipulation",
                       })}
                     >
                       {disconnecting ? t("disconnecting") : t("disconnect")}
                     </button>
                   </form>
                 ) : (
-                  <form action={connectAction} className="mt-4">
+                  <form action={connectAction} className="mt-auto pt-4">
                     <input type="hidden" name="platform" value={platform.id} />
                     <button
                       type="submit"
                       disabled={connecting}
-                      className={buttonClasses({ className: "w-full" })}
+                      className={buttonClasses({ className: "h-11 w-full touch-manipulation" })}
                     >
                       {connecting ? t("redirecting") : t("connect")}
                     </button>

@@ -202,7 +202,7 @@ async function Settings() {
         ) : null}
 
         {capabilities.social_oauth && canManage ? (
-          <Card>
+          <Card className="lg:col-span-2">
             <CardTitle>{t("socialTitle")}</CardTitle>
             <CardDescription>{t("socialDesc")}</CardDescription>
             <div className="mt-5">
