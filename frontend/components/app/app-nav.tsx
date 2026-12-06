@@ -1,9 +1,9 @@
 "use client";
 
-import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 
 import { cx } from "@/lib/format";
 
@@ -32,6 +32,7 @@ function Chevron({ open }: { open: boolean }) {
 
 type NavItem = { href: string; label: string };
 type Category = { id: "contenu" | "organisation" | "compte"; label: string; items: NavItem[] };
+type MenuBox = { top: number; left: number; width: number };
 
 function CategoryDropdown({
   category,
@@ -49,87 +50,113 @@ function CategoryDropdown({
   onClose: () => void;
 }) {
   const menuId = useId();
-  const rootRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<MenuBox | null>(null);
   const categoryActive = category.items.some((item) => isActivePath(pathname, item.href));
+
+  const place = useCallback(() => {
+    const trigger = buttonRef.current;
+    if (!trigger) return;
+    const rect = trigger.getBoundingClientRect();
+    const width = Math.min(224, Math.max(176, window.innerWidth - 16));
+    let left = align === "right" ? rect.right - width : rect.left;
+    left = Math.max(8, Math.min(left, window.innerWidth - width - 8));
+    const top = rect.bottom + 8;
+    setBox({ top, left, width });
+  }, [align]);
+
+  useEffect(() => {
+    if (!open) {
+      setBox(null);
+      return;
+    }
+
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open, place]);
 
   useEffect(() => {
     if (!open) return;
-
-    function onPointerDown(event: MouseEvent) {
-      if (!rootRef.current?.contains(event.target as Node)) {
-        onClose();
-      }
-    }
 
     function onKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") onClose();
     }
 
-    document.addEventListener("mousedown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.removeEventListener("mousedown", onPointerDown);
-      document.removeEventListener("keydown", onKeyDown);
-    };
+    return () => document.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  const triggerClass = cx(
+    "inline-flex min-h-11 touch-manipulation items-center gap-1.5 rounded-xl px-3 py-2 text-sm whitespace-nowrap transition-colors sm:px-3.5",
+    open || categoryActive
+      ? "bg-white/10 text-white"
+      : "text-ink-300 hover:bg-white/5 hover:text-white",
+  );
+
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div className="relative shrink-0">
       <button
+        ref={buttonRef}
         type="button"
         aria-expanded={open}
         aria-haspopup="menu"
         aria-controls={menuId}
         onClick={onToggle}
-        className={cx(
-          "inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-sm whitespace-nowrap transition-colors sm:px-3.5",
-          open || categoryActive
-            ? "bg-white/10 text-white"
-            : "text-ink-300 hover:bg-white/5 hover:text-white",
-        )}
+        className={triggerClass}
       >
         {category.label}
         <Chevron open={open} />
       </button>
 
-      {open ? (
-        <div
-          id={menuId}
-          role="menu"
-          aria-label={category.label}
-          className={cx(
-            "absolute top-full z-[90] mt-2 min-w-44 rounded-2xl border border-white/10 bg-ink-900/95 p-1.5 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)] backdrop-blur-md",
-            align === "right" ? "right-0" : "left-0",
-          )}
-        >
-          <p className="px-3 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-ink-400 uppercase">
-            {category.label}
-          </p>
-          <ul className="flex flex-col gap-0.5">
-            {category.items.map((item) => {
-              const active = isActivePath(pathname, item.href);
-              return (
-                <li key={item.href} role="none">
-                  <Link
-                    role="menuitem"
-                    href={item.href}
-                    aria-current={active ? "page" : undefined}
-                    onClick={onClose}
-                    className={cx(
-                      "block rounded-xl px-3 py-2 text-sm transition-colors",
-                      active
-                        ? "bg-white/10 text-white"
-                        : "text-ink-200 hover:bg-white/5 hover:text-white",
-                    )}
-                  >
-                    {item.label}
-                  </Link>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      ) : null}
+      {open && box
+        ? createPortal(
+            <>
+              <div className="fixed inset-0 z-[190]" aria-hidden onClick={onClose} />
+              <div
+                ref={menuRef}
+                id={menuId}
+                role="menu"
+                aria-label={category.label}
+                style={{ top: box.top, left: box.left, width: box.width }}
+                className="fixed z-[200] rounded-2xl border border-white/10 bg-ink-900/95 p-1.5 shadow-[0_20px_50px_-24px_rgba(0,0,0,0.9)] backdrop-blur-md"
+              >
+                <p className="px-3 pt-1.5 pb-1 text-[11px] font-medium tracking-wide text-ink-400 uppercase">
+                  {category.label}
+                </p>
+                <ul className="flex flex-col gap-0.5">
+                  {category.items.map((item) => {
+                    const active = isActivePath(pathname, item.href);
+                    return (
+                      <li key={item.href} role="none">
+                        <a
+                          role="menuitem"
+                          href={item.href}
+                          aria-current={active ? "page" : undefined}
+                          onClick={onClose}
+                          className={cx(
+                            "flex min-h-11 touch-manipulation items-center rounded-xl px-3 py-2 text-sm transition-colors",
+                            active
+                              ? "bg-white/10 text-white"
+                              : "text-ink-200 hover:bg-white/5 hover:text-white",
+                          )}
+                        >
+                          {item.label}
+                        </a>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </div>
+            </>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }
@@ -139,7 +166,7 @@ export function AppNav() {
   const pathname = usePathname();
   const [openCategory, setOpenCategory] = useState<Category["id"] | null>(null);
   const home = { href: "/dashboard", label: t("dashboard") };
-  const homeActive = isActivePath(pathname, home.href);
+  const homeActive = pathname === home.href;
 
   const categories: Category[] = [
     {
@@ -169,24 +196,26 @@ export function AppNav() {
     },
   ];
 
+  const close = useCallback(() => setOpenCategory(null), []);
+
   useEffect(() => {
     setOpenCategory(null);
   }, [pathname]);
 
   return (
-    <nav aria-label={t("app")} className="flex max-w-full items-center gap-1 px-1">
-      <Link
+    <nav aria-label={t("app")} className="flex w-full min-w-0 flex-wrap items-center justify-center gap-1">
+      <a
         href={home.href}
         aria-current={homeActive ? "page" : undefined}
         className={cx(
-          "shrink-0 rounded-xl px-3 py-1.5 text-sm whitespace-nowrap transition-colors sm:px-3.5",
+          "inline-flex min-h-11 shrink-0 touch-manipulation items-center rounded-xl px-3 py-2 text-sm whitespace-nowrap transition-colors sm:px-3.5",
           homeActive
             ? "bg-white/10 text-white"
             : "text-ink-300 hover:bg-white/5 hover:text-white",
         )}
       >
         {home.label}
-      </Link>
+      </a>
 
       <div className="mx-1 hidden h-4 w-px bg-white/10 sm:block" aria-hidden />
 
@@ -200,7 +229,7 @@ export function AppNav() {
           onToggle={() =>
             setOpenCategory((current) => (current === category.id ? null : category.id))
           }
-          onClose={() => setOpenCategory(null)}
+          onClose={close}
         />
       ))}
     </nav>

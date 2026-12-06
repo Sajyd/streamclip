@@ -71,12 +71,12 @@ async function AppHeaderBrand() {
 export default function AppLayout({ children }: { children: ReactNode }) {
   return (
     <div className="page-glow flex min-h-full flex-1 flex-col">
-      <header className="sticky top-0 z-[80] border-b border-white/5 bg-ink-950/95 shadow-[0_8px_30px_-20px_rgba(0,19,222,0.4)]">
+      <header className="sticky top-0 z-[195] isolate border-b border-white/5 bg-ink-950/95 shadow-[0_8px_30px_-20px_rgba(0,19,222,0.4)]">
         <div className="mx-auto flex min-h-16 w-full max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:gap-4 sm:px-6">
           <Suspense fallback={<Skeleton className="h-8 w-28" />}>
             <AppHeaderBrand />
           </Suspense>
-          <div className="hidden min-w-0 flex-1 justify-center overflow-visible xl:flex">
+          <div className="relative z-30 hidden min-w-0 flex-1 justify-center xl:flex">
             <Suspense fallback={<Skeleton className="h-8 w-64" />}>
               <AppNav />
             </Suspense>
@@ -85,7 +85,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
             <UserMenu />
           </Suspense>
         </div>
-        <div className="border-t border-white/5 xl:hidden">
+        <div className="relative z-30 border-t border-white/5 xl:hidden">
           <div className="mx-auto max-w-6xl px-4 py-2 sm:px-6">
             <Suspense fallback={<Skeleton className="h-8 w-full" />}>
               <AppNav />
@@ -93,7 +93,7 @@ export default function AppLayout({ children }: { children: ReactNode }) {
           </div>
         </div>
       </header>
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
+      <main className="relative z-0 mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 sm:py-10">
         <Suspense fallback={<Skeleton className="h-64 w-full" />}>
           <OnboardingGate>{children}</OnboardingGate>
         </Suspense>
