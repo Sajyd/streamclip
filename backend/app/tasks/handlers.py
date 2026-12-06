@@ -175,11 +175,31 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
         description = pub.description or (clip.description if clip else "")
         external_account_id = account.external_account_id if account is not None else ""
         platform = pub.platform
+        tiktok_options = dict(pub.post_options or {})
 
     video_bytes = None
     video_url = None
+    tiktok_post = None
     try:
-        if social_upload.platform_needs_bytes(platform):
+        if platform.value == "tiktok":
+            privacy = str(tiktok_options.get("privacy_level") or "")
+            if not privacy or not tiktok_options.get("consented"):
+                raise social_upload.UploadManualRequired(
+                    "Publication TikTok refusée : le formulaire de consentement est requis."
+                )
+            video_url = social_service.clip_pull_url(ctx.settings, storage_key)
+            tiktok_post = social_upload.TikTokPost(
+                title=title,
+                privacy_level=privacy,
+                allow_comment=bool(tiktok_options.get("allow_comment")),
+                allow_duet=bool(tiktok_options.get("allow_duet")),
+                allow_stitch=bool(tiktok_options.get("allow_stitch")),
+                brand_organic=bool(tiktok_options.get("brand_organic")),
+                brand_content=bool(tiktok_options.get("brand_content")),
+                video_url=video_url,
+                creator_username=str(tiktok_options.get("creator_username") or ""),
+            )
+        elif social_upload.platform_needs_bytes(platform):
             video_bytes = await ctx.storage.get_object(storage_key)
         else:
             video_url = await ctx.storage.presigned_download_url(storage_key, expires_seconds=3600)
@@ -193,6 +213,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
             description=description,
             video_bytes=video_bytes,
             video_url=video_url,
+            tiktok=tiktok_post,
         )
     except social_upload.UploadManualRequired as exc:
         async with ctx.db.system_tx() as session:
@@ -221,11 +242,26 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
         pub = await session.get(SocialPublication, publication_id)
         if pub is None:
             return
-        pub.status = PublicationStatus.PUBLISHED
-        pub.published_at = datetime.now(UTC)
         pub.external_post_id = result.external_post_id[:128]
         pub.external_url = result.external_url[:500]
         pub.last_error = None
+        if result.pending:
+            pub.status = PublicationStatus.PROCESSING
+            from app.tasks.queue import enqueue
+
+            await enqueue(
+                session,
+                "social.tiktok_status",
+                {"publication_id": str(pub.id)},
+                queue="social",
+                organization_id=pub.organization_id,
+                idempotency_key=f"tiktok-status:{pub.id}:{result.external_post_id}",
+                max_attempts=12,
+            )
+            await session.flush()
+            return
+        pub.status = PublicationStatus.PUBLISHED
+        pub.published_at = datetime.now(UTC)
         if account_id is not None and (result.access_token or result.token_expires_at):
             acc = await session.get(SocialAccount, account_id)
             if acc is not None:
@@ -237,6 +273,66 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                     acc.token_expires_at = result.token_expires_at
                 acc.last_error = None
         await session.flush()
+
+
+@task_handler("social.tiktok_status")
+async def poll_tiktok_publish(ctx: AppContext, task: ClaimedTask) -> None:
+    """Poll Direct Post until TikTok finishes processing the pull."""
+    from urllib.parse import quote
+
+    from app.models.clips import SocialAccount, SocialPublication
+    from app.models.enums import PublicationStatus, SocialAccountStatus
+    from app.services import social as social_service
+    from app.services import social_upload
+
+    publication_id = _uuid(task, "publication_id")
+    async with ctx.db.system_tx() as session:
+        pub = await session.get(SocialPublication, publication_id)
+        if pub is None or pub.status in (
+            PublicationStatus.PUBLISHED,
+            PublicationStatus.CANCELED,
+            PublicationStatus.FAILED,
+            PublicationStatus.MANUAL_REQUIRED,
+        ):
+            return
+        account = await session.get(SocialAccount, pub.social_account_id)
+        token = None
+        if account is not None and account.status is SocialAccountStatus.CONNECTED:
+            token = social_service.unseal_token(ctx.settings, account.access_token_encrypted)
+        publish_id = pub.external_post_id or ""
+        username = str((pub.post_options or {}).get("creator_username") or "")
+    if not token or not publish_id:
+        raise PermanentTaskError("tiktok status missing token or publish id")
+    status, post_id, reason = await social_upload.fetch_tiktok_status(token, publish_id)
+    async with ctx.db.system_tx() as session:
+        pub = await session.get(SocialPublication, publication_id)
+        if pub is None:
+            return
+        if status == "PUBLISH_COMPLETE":
+            pub.status = PublicationStatus.PUBLISHED
+            pub.published_at = datetime.now(UTC)
+            pub.last_error = None
+            handle = username.strip().lstrip("@")
+            if handle and post_id:
+                pub.external_url = (
+                    f"https://www.tiktok.com/@{quote(handle)}/video/{quote(post_id)}"
+                )[:500]
+            await session.flush()
+            return
+        if status == "FAILED":
+            pub.status = PublicationStatus.FAILED
+            pub.last_error = (reason or "TikTok a refusé la publication.")[:1000]
+            await session.flush()
+            return
+        if status == "SEND_TO_USER_INBOX":
+            pub.status = PublicationStatus.MANUAL_REQUIRED
+            pub.last_error = (
+                "TikTok a déposé la vidéo dans la boîte de réception. "
+                "Ouvrez TikTok pour terminer la publication."
+            )
+            await session.flush()
+            return
+    raise RuntimeError(f"tiktok still processing: {status}")
 
 
 @task_handler("ingest.poll_watch_sources")

@@ -26,7 +26,6 @@ from app.core.config import Settings
 from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.core.ids import uuid7
 from app.models.analysis import HighlightCandidate
-from app.models.billing import Plan
 from app.models.clips import Clip, ClipVersion, StorageAsset
 from app.models.enums import (
     AssetKind,
@@ -41,7 +40,6 @@ from app.models.enums import (
 from app.models.identity import OrganizationSettings
 from app.models.media import StreamSession
 from app.services.auth import Principal
-from app.services.entitlements import current_subscription
 from app.services.layout import layout_mode_for
 from app.services.notifications import notify
 from app.storage.s3 import tenant_key
@@ -239,13 +237,9 @@ def render_secret_ok(ctx: AppContext, provided: str) -> bool:
 
 
 async def _show_watermark(session: AsyncSession, organization_id: uuid.UUID) -> bool:
-    subscription = await current_subscription(session, organization_id)
-    if subscription is None:
-        return True
-    plan = await session.get(Plan, subscription.plan_id)
-    if plan is None:
-        return True
-    return plan.price_cents <= 0
+    from app.services.entitlements import watermark_required
+
+    return await watermark_required(session, organization_id)
 
 
 async def _latest_clip(

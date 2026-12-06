@@ -3,10 +3,11 @@ import { getLocale, getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { CancelPublicationButton } from "@/components/app/cancel-publication-button";
+import { TikTokCalendarPost } from "@/components/app/tiktok-post-form";
 import { ButtonLink } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle, Skeleton } from "@/components/ui/primitives";
 import type { Locale } from "@/i18n/config";
-import { getSocialPublications, requireSession } from "@/lib/dal";
+import { getClips, getSocialAccounts, getSocialPublications, requireSession } from "@/lib/dal";
 import { formatDateTime } from "@/lib/format";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -39,7 +40,14 @@ async function Calendar() {
   const t = await getTranslations("calendar");
   const tn = await getTranslations("nav");
   const { token, me } = await requireSession(PATH);
-  const publications = await getSocialPublications(token, PATH, { limit: 50 });
+  const [publications, clips, social] = await Promise.all([
+    getSocialPublications(token, PATH, { limit: 50 }),
+    getClips(token, PATH),
+    getSocialAccounts(token, PATH),
+  ]);
+  const tiktokConnected = social.items.some(
+    (account) => account.platform === "tiktok" && account.status === "connected",
+  );
   const timeZone = me.user.timezone || "Europe/Paris";
 
   return (
@@ -49,6 +57,16 @@ async function Calendar() {
         <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">{t("title")}</h1>
         <p className="mt-1.5 max-w-2xl text-sm text-ink-300">{t("subtitle")}</p>
       </div>
+
+      {tiktokConnected ? (
+        <TikTokCalendarPost
+          clips={clips.map((clip) => ({
+            id: clip.id,
+            title: clip.title,
+            download_available: clip.download_available,
+          }))}
+        />
+      ) : null}
 
       {publications.items.length === 0 ? (
         <Card>

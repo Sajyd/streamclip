@@ -9,6 +9,76 @@ import { authorized } from "@/lib/mutations";
 
 export type SocialFormState = FormState & { authorizeUrl?: string };
 
+export type TikTokCreatorInfo = {
+  nickname: string;
+  username: string;
+  avatarUrl: string;
+  privacyOptions: string[];
+  commentDisabled: boolean;
+  duetDisabled: boolean;
+  stitchDisabled: boolean;
+  maxDurationSec: number;
+  canPost: boolean;
+  blockReason: string | null;
+  videoDurationSec: number;
+  durationExceedsMax: boolean;
+  watermarked: boolean;
+  previewUrl: string | null;
+  highlightId: string | null;
+};
+
+export async function tiktokCreatorInfoAction(
+  clipId: string,
+): Promise<{ ok: true; info: TikTokCreatorInfo } | { ok: false; message: string }> {
+  if (!/^[0-9a-f-]{36}$/i.test(clipId)) {
+    const t = await getTranslations("actions");
+    return { ok: false, message: t("invalidClip") };
+  }
+  const result = await authorized((token) =>
+    api<{
+      nickname: string;
+      username: string;
+      avatar_url: string;
+      privacy_level_options: string[];
+      comment_disabled: boolean;
+      duet_disabled: boolean;
+      stitch_disabled: boolean;
+      max_video_post_duration_sec: number;
+      can_post: boolean;
+      block_reason: string | null;
+      video_duration_sec: number;
+      duration_exceeds_max: boolean;
+      watermarked: boolean;
+      preview_url: string | null;
+      highlight_id: string | null;
+    }>(`/social/tiktok/creator?clip_id=${clipId}`, { token }),
+  );
+  if (!result.ok) {
+    return { ok: false, message: result.error.message };
+  }
+  const data = result.data;
+  return {
+    ok: true,
+    info: {
+      nickname: data.nickname,
+      username: data.username,
+      avatarUrl: data.avatar_url,
+      privacyOptions: data.privacy_level_options,
+      commentDisabled: data.comment_disabled,
+      duetDisabled: data.duet_disabled,
+      stitchDisabled: data.stitch_disabled,
+      maxDurationSec: data.max_video_post_duration_sec,
+      canPost: data.can_post,
+      blockReason: data.block_reason,
+      videoDurationSec: data.video_duration_sec,
+      durationExceedsMax: data.duration_exceeds_max,
+      watermarked: data.watermarked,
+      previewUrl: data.preview_url,
+      highlightId: data.highlight_id,
+    },
+  };
+}
+
 export async function connectSocialAction(
   _previous: SocialFormState,
   formData: FormData,

@@ -39,6 +39,8 @@ export function PlanCard({
     ...(plan.clip_retention_days !== null
       ? [t("retention", { days: plan.clip_retention_days })]
       : []),
+    plan.price_cents === 0 ? t("watermark") : t("noWatermark"),
+    plan.price_cents === 0 ? t("manualPublish") : t("autoPublish"),
     ...plan.features,
   ];
 

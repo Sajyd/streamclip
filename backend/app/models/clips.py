@@ -251,6 +251,9 @@ class SocialPublication(Base, IdMixin, TimestampMixin, TenantMixin):
     description: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     hashtags: Mapped[list[Any]] = json_column(as_list=True)
     privacy: Mapped[str | None] = mapped_column(String(32))
+    # TikTok Direct Post choices collected on the consent form (privacy, interactions,
+    # commercial disclosure). Never filled with defaults.
+    post_options: Mapped[dict[str, Any] | None] = json_column(nullable=True)
     scheduled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     external_post_id: Mapped[str | None] = mapped_column(String(128))

@@ -9,7 +9,7 @@ import {
   updateAutoPublishAction,
   type SocialFormState,
 } from "@/app/actions/social";
-import { buttonClasses } from "@/components/ui/button";
+import { ButtonLink, buttonClasses } from "@/components/ui/button";
 import { Badge, Notice } from "@/components/ui/primitives";
 import { useActionToast } from "@/components/ui/toast";
 import { idleState } from "@/lib/form-state";
@@ -122,7 +122,7 @@ export function SocialConnections({
         })}
       </div>
 
-      {canManage && initial.oauth_available ? (
+      {canManage && initial.oauth_available && initial.auto_publish_available ? (
         <form action={autoAction} className="space-y-3 rounded-2xl border border-white/10 p-4">
           <p className="text-sm font-medium text-white">{t("autoPublishOn")}</p>
           <div className="flex flex-wrap gap-3">
@@ -163,6 +163,15 @@ export function SocialConnections({
             {savingAuto ? t("saving") : tc("save")}
           </button>
         </form>
+      ) : null}
+
+      {canManage && initial.oauth_available && !initial.auto_publish_available ? (
+        <Notice tone="neutral" title={t("autoPublishPaidTitle")}>
+          <p>{t("autoPublishPaidBody")}</p>
+          <ButtonLink href="/billing" variant="secondary" size="sm" className="mt-3">
+            {t("autoPublishPaidCta")}
+          </ButtonLink>
+        </Notice>
       ) : null}
     </div>
   );

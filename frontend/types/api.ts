@@ -114,6 +114,7 @@ export type SocialAccountList = {
   items: SocialAccount[];
   oauth_available: boolean;
   platforms: string[];
+  auto_publish_available?: boolean;
 };
 
 export type SocialPublication = {

@@ -91,6 +91,21 @@ async def list_public_plans(session: AsyncSession) -> list[Plan]:
     return list(result.scalars())
 
 
+async def watermark_required(session: AsyncSession, organization_id: uuid.UUID) -> bool:
+    """Free plans (and accounts with no subscription) carry the STREAMCLIP watermark.
+
+    Paid plans do not. Auto-publish uses the same rule so a watermarked clip
+    is never pushed to a network.
+    """
+    subscription = await current_subscription(session, organization_id)
+    if subscription is None:
+        return True
+    plan = await session.get(Plan, subscription.plan_id)
+    if plan is None:
+        return True
+    return plan.price_cents <= 0
+
+
 async def current_subscription(
     session: AsyncSession, organization_id: uuid.UUID, *, for_update: bool = False
 ) -> Subscription | None:

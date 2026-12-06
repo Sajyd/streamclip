@@ -22,9 +22,16 @@ from app.core import release
 from app.core.config import Settings
 from app.core.errors import AppError, NotFoundError, ServiceUnavailableError
 from app.core.ids import uuid7
-from app.models.clips import Clip, SocialAccount, SocialPublication
-from app.models.enums import PublicationStatus, SocialAccountStatus, SocialPlatform
+from app.models.clips import Clip, ClipVersion, SocialAccount, SocialPublication, StorageAsset
+from app.models.enums import (
+    AssetStatus,
+    ClipVersionStatus,
+    PublicationStatus,
+    SocialAccountStatus,
+    SocialPlatform,
+)
 from app.models.identity import OrganizationSettings
+from app.services import social_upload
 
 log = structlog.get_logger(__name__)
 
@@ -419,6 +426,16 @@ async def set_auto_publish(
     platforms: list[str],
 ) -> list[str]:
     allowed = [p for p in platforms if p in {x.value for x in SocialPlatform}]
+    if allowed:
+        from app.services.entitlements import watermark_required
+
+        if await watermark_required(session, organization_id):
+            raise AppError(
+                "La publication automatique est réservée aux forfaits payants, "
+                "dont les clips n'ont pas de filigrane.",
+                code="auto_publish_paid_only",
+                status_code=403,
+            )
     row = await session.get(OrganizationSettings, organization_id)
     if row is None:
         raise NotFoundError("Organisation introuvable.", code="organization_not_found")
@@ -444,6 +461,238 @@ class PublicationRow:
     created_at: datetime
 
 
+@dataclass(frozen=True)
+class TikTokComposer:
+    nickname: str
+    username: str
+    avatar_url: str
+    privacy_level_options: list[str]
+    comment_disabled: bool
+    duet_disabled: bool
+    stitch_disabled: bool
+    max_video_post_duration_sec: int
+    can_post: bool
+    block_reason: str | None
+    video_duration_sec: float
+    duration_exceeds_max: bool
+    watermarked: bool
+    preview_url: str | None
+    highlight_id: uuid.UUID | None
+
+
+def clip_pull_url(settings: Settings, storage_key: str) -> str:
+    """Public URL on our domain so TikTok can pull the file (PULL_FROM_URL)."""
+    exp = int((datetime.now(UTC) + timedelta(hours=6)).timestamp())
+    body = base64.urlsafe_b64encode(
+        json.dumps({"k": storage_key, "e": exp}, separators=(",", ":")).encode()
+    ).decode().rstrip("=")
+    sig = hmac.new(_signing_secret(settings), body.encode(), hashlib.sha256).hexdigest()[:32]
+    token = f"{body}.{sig}"
+    return f"{settings.public_app_url.rstrip('/')}/api/v1/social/pull/{token}"
+
+
+def parse_pull_token(settings: Settings, token: str) -> str:
+    try:
+        body, sig = token.rsplit(".", 1)
+        expect = hmac.new(_signing_secret(settings), body.encode(), hashlib.sha256).hexdigest()[:32]
+        if not hmac.compare_digest(sig, expect):
+            raise ValueError("bad sig")
+        pad = "=" * (-len(body) % 4)
+        payload = json.loads(base64.urlsafe_b64decode(body + pad))
+        if int(payload["e"]) < int(datetime.now(UTC).timestamp()):
+            raise ValueError("expired")
+        key = str(payload["k"] or "")
+        if not key:
+            raise ValueError("empty")
+        return key
+    except Exception as exc:
+        raise NotFoundError("Lien vidéo expiré.", code="pull_token_invalid") from exc
+
+
+async def _ready_tiktok_clip(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    organization_id: uuid.UUID,
+    clip_id: uuid.UUID,
+) -> tuple[str, int, bool, uuid.UUID | None, str]:
+    """Return access token, duration ms, watermark flag, highlight id, storage key."""
+    clip = await session.get(Clip, clip_id)
+    if clip is None or clip.organization_id != organization_id or clip.deleted_at is not None:
+        raise NotFoundError("Clip introuvable.", code="clip_not_found")
+    account = (
+        await session.execute(
+            select(SocialAccount).where(
+                SocialAccount.organization_id == organization_id,
+                SocialAccount.platform == SocialPlatform.TIKTOK,
+                SocialAccount.status == SocialAccountStatus.CONNECTED,
+            )
+        )
+    ).scalars().first()
+    if account is None:
+        raise AppError(
+            "Connectez TikTok dans Paramètres avant de publier.",
+            code="no_connected_account",
+            status_code=400,
+        )
+    access = unseal_token(settings, account.access_token_encrypted)
+    if not access or access == "dev-token":
+        raise AppError(
+            "Reconnectez TikTok : le jeton d'accès est absent.",
+            code="tiktok_token_missing",
+            status_code=400,
+        )
+    if clip.current_version_id is None:
+        raise NotFoundError("Ce clip n'est pas encore prêt.", code="clip_not_ready")
+    version = await session.get(ClipVersion, clip.current_version_id)
+    if (
+        version is None
+        or version.status is not ClipVersionStatus.READY
+        or version.video_asset_id is None
+    ):
+        raise NotFoundError("Ce clip n'est pas encore prêt.", code="clip_not_ready")
+    asset = await session.get(StorageAsset, version.video_asset_id)
+    if asset is None or asset.status is not AssetStatus.AVAILABLE:
+        raise NotFoundError("Fichier vidéo introuvable.", code="clip_asset_missing")
+    props: dict[str, Any] = {}
+    settings_blob = version.render_settings or {}
+    if isinstance(settings_blob, dict):
+        raw_props = settings_blob.get("input_props") or {}
+        if isinstance(raw_props, dict):
+            props = raw_props
+    span = int(props.get("relativeEndMs") or 0) - int(props.get("relativeStartMs") or 0)
+    duration_ms = span if span > 0 else int(version.duration_ms or 0)
+    return (
+        access,
+        duration_ms,
+        bool(props.get("showWatermark")),
+        clip.highlight_candidate_id,
+        asset.key,
+    )
+
+
+def _composer_from(
+    info: social_upload.TikTokCreatorInfo,
+    *,
+    duration_ms: int,
+    watermarked: bool,
+    preview_url: str | None,
+    highlight_id: uuid.UUID | None,
+) -> TikTokComposer:
+    duration_sec = round(max(duration_ms, 0) / 1000, 3)
+    exceeds = (
+        info.max_video_post_duration_sec > 0 and duration_sec > info.max_video_post_duration_sec
+    )
+    return TikTokComposer(
+        nickname=info.nickname,
+        username=info.username,
+        avatar_url=info.avatar_url,
+        privacy_level_options=list(info.privacy_level_options),
+        comment_disabled=info.comment_disabled,
+        duet_disabled=info.duet_disabled,
+        stitch_disabled=info.stitch_disabled,
+        max_video_post_duration_sec=info.max_video_post_duration_sec,
+        can_post=info.can_post and not watermarked and not exceeds,
+        block_reason=info.block_reason,
+        video_duration_sec=duration_sec,
+        duration_exceeds_max=exceeds,
+        watermarked=watermarked,
+        preview_url=preview_url,
+        highlight_id=highlight_id,
+    )
+
+
+async def tiktok_composer(
+    ctx: Any,
+    *,
+    organization_id: uuid.UUID,
+    clip_id: uuid.UUID,
+) -> TikTokComposer:
+    """Fresh creator_info plus clip checks for the Post to TikTok page."""
+    async with ctx.db.system_tx() as session:
+        access, duration_ms, watermarked, highlight_id, storage_key = await _ready_tiktok_clip(
+            session, ctx.settings, organization_id=organization_id, clip_id=clip_id
+        )
+    info = await social_upload.query_tiktok_creator(access)
+    preview = None
+    if ctx.storage is not None:
+        preview = await ctx.storage.presigned_download_url(storage_key, expires_seconds=3600)
+    return _composer_from(
+        info,
+        duration_ms=duration_ms,
+        watermarked=watermarked,
+        preview_url=preview,
+        highlight_id=highlight_id,
+    )
+
+
+def _reject_tiktok_form(composer: TikTokComposer, options: dict[str, Any]) -> dict[str, Any]:
+    """Apply Direct Post rules. Returns the options that may be stored."""
+    if composer.watermarked:
+        raise AppError(
+            "TikTok interdit les filigranes et logos. Ce clip contient la marque STREAMCLIP.",
+            code="tiktok_watermark",
+            status_code=400,
+        )
+    if not composer.can_post and composer.block_reason and not composer.duration_exceeds_max:
+        raise AppError(composer.block_reason, code="tiktok_creator_blocked", status_code=400)
+    if composer.duration_exceeds_max:
+        raise AppError(
+            "Cette vidéo dépasse la durée maximale autorisée par TikTok "
+            f"({composer.max_video_post_duration_sec} s).",
+            code="tiktok_duration",
+            status_code=400,
+        )
+    privacy = str(options.get("privacy_level") or "")
+    if privacy not in composer.privacy_level_options:
+        raise AppError(
+            "Choisissez une visibilité proposée par TikTok. "
+            "Aucune valeur par défaut n'est appliquée.",
+            code="tiktok_privacy_required",
+            status_code=400,
+        )
+    disclose = bool(options.get("disclose_commercial"))
+    brand_organic = bool(options.get("brand_organic")) and disclose
+    brand_content = bool(options.get("brand_content")) and disclose
+    if disclose and not brand_organic and not brand_content:
+        raise AppError(
+            "Indiquez si le contenu vous promeut, un tiers, ou les deux.",
+            code="tiktok_disclosure_required",
+            status_code=400,
+        )
+    if brand_content and privacy == "SELF_ONLY":
+        raise AppError(
+            "La visibilité d'un contenu de marque ne peut pas être privée.",
+            code="tiktok_branded_private",
+            status_code=400,
+        )
+    return {
+        "privacy_level": privacy,
+        "allow_comment": bool(options.get("allow_comment")) and not composer.comment_disabled,
+        "allow_duet": bool(options.get("allow_duet")) and not composer.duet_disabled,
+        "allow_stitch": bool(options.get("allow_stitch")) and not composer.stitch_disabled,
+        "disclose_commercial": disclose,
+        "brand_organic": brand_organic,
+        "brand_content": brand_content,
+        "creator_username": composer.username,
+        "consented": True,
+    }
+
+
+async def approve_tiktok_post(
+    ctx: Any,
+    *,
+    organization_id: uuid.UUID,
+    clip_id: uuid.UUID,
+    options: dict[str, Any],
+) -> tuple[str, dict[str, Any]]:
+    """Re-read creator_info at submit time and keep only an explicit, valid choice."""
+    composer = await tiktok_composer(ctx, organization_id=organization_id, clip_id=clip_id)
+    title = str(options.get("title") or "")[:150]
+    stored = _reject_tiktok_form(composer, options)
+    return title, stored
+
+
 async def queue_publish(
     session: AsyncSession,
     *,
@@ -451,6 +700,8 @@ async def queue_publish(
     clip_id: uuid.UUID,
     platforms: list[str] | None = None,
     scheduled_at: datetime | None = None,
+    title: str | None = None,
+    tiktok_options: dict[str, Any] | None = None,
 ) -> list[SocialPublication]:
     clip = await session.get(Clip, clip_id)
     if clip is None or clip.organization_id != organization_id:
@@ -466,6 +717,12 @@ async def queue_publish(
         )
     allowed = {p.value for p in SocialPlatform}
     plats = [SocialPlatform(p) for p in wanted if p in allowed]
+    if SocialPlatform.TIKTOK in plats and not tiktok_options:
+        raise AppError(
+            "La publication TikTok exige le formulaire de consentement.",
+            code="tiktok_form_required",
+            status_code=400,
+        )
     accounts = (
         await session.execute(
             select(SocialAccount).where(
@@ -485,6 +742,7 @@ async def queue_publish(
     future = scheduled_at is not None and scheduled_at > now
     created: list[SocialPublication] = []
     for account in accounts:
+        is_tiktok = account.platform is SocialPlatform.TIKTOK
         pub = SocialPublication(
             id=uuid7(),
             organization_id=organization_id,
@@ -493,9 +751,11 @@ async def queue_publish(
             social_account_id=account.id,
             platform=account.platform,
             status=PublicationStatus.SCHEDULED if future else PublicationStatus.QUEUED,
-            title=clip.title[:200],
+            title=(title if is_tiktok and title is not None else clip.title)[:200],
             description=clip.description or "",
             hashtags=[],
+            privacy=str(tiktok_options["privacy_level"]) if is_tiktok and tiktok_options else None,
+            post_options=dict(tiktok_options) if is_tiktok and tiktok_options else None,
             scheduled_at=scheduled_at if future else None,
             idempotency_key=f"pub:{clip.id}:{account.id}:{uuid7().hex[:8]}",
         )
@@ -511,9 +771,22 @@ async def maybe_queue_auto_publish(
     organization_id: uuid.UUID,
     clip_id: uuid.UUID,
 ) -> list[SocialPublication]:
-    """Queue auto-publish targets when prefs are set; never raises for empty prefs."""
+    """Queue auto-publish targets when prefs are set; never raises for empty prefs.
+
+    TikTok is excluded: Direct Post requires an explicit privacy choice and
+    consent on the publish form, so it cannot be sent with defaults.
+    Free plans are excluded too: their clips carry the watermark.
+    """
+    from app.services.entitlements import watermark_required
+
+    if await watermark_required(session, organization_id):
+        return []
     settings_row = await session.get(OrganizationSettings, organization_id)
-    auto = list((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
+    auto = [
+        p
+        for p in ((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
+        if p != SocialPlatform.TIKTOK.value
+    ]
     if not auto:
         return []
     try:

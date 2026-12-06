@@ -8,11 +8,11 @@ from typing import Annotated
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, Query, status
-from fastapi.responses import RedirectResponse
+from fastapi.responses import RedirectResponse, Response
 
 from app.api.deps import Ctx, CurrentPrincipal
 from app.core import release
-from app.core.errors import PermissionDeniedError
+from app.core.errors import AppError, NotFoundError, PermissionDeniedError, ServiceUnavailableError
 from app.models.enums import SocialPlatform
 from app.schemas.api import (
     Message,
@@ -20,6 +20,7 @@ from app.schemas.api import (
     SocialAccountOut,
     SocialAutoPublishRequest,
     SocialConnectOut,
+    TikTokCreatorOut,
     SocialPublicationList,
     SocialPublicationOut,
     SocialPublishRequest,
@@ -44,12 +45,18 @@ def _account_out(item: social_service.SocialAccountRow) -> SocialAccountOut:
 
 @router.get("/social/accounts", response_model=SocialAccountList)
 async def list_social_accounts(principal: CurrentPrincipal, ctx: Ctx) -> SocialAccountList:
+    from app.services.entitlements import watermark_required
+
     async with ctx.db.system_tx() as session:
         items = await social_service.list_accounts(session, principal.organization_id)
+        auto_publish_available = not await watermark_required(
+            session, principal.organization_id
+        )
     return SocialAccountList(
         items=[_account_out(item) for item in items],
         oauth_available=release.SOCIAL_OAUTH_AVAILABLE,
         platforms=[p.value for p in SocialPlatform],
+        auto_publish_available=auto_publish_available,
     )
 
 
@@ -180,6 +187,50 @@ async def cancel_social_publication(
     return Message(message="Publication annulée.")
 
 
+@router.get("/social/tiktok/creator", response_model=TikTokCreatorOut)
+async def tiktok_creator(
+    principal: CurrentPrincipal,
+    ctx: Ctx,
+    clip_id: uuid.UUID = Query(...),
+) -> TikTokCreatorOut:
+    social_service.require_oauth_open()
+    composer = await social_service.tiktok_composer(
+        ctx, organization_id=principal.organization_id, clip_id=clip_id
+    )
+    return TikTokCreatorOut(
+        nickname=composer.nickname,
+        username=composer.username,
+        avatar_url=composer.avatar_url,
+        privacy_level_options=composer.privacy_level_options,
+        comment_disabled=composer.comment_disabled,
+        duet_disabled=composer.duet_disabled,
+        stitch_disabled=composer.stitch_disabled,
+        max_video_post_duration_sec=composer.max_video_post_duration_sec,
+        can_post=composer.can_post,
+        block_reason=composer.block_reason,
+        video_duration_sec=composer.video_duration_sec,
+        duration_exceeds_max=composer.duration_exceeds_max,
+        watermarked=composer.watermarked,
+        preview_url=composer.preview_url,
+        highlight_id=composer.highlight_id,
+    )
+
+
+@router.get("/social/pull/{token:path}")
+async def social_media_pull(token: str, ctx: Ctx) -> Response:
+    """Unsigned-for-TikTok fetch of a clip we host. The token is the credential."""
+    key = social_service.parse_pull_token(ctx.settings, token)
+    if ctx.storage is None:
+        raise ServiceUnavailableError(
+            "Le stockage des clips n'est pas disponible.", code="storage_unavailable"
+        )
+    try:
+        data = await ctx.storage.get_object(key)
+    except Exception as exc:
+        raise NotFoundError("Vidéo introuvable.", code="pull_not_found") from exc
+    return Response(content=data, media_type="video/mp4")
+
+
 @router.post("/clips/{clip_id}/publish", response_model=SocialPublishResult)
 async def publish_clip(
     clip_id: uuid.UUID,
@@ -191,6 +242,21 @@ async def publish_clip(
     scheduled = body.scheduled_at
     if scheduled is not None and scheduled.tzinfo is None:
         scheduled = scheduled.replace(tzinfo=UTC)
+    tiktok_title: str | None = None
+    tiktok_options: dict | None = None
+    if body.platforms and "tiktok" in body.platforms:
+        if body.tiktok is None:
+            raise AppError(
+                "La publication TikTok exige le formulaire de consentement.",
+                code="tiktok_form_required",
+                status_code=400,
+            )
+        tiktok_title, tiktok_options = await social_service.approve_tiktok_post(
+            ctx,
+            organization_id=principal.organization_id,
+            clip_id=clip_id,
+            options=body.tiktok.model_dump(),
+        )
     async with ctx.db.system_tx() as session:
         pubs = await social_service.queue_publish(
             session,
@@ -198,6 +264,8 @@ async def publish_clip(
             clip_id=clip_id,
             platforms=body.platforms,
             scheduled_at=scheduled,
+            title=tiktok_title,
+            tiktok_options=tiktok_options,
         )
         now = datetime.now(UTC)
         for pub in pubs:
@@ -221,6 +289,11 @@ async def publish_clip(
         message = f"{queued_count} en file, {scheduled_count} programmée(s)."
     else:
         message = f"{queued_count} publication(s) en file."
+    if any(pub.platform.value == "tiktok" for pub in pubs):
+        message += (
+            " TikTok peut mettre quelques minutes à traiter la vidéo "
+            "avant qu'elle apparaisse sur le profil."
+        )
     return SocialPublishResult(
         queued=len(pubs),
         publication_ids=[p.id for p in pubs],

@@ -84,6 +84,49 @@ async def test_youtube_auth_error_is_manual(monkeypatch: pytest.MonkeyPatch) -> 
         )
 
 
+def test_tiktok_direct_post_uses_explicit_choices() -> None:
+    post = social_upload.TikTokPost(
+        title="Hello",
+        privacy_level="SELF_ONLY",
+        allow_comment=False,
+        allow_duet=False,
+        allow_stitch=False,
+        brand_organic=False,
+        brand_content=False,
+        video_url="https://streamclip.fr/api/v1/social/pull/token",
+    )
+    body = social_upload.tiktok_init_payload(post)
+    assert body["source_info"] == {
+        "source": "PULL_FROM_URL",
+        "video_url": post.video_url,
+    }
+    info = body["post_info"]
+    assert info["privacy_level"] == "SELF_ONLY"
+    assert info["title"] == "Hello"
+    assert info["disable_comment"] is True
+    assert info["disable_duet"] is True
+    assert info["disable_stitch"] is True
+    assert info["brand_organic_toggle"] is False
+    assert info["brand_content_toggle"] is False
+
+    opted_in = social_upload.tiktok_init_payload(
+        social_upload.TikTokPost(
+            title="Ad",
+            privacy_level="PUBLIC_TO_EVERYONE",
+            allow_comment=True,
+            allow_duet=False,
+            allow_stitch=True,
+            brand_organic=False,
+            brand_content=True,
+            video_url=post.video_url,
+        )
+    )["post_info"]
+    assert opted_in["disable_comment"] is False
+    assert opted_in["disable_stitch"] is False
+    assert opted_in["disable_duet"] is True
+    assert opted_in["brand_content_toggle"] is True
+
+
 def test_caption_helpers() -> None:
     assert social_upload.platform_needs_bytes(SocialPlatform.YOUTUBE) is True
     assert social_upload.platform_needs_bytes(SocialPlatform.INSTAGRAM) is False

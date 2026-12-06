@@ -311,6 +311,8 @@ class SocialAccountList(ApiModel):
     items: list[SocialAccountOut]
     oauth_available: bool
     platforms: list[str]
+    # Paid plans only. Free clips are watermarked and are never auto-posted.
+    auto_publish_available: bool = False
 
 
 class SocialConnectOut(ApiModel):
@@ -322,9 +324,46 @@ class SocialAutoPublishRequest(ApiModel):
     platforms: list[Literal["youtube", "tiktok", "instagram"]] = []
 
 
+class TikTokPublishOptions(ApiModel):
+    """Direct Post fields. Privacy has no default: the client must send a choice."""
+
+    title: Annotated[str, Field(max_length=150)] = ""
+    privacy_level: Literal[
+        "PUBLIC_TO_EVERYONE",
+        "MUTUAL_FOLLOW_FRIENDS",
+        "FOLLOWER_OF_CREATOR",
+        "SELF_ONLY",
+    ]
+    allow_comment: bool = False
+    allow_duet: bool = False
+    allow_stitch: bool = False
+    disclose_commercial: bool = False
+    brand_organic: bool = False
+    brand_content: bool = False
+
+
+class TikTokCreatorOut(ApiModel):
+    nickname: str
+    username: str
+    avatar_url: str
+    privacy_level_options: list[str]
+    comment_disabled: bool
+    duet_disabled: bool
+    stitch_disabled: bool
+    max_video_post_duration_sec: int
+    can_post: bool
+    block_reason: str | None = None
+    video_duration_sec: float
+    duration_exceeds_max: bool
+    watermarked: bool
+    preview_url: str | None = None
+    highlight_id: uuid.UUID | None = None
+
+
 class SocialPublishRequest(ApiModel):
     platforms: list[Literal["youtube", "tiktok", "instagram"]] | None = None
     scheduled_at: datetime | None = None
+    tiktok: TikTokPublishOptions | None = None
 
 
 class SocialPublishResult(ApiModel):

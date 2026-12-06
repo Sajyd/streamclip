@@ -34,17 +34,50 @@ export async function publishClipAction(
   const clipId = String(formData.get("clip_id") ?? "");
   const platform = String(formData.get("platform") ?? "");
   const t = await getTranslations("actions");
+  const tc = await getTranslations("clipsUi");
   if (!/^[0-9a-f-]{36}$/i.test(clipId)) {
     return { status: "error", message: t("invalidClip") };
   }
   if (platform !== "youtube" && platform !== "tiktok" && platform !== "instagram") {
     return { status: "error", message: t("invalidNetwork") };
   }
+  const scheduledRaw = String(formData.get("scheduled_at") ?? "");
+  const scheduledAt = scheduledRaw && !Number.isNaN(Date.parse(scheduledRaw)) ? scheduledRaw : undefined;
+  let tiktok: Record<string, unknown> | undefined;
+  if (platform === "tiktok") {
+    const privacy = String(formData.get("privacy_level") ?? "");
+    const disclose = formData.get("disclose_commercial") === "on";
+    const brandOrganic = formData.get("brand_organic") === "on";
+    const brandContent = formData.get("brand_content") === "on";
+    if (!privacy) {
+      return { status: "error", message: tc("tiktokPrivacyPlaceholder") };
+    }
+    if (disclose && !brandOrganic && !brandContent) {
+      return { status: "error", message: tc("tiktokNeedDisclosure") };
+    }
+    if (brandContent && privacy === "SELF_ONLY") {
+      return { status: "error", message: tc("tiktokBrandedPrivate") };
+    }
+    tiktok = {
+      title: String(formData.get("title") ?? "").slice(0, 150),
+      privacy_level: privacy,
+      allow_comment: formData.get("allow_comment") === "on",
+      allow_duet: formData.get("allow_duet") === "on",
+      allow_stitch: formData.get("allow_stitch") === "on",
+      disclose_commercial: disclose,
+      brand_organic: disclose && brandOrganic,
+      brand_content: disclose && brandContent,
+    };
+  }
   const result = await authorized((token) =>
     api<{ message: string }>(`/clips/${clipId}/publish`, {
       method: "POST",
       token,
-      body: { platforms: [platform] },
+      body: {
+        platforms: [platform],
+        ...(scheduledAt ? { scheduled_at: scheduledAt } : {}),
+        ...(tiktok ? { tiktok } : {}),
+      },
     }),
   );
   if (!result.ok) {

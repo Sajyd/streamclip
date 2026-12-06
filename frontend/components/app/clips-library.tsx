@@ -9,6 +9,7 @@ import {
   publishClipAction,
   type DownloadState,
 } from "@/app/actions/clips";
+import { TikTokPostForm } from "@/components/app/tiktok-post-form";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
@@ -210,10 +211,15 @@ export function ClipsLibrary({
               </div>
               <div className="flex shrink-0 flex-col items-end gap-2">
                 <DownloadButton clip={clip} />
+                {clip.download_available && platforms.includes("tiktok") ? (
+                  <TikTokPostForm clipId={clip.id} defaultTitle={clip.title} />
+                ) : null}
                 {clip.download_available && platforms.length > 0
-                  ? platforms.map((platform) => (
-                      <PublishButton key={platform} clipId={clip.id} platform={platform} />
-                    ))
+                  ? platforms
+                      .filter((platform) => platform !== "tiktok")
+                      .map((platform) => (
+                        <PublishButton key={platform} clipId={clip.id} platform={platform} />
+                      ))
                   : null}
                 {clip.download_available && platforms.length === 0 ? (
                   <p className="max-w-48 text-right text-xs text-ink-500">
