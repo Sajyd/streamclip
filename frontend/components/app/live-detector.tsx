@@ -6,11 +6,16 @@ import { useTranslations } from "next-intl";
 import { saveOnboardingAction } from "@/app/actions/onboarding";
 import { Badge } from "@/components/ui/primitives";
 import { toast } from "@/components/ui/toast";
-import { fetchIngestSessions } from "@/lib/live-poll";
+import { fetchIngestSessions, sessionSlot } from "@/lib/live-poll";
 import type { StreamSession } from "@/types/api";
 
 const LIVE_STATUSES = new Set(["pending", "live"]);
 const RECONNECTING_STATUSES = new Set(["interrupted"]);
+
+function forSlot(sessions: StreamSession[], slot: number | null) {
+  if (slot == null) return sessions;
+  return sessions.filter((session) => sessionSlot(session.title) === slot);
+}
 
 function findLive(sessions: StreamSession[]) {
   return sessions.find((session) => LIVE_STATUSES.has(session.status));
@@ -25,18 +30,22 @@ export function LiveDetector({
   onDetected,
   pollMs = 4000,
   persistDetection = true,
+  slot = null,
 }: {
   sessions: StreamSession[];
   onDetected?: () => void;
   pollMs?: number;
   /** Dashboard is past onboarding — skip the server action that blocks navigation. */
   persistDetection?: boolean;
+  /** When set, only this live tab can show “live detected”. */
+  slot?: number | null;
 }) {
   const t = useTranslations("liveUi");
   const [sessions, setSessions] = useState(initialSessions);
   const announced = useRef(false);
-  const live = findLive(sessions);
-  const reconnecting = !live ? findReconnecting(sessions) : undefined;
+  const scoped = forSlot(sessions, slot);
+  const live = findLive(scoped);
+  const reconnecting = !live ? findReconnecting(scoped) : undefined;
   const active = live ?? reconnecting;
 
   useEffect(() => {

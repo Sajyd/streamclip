@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import { LivePlayer } from "@/components/app/live-player";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { cx, formatDateTime } from "@/lib/format";
-import { fetchLiveHighlights, fetchLivePlayback } from "@/lib/live-poll";
+import { fetchLiveHighlights, fetchLivePlayback, sessionSlot } from "@/lib/live-poll";
 import type { Highlight, LivePlayback } from "@/types/api";
 
 type Toast = { id: string; title: string; score: number };
@@ -45,8 +45,19 @@ export function LiveMonitor({
   const primed = useRef(false);
 
   useEffect(() => {
+    if (typeof slot === "number" && sessionSlot(initialPlayback.title) !== slot) {
+      setPlayback({
+        ...initialPlayback,
+        status: "offline",
+        session_id: null,
+        title: null,
+        preview_available: false,
+        message: "",
+      });
+      return;
+    }
     setPlayback(initialPlayback);
-  }, [initialPlayback]);
+  }, [initialPlayback, slot]);
 
   useEffect(() => {
     setHighlights(initialHighlights);

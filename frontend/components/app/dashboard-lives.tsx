@@ -38,7 +38,11 @@ export function DashboardLives({
           />
         ) : null}
         {watchEnabled ? <WatchStarter enabled /> : null}
-        <LiveDetector sessions={sessions} persistDetection={false} />
+        <LiveDetector
+          sessions={sessions}
+          persistDetection={false}
+          slot={multi ? activeSlot : null}
+        />
       </div>
 
       <div className="grid items-stretch gap-5 lg:grid-cols-2">

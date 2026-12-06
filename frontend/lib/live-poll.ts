@@ -1,6 +1,15 @@
 import { liteMessage, localeFromDocumentCookie } from "@/i18n/messages-lite";
 import type { Highlight, LivePlayback, StreamSession } from "@/types/api";
 
+/** Session title `slot:N` is the live tab. Missing mark is the first tab. */
+export function sessionSlot(title: string | null | undefined): number {
+  if (title?.startsWith("slot:")) {
+    const index = Number(title.slice(5));
+    if (Number.isInteger(index) && index >= 0) return index;
+  }
+  return 0;
+}
+
 function offline(message: string): LivePlayback {
   return {
     status: "offline",
