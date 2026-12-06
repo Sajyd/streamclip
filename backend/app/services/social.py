@@ -322,6 +322,56 @@ async def upsert_account(
     return existing
 
 
+def _google_error_reason(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except Exception:
+        return ""
+    err = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(err, dict):
+        return ""
+    errors = err.get("errors") or []
+    if errors and isinstance(errors[0], dict) and errors[0].get("reason"):
+        return str(errors[0]["reason"])[:80]
+    return str(err.get("status") or "")[:80]
+
+
+async def _youtube_identity(
+    client: httpx.AsyncClient, *, access_token: str, user_id: uuid.UUID
+) -> tuple[str, str]:
+    """Channel title when YouTube returns one. A refused channel lookup still connects."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    me = await client.get(
+        "https://www.googleapis.com/youtube/v3/channels",
+        params={"part": "snippet", "mine": "true"},
+        headers=headers,
+    )
+    if me.status_code < 400:
+        items = me.json().get("items") or []
+        if items:
+            channel = items[0]
+            snippet = channel.get("snippet") or {}
+            title = str(snippet.get("title") or "YouTube")[:200]
+            return str(channel["id"])[:128], title
+    else:
+        log.warning(
+            "youtube_channel_lookup_skipped",
+            status=me.status_code,
+            reason=_google_error_reason(me),
+        )
+
+    info = await client.get(
+        "https://oauth2.googleapis.com/tokeninfo",
+        params={"access_token": access_token},
+    )
+    if info.status_code < 400:
+        body = info.json()
+        subject = str(body.get("sub") or body.get("user_id") or "")
+        if subject:
+            return f"google-{subject}"[:128], "YouTube"
+    return f"youtube-{user_id}"[:128], "YouTube"
+
+
 async def complete_oauth(
     session: AsyncSession,
     settings: Settings,
@@ -362,36 +412,17 @@ async def complete_oauth(
                     status_code=400,
                 )
             tokens = token_res.json()
-            # youtube.upload / youtube.readonly do not allow the Google userinfo API.
-            me = await client.get(
-                "https://www.googleapis.com/youtube/v3/channels",
-                params={"part": "snippet", "mine": "true"},
-                headers={"Authorization": f"Bearer {tokens['access_token']}"},
+            external_id, display_name = await _youtube_identity(
+                client, access_token=str(tokens["access_token"]), user_id=user_id
             )
-            if me.status_code >= 400:
-                log.warning("youtube_channel_lookup_failed", status=me.status_code)
-                raise AppError(
-                    "YouTube n'a pas accepté ce compte. Relancez la connexion.",
-                    code="oauth_exchange_failed",
-                    status_code=400,
-                )
-            items = me.json().get("items") or []
-            if not items:
-                raise AppError(
-                    "Ce compte Google n'a pas de chaîne YouTube.",
-                    code="youtube_channel_missing",
-                    status_code=400,
-                )
-            channel = items[0]
-            snippet = channel.get("snippet") or {}
         return await upsert_account(
             session,
             settings,
             organization_id=organization_id,
             user_id=user_id,
             platform=platform,
-            external_account_id=str(channel["id"]),
-            display_name=str(snippet.get("title") or "YouTube")[:200],
+            external_account_id=external_id,
+            display_name=display_name,
             access_token=tokens["access_token"],
             refresh_token=tokens.get("refresh_token"),
             scopes=YOUTUBE_SCOPES.split(),
