@@ -183,8 +183,18 @@ async function Settings() {
           </Form>
         </Card>
 
+        {capabilities.social_oauth && canManage ? (
+          <Card className="lg:col-span-2">
+            <CardTitle>{t("socialTitle")}</CardTitle>
+            <CardDescription>{t("socialDesc")}</CardDescription>
+            <div className="mt-5">
+              <SocialConnections initial={social} canManage={canManage} />
+            </div>
+          </Card>
+        ) : null}
+
         {capabilities.ingest_keys && canManage ? (
-          <Card>
+          <Card className="lg:col-span-2">
             <CardTitle>{t("streamKeyTitle")}</CardTitle>
             <CardDescription>{t("streamKeyDesc")}</CardDescription>
             <div className="mt-5">
@@ -197,16 +207,6 @@ async function Settings() {
                 showSource
                 source={ingestSource}
               />
-            </div>
-          </Card>
-        ) : null}
-
-        {capabilities.social_oauth && canManage ? (
-          <Card className="lg:col-span-2">
-            <CardTitle>{t("socialTitle")}</CardTitle>
-            <CardDescription>{t("socialDesc")}</CardDescription>
-            <div className="mt-5">
-              <SocialConnections initial={social} canManage={canManage} />
             </div>
           </Card>
         ) : null}

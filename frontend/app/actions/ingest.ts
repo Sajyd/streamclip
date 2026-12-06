@@ -43,7 +43,6 @@ export async function saveIngestSourceAction(
     }
     return failure(result.error, values);
   }
-  refresh();
   const t = await getTranslations("actions");
   const saved = result.data.slots
     .map((slot, index) => {

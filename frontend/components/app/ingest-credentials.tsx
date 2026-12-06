@@ -1,7 +1,8 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useState, type FormEvent } from "react";
 import { useLocale, useTranslations } from "next-intl";
+import { useRouter } from "next/navigation";
 
 import {
   issueIngestKeyAction,
@@ -149,9 +150,11 @@ export function IngestSourceForm({
   activeSlot?: number;
   onActiveSlotChange?: (index: number) => void;
 }) {
+  const router = useRouter();
   const t = useTranslations("ingest");
   const tl = useTranslations("liveUi");
   const maxSlots = Math.max(1, source.max_slots || source.slot_count || 1);
+  const [saving, setSaving] = useState(false);
   const [slotCount, setSlotCount] = useState(() =>
     Math.max(1, Math.min(maxSlots, source.slots.length || 1)),
   );
@@ -194,6 +197,52 @@ export function IngestSourceForm({
     onActiveSlotChange?.(active);
   }, [active, onActiveSlotChange]);
 
+  const sourceKey = source.slots
+    .map((slot) => `${slot.mode}:${slot.platform}:${slotInputValue(slot)}`)
+    .join("\0");
+
+  useEffect(() => {
+    const count = Math.max(1, Math.min(maxSlots, source.slots.length || 1));
+    const nextChannels = source.slots.map((slot) => slotInputValue(slot));
+    const nextPlatforms = source.slots.map((slot) => slot.platform || "twitch");
+    const nextModes = source.slots.map((slot) => slot.mode || "watch");
+    while (nextChannels.length < count) nextChannels.push("");
+    while (nextPlatforms.length < count) nextPlatforms.push("twitch");
+    while (nextModes.length < count) nextModes.push("watch");
+    setSlotCount(count);
+    setChannels(nextChannels.slice(0, count));
+    setPlatforms(nextPlatforms.slice(0, count) as IngestPlatform[]);
+    setModes(nextModes.slice(0, count) as Array<"watch" | "rtmp">);
+    setActive((current) => Math.min(current, Math.max(0, count - 1)));
+    // Apply a new server snapshot. A stale refresh keeps the same key, so a
+    // URL just saved is not replaced by the previous one.
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed by sourceKey
+  }, [sourceKey, maxSlots]);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const data = new FormData();
+    data.set("slot_count", String(slotCount));
+    for (let i = 0; i < slotCount; i += 1) {
+      data.set(`channel_${i}`, (channels[i] ?? "").trim());
+      data.set(`platform_${i}`, platforms[i] ?? "twitch");
+      data.set(`mode_${i}`, modes[i] ?? "watch");
+    }
+    setSaving(true);
+    try {
+      const result = await saveIngestSourceAction(idleState, data);
+      if (result.status === "error") {
+        toast(result.message ?? t("save"), "error");
+        return;
+      }
+      setChannels((current) => current.map((value) => value.trim()));
+      toast(result.message ?? t("save"), "success");
+    } finally {
+      setSaving(false);
+    }
+    router.refresh();
+  }
+
   function onChannelChange(index: number, value: string) {
     setChannels((current) => current.map((item, i) => (i === index ? value : item)));
     const detected = detectPlatformFromInput(value);
@@ -218,7 +267,7 @@ export function IngestSourceForm({
   const fromUrl = Boolean(detectPlatformFromInput(channels[index] ?? ""));
 
   return (
-    <Form action={saveIngestSourceAction} className="space-y-4">
+    <form onSubmit={submit} className="space-y-4">
       <input type="hidden" name="slot_count" value={slotCount} />
       {Array.from({ length: slotCount }, (_, i) => (
         <div key={i} className={i === index ? "contents" : "hidden"}>
@@ -254,6 +303,7 @@ export function IngestSourceForm({
             autoComplete="off"
             spellCheck={false}
             required
+            disabled={saving}
             className={inputClass}
           />
         </label>
@@ -299,10 +349,14 @@ export function IngestSourceForm({
           </select>
         </label>
       </fieldset>
-      <SubmitButton pendingLabel={t("verifying")} variant="secondary">
-        {t("save")}
-      </SubmitButton>
-    </Form>
+      <button
+        type="submit"
+        disabled={saving}
+        className={buttonClasses({ variant: "secondary" })}
+      >
+        {saving ? t("verifying") : t("save")}
+      </button>
+    </form>
   );
 }
 
