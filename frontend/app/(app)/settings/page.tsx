@@ -211,7 +211,7 @@ async function Settings() {
           </Card>
         ) : null}
 
-        <Card>
+        <Card className="h-full">
           <CardTitle>{t("sessionsTitle")}</CardTitle>
           <CardDescription>{t("sessionsDesc")}</CardDescription>
           <ul className="mt-5 divide-y divide-ink-700">
@@ -250,10 +250,9 @@ async function Settings() {
             </SubmitButton>
           </Form>
         </Card>
-      </div>
 
       {canManage ? (
-        <Card>
+        <Card className="h-full">
           <CardTitle>{t("dataTitle")}</CardTitle>
           <CardDescription>{t("dataDesc")}</CardDescription>
           {capabilities.storage ? (
@@ -305,6 +304,7 @@ async function Settings() {
           )}
         </Card>
       ) : null}
+      </div>
 
       {canManage ? (
         <Card className="border-danger-500/40">
