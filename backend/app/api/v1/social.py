@@ -96,10 +96,14 @@ async def social_oauth_callback(
     if error or not code or not state:
         q = urlencode({"social": "error", "reason": error or "missing_code"})
         return RedirectResponse(f"{base}/settings?{q}", status_code=302)
-    async with ctx.db.system_tx() as session:
-        account = await social_service.complete_oauth(
-            session, ctx.settings, code=code, state=state
-        )
+    try:
+        async with ctx.db.system_tx() as session:
+            account = await social_service.complete_oauth(
+                session, ctx.settings, code=code, state=state
+            )
+    except AppError as exc:
+        q = urlencode({"social": "error", "reason": exc.message})
+        return RedirectResponse(f"{base}/settings?{q}", status_code=302)
     q = urlencode(
         {"social": "connected", "platform": account.platform.value, "account": str(account.id)}
     )

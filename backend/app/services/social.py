@@ -354,22 +354,44 @@ async def complete_oauth(
                     "grant_type": "authorization_code",
                 },
             )
-            token_res.raise_for_status()
+            if token_res.status_code >= 400:
+                log.warning("youtube_token_exchange_failed", status=token_res.status_code)
+                raise AppError(
+                    "Google a refusé l'échange du code. Relancez la connexion YouTube.",
+                    code="oauth_exchange_failed",
+                    status_code=400,
+                )
             tokens = token_res.json()
+            # youtube.upload / youtube.readonly do not allow the Google userinfo API.
             me = await client.get(
-                "https://www.googleapis.com/oauth2/v2/userinfo",
+                "https://www.googleapis.com/youtube/v3/channels",
+                params={"part": "snippet", "mine": "true"},
                 headers={"Authorization": f"Bearer {tokens['access_token']}"},
             )
-            me.raise_for_status()
-            profile = me.json()
+            if me.status_code >= 400:
+                log.warning("youtube_channel_lookup_failed", status=me.status_code)
+                raise AppError(
+                    "YouTube n'a pas accepté ce compte. Relancez la connexion.",
+                    code="oauth_exchange_failed",
+                    status_code=400,
+                )
+            items = me.json().get("items") or []
+            if not items:
+                raise AppError(
+                    "Ce compte Google n'a pas de chaîne YouTube.",
+                    code="youtube_channel_missing",
+                    status_code=400,
+                )
+            channel = items[0]
+            snippet = channel.get("snippet") or {}
         return await upsert_account(
             session,
             settings,
             organization_id=organization_id,
             user_id=user_id,
             platform=platform,
-            external_account_id=str(profile.get("id") or profile.get("email") or uuid7()),
-            display_name=str(profile.get("name") or profile.get("email") or "YouTube"),
+            external_account_id=str(channel["id"]),
+            display_name=str(snippet.get("title") or "YouTube")[:200],
             access_token=tokens["access_token"],
             refresh_token=tokens.get("refresh_token"),
             scopes=YOUTUBE_SCOPES.split(),
