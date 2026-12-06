@@ -2,7 +2,7 @@
 
 import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
-import { useEffect, useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { saveIngestSourceAction } from "@/app/actions/ingest";
 import { LiveSlotPanel, LiveSlotTabs } from "@/components/app/live-slot-tabs";
@@ -68,7 +68,7 @@ export function DashboardLiveUrl({
   const [active, setActive] = useState(() =>
     Math.min(Math.max(0, activeSlot), Math.max(0, slots.length - 1)),
   );
-  const [pending, startTransition] = useTransition();
+  const [saving, setSaving] = useState(false);
   const multi = maxSlots > 1;
 
   useEffect(() => {
@@ -103,7 +103,7 @@ export function DashboardLiveUrl({
     onActiveSlotChange?.(next);
   }
 
-  function submit() {
+  async function submit() {
     const trimmed = values.map((value) => value.trim());
     for (let index = 0; index < slots.length; index += 1) {
       if (trimmed[index]!.length < 2) {
@@ -140,35 +140,55 @@ export function DashboardLiveUrl({
       data.set(`channel_${index}`, trimmed[index]!);
     });
 
-    startTransition(async () => {
+    const nextSlots = parsedSlots.map((parsed, slotIndex) => ({
+      mode: slots[slotIndex]?.mode ?? ("watch" as const),
+      platform: parsed!.platform,
+      channel: parsed!.channel,
+      stream_url: trimmed[slotIndex]!,
+      channel_error: "",
+      chat_error: "",
+    }));
+
+    setSaving(true);
+    try {
       const result = await saveIngestSourceAction(idleState, data);
       if (result.status === "error") {
         toast(result.message ?? t("liveNotFound"), "error");
         return;
       }
-      setEditing(trimmed.map(() => false));
-      try {
-        const response = await fetch("/api/live/watch-sync", {
-          method: "POST",
-          cache: "no-store",
-          credentials: "same-origin",
-        });
-        const payload = (await response.json().catch(() => null)) as {
-          live?: boolean | null;
-          message?: string;
-        } | null;
-        if (payload?.live === true) {
-          toast(payload.message || t("liveDetected"), "success");
-        } else if (payload?.live === false) {
-          toast(payload.message || t("urlSavedNoLive"), "success");
-        } else {
-          toast(result.message ?? t("liveSaved"), "success");
-        }
-      } catch {
-        toast(result.message ?? t("liveSaved"), "success");
+      // The saved URL must show immediately. Waiting for router.refresh() left
+      // the previous URL on screen, and kept "Vérification…" up on a new live.
+      setSlots(nextSlots);
+      setValues(nextSlots.map((slot) => slotUrl(slot)));
+      setEditing(nextSlots.map(() => false));
+      void confirmWatch(result.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function confirmWatch(fallback?: string) {
+    try {
+      const response = await fetch("/api/live/watch-sync", {
+        method: "POST",
+        cache: "no-store",
+        credentials: "same-origin",
+      });
+      const payload = (await response.json().catch(() => null)) as {
+        live?: boolean | null;
+        message?: string;
+      } | null;
+      if (payload?.live === true) {
+        toast(payload.message || t("liveDetected"), "success");
+      } else if (payload?.live === false) {
+        toast(payload.message || t("urlSavedNoLive"), "success");
+      } else {
+        toast(fallback ?? t("liveSaved"), "success");
       }
-      router.refresh();
-    });
+    } catch {
+      toast(fallback ?? t("liveSaved"), "success");
+    }
+    router.refresh();
   }
 
   const index = Math.min(active, Math.max(0, slots.length - 1));
@@ -250,7 +270,7 @@ export function DashboardLiveUrl({
                 placeholder={PLATFORM_PLACEHOLDERS.twitch}
                 autoComplete="off"
                 spellCheck={false}
-                disabled={pending}
+                disabled={saving}
                 aria-label={multi ? t("urlEyebrowSlot", { slot: index + 1 }) : t("urlEyebrow")}
                 className={cx(
                   "h-12 min-w-0 flex-1 rounded-xl border border-ink-600 bg-ink-950 px-3 text-2xl font-semibold tracking-tight text-ink-100",
@@ -263,7 +283,7 @@ export function DashboardLiveUrl({
                   <button
                     type="button"
                     className={buttonClasses({ variant: "ghost", size: "md" })}
-                    disabled={pending}
+                    disabled={saving}
                     onClick={() => {
                       setValues((current) =>
                         current.map((item, i) => (i === index ? savedUrl : item)),
@@ -279,9 +299,9 @@ export function DashboardLiveUrl({
                 <button
                   type="submit"
                   className={buttonClasses({ variant: "primary", size: "md" })}
-                  disabled={pending}
+                  disabled={saving}
                 >
-                  {pending ? t("verifying") : t("validate")}
+                  {saving ? t("verifying") : t("validate")}
                 </button>
               </div>
             </div>
