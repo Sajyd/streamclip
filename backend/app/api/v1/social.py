@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import uuid
 from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Query, status
-from fastapi.responses import RedirectResponse, Response
+import structlog
+from fastapi import APIRouter, Query, Request, status
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response
 
 from app.api.deps import Ctx, CurrentPrincipal
 from app.core import release
@@ -30,6 +33,43 @@ from app.services import social as social_service
 from app.tasks.queue import enqueue
 
 router = APIRouter(tags=["social"])
+log = structlog.get_logger(__name__)
+
+
+def _meta_signature_ok(secret: str, body: bytes, header: str) -> bool:
+    digest = hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    expected = f"sha256={digest}"
+    provided = (header or "").strip()
+    return bool(provided) and hmac.compare_digest(expected, provided)
+
+
+@router.get("/social/instagram/webhook")
+async def instagram_webhook_verify(
+    ctx: Ctx,
+    hub_mode: Annotated[str | None, Query(alias="hub.mode")] = None,
+    hub_verify_token: Annotated[str | None, Query(alias="hub.verify_token")] = None,
+    hub_challenge: Annotated[str | None, Query(alias="hub.challenge")] = None,
+) -> PlainTextResponse:
+    """Meta subscription handshake. The verify token is the secret created for this callback."""
+    expected = ctx.settings.social_instagram_webhook_verify_token
+    if expected is None or not hub_verify_token or hub_mode != "subscribe":
+        raise PermissionDeniedError("Vérification du webhook Instagram refusée.", code="webhook_forbidden")
+    if not hmac.compare_digest(hub_verify_token, expected.get_secret_value()):
+        raise PermissionDeniedError("Vérification du webhook Instagram refusée.", code="webhook_forbidden")
+    return PlainTextResponse(hub_challenge or "")
+
+
+@router.post("/social/instagram/webhook", response_model=Message)
+async def instagram_webhook(request: Request, ctx: Ctx) -> Message:
+    """Instagram / Meta event delivery. Signed with the Meta app secret."""
+    raw = await request.body()
+    app_secret = ctx.settings.social_meta_app_secret
+    if app_secret is None or not _meta_signature_ok(
+        app_secret.get_secret_value(), raw, request.headers.get("x-hub-signature-256", "")
+    ):
+        raise PermissionDeniedError("Signature du webhook Instagram invalide.", code="webhook_forbidden")
+    log.info("instagram_webhook_received", bytes=len(raw))
+    return Message(message="ok")
 
 
 def _account_out(item: social_service.SocialAccountRow) -> SocialAccountOut:

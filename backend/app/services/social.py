@@ -40,7 +40,10 @@ YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
 YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
 TIKTOK_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
 META_AUTH = "https://www.facebook.com/v21.0/dialog/oauth"
-META_SCOPES = "instagram_basic,instagram_content_publish,pages_show_list"
+META_SCOPES = (
+    "instagram_basic,instagram_content_publish,instagram_manage_comments,"
+    "instagram_manage_messages,ads_management,ads_read,pages_show_list"
+)
 
 
 @dataclass(frozen=True)

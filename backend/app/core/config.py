@@ -49,6 +49,11 @@ class Settings(BaseSettings):
     password_reset_response_floor_seconds: float = 1.0
     terms_version: str = "2026-11-16"
     registration_open: bool = True
+    # Sign-in with Google. Falls back to the YouTube OAuth client when unset,
+    # so one Google Cloud client can serve both (add the login redirect URI).
+    google_oauth_client_id: str | None = None
+    google_oauth_client_secret: SecretStr | None = None
+    google_oauth_redirect_url: str | None = None
     # Shared secret proving a request comes from our own web front-end (BFF),
     # which is then trusted to forward the end user's IP address.
     bff_shared_secret: SecretStr | None = None
@@ -76,6 +81,7 @@ class Settings(BaseSettings):
     social_tiktok_client_secret: SecretStr | None = None
     social_meta_app_id: str | None = None
     social_meta_app_secret: SecretStr | None = None
+    social_instagram_webhook_verify_token: SecretStr | None = None
 
     # --- Object storage (S3) ------------------------------------------------
     # Custom names: Vercel reserves the AWS_* variables for its own runtime.
@@ -211,6 +217,20 @@ class Settings(BaseSettings):
     def ingest_online(self) -> bool:
         """True when OBS has a stable edge RTMP URL to connect to."""
         return bool(self.edge_rtmp_url)
+
+    def google_oauth_credentials(self) -> tuple[str, str] | None:
+        client_id = (self.google_oauth_client_id or self.social_google_client_id or "").strip()
+        secret_obj = self.google_oauth_client_secret or self.social_google_client_secret
+        secret = secret_obj.get_secret_value().strip() if secret_obj else ""
+        if client_id and secret:
+            return client_id, secret
+        return None
+
+    def google_oauth_redirect_uri(self) -> str:
+        explicit = (self.google_oauth_redirect_url or "").strip()
+        if explicit:
+            return explicit
+        return f"{self.public_app_url.rstrip('/')}/auth/google/callback"
 
     def jwt_keyring(self) -> dict[str, str]:
         keyring: dict[str, str] = {}
