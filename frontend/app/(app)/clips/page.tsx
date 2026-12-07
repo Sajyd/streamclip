@@ -22,7 +22,7 @@ async function ClipsContent() {
   const platforms = social.items
     .filter((account) => account.status === "connected")
     .map((account) => account.platform);
-  return <ClipsLibrary clips={clips} timeZone={me.user.timezone} platforms={platforms} />;
+  return <ClipsLibrary initial={clips} timeZone={me.user.timezone} platforms={platforms} />;
 }
 
 async function ClipsLoadingFallback() {

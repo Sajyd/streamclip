@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useState } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import { publishClipAction } from "@/app/actions/clips";
@@ -31,9 +31,11 @@ function privacyLabel(
 export function TikTokPostForm({
   clipId,
   defaultTitle,
+  onDone,
 }: {
   clipId: string;
   defaultTitle: string;
+  onDone?: () => void;
 }) {
   const t = useTranslations("clipsUi");
   const [open, setOpen] = useState(false);
@@ -50,6 +52,13 @@ export function TikTokPostForm({
   const [brandContent, setBrandContent] = useState(false);
   const [state, formAction, pending] = useActionState(publishClipAction, idleState as FormState);
   useActionToast(state);
+  const reported = useRef(false);
+  useEffect(() => {
+    if (state.status === "success" && !reported.current) {
+      reported.current = true;
+      onDone?.();
+    }
+  }, [onDone, state.status]);
 
   useEffect(() => {
     if (!open) return;

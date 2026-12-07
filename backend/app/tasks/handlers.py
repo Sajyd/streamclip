@@ -112,6 +112,71 @@ async def delete_account(ctx: AppContext, task: ClaimedTask) -> None:
     )
 
 
+@task_handler("clip.auto_render")
+async def auto_render_highlight(ctx: AppContext, task: ClaimedTask) -> None:
+    """Default-style render for a highlight when auto-publish is armed."""
+    from app.core.errors import AppError
+    from app.models.enums import ClipStatus, MembershipRole, PlatformRole
+    from app.models.identity import Membership
+    from app.services.auth import Principal
+    from app.services.clip_render import start_highlight_render
+
+    highlight_id = _uuid(task, "highlight_id")
+    organization_id = _uuid(task, "organization_id")
+    async with ctx.db.system_tx() as session:
+        existing = (
+            await session.execute(
+                select(Clip)
+                .where(
+                    Clip.highlight_candidate_id == highlight_id,
+                    Clip.organization_id == organization_id,
+                    Clip.deleted_at.is_(None),
+                    Clip.status.in_(
+                        (ClipStatus.QUEUED, ClipStatus.RENDERING, ClipStatus.READY)
+                    ),
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if existing is not None:
+            return
+    async with ctx.db.system_tx() as session:
+        owner = (
+            await session.execute(
+                select(Membership)
+                .where(
+                    Membership.organization_id == organization_id,
+                    Membership.role == MembershipRole.OWNER,
+                )
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if owner is None:
+        log.info("auto_render_skipped", reason="no_owner", highlight_id=str(highlight_id))
+        return
+    principal = Principal(
+        user_id=owner.user_id,
+        organization_id=organization_id,
+        session_id=owner.id,
+        platform_role=PlatformRole.USER,
+        membership_role=MembershipRole.OWNER,
+        email_verified=True,
+    )
+    try:
+        started = await start_highlight_render(ctx, principal, highlight_id)
+    except AppError as exc:
+        if exc.status_code < 500:
+            log.info("auto_render_skipped", highlight_id=str(highlight_id), code=exc.code)
+            return
+        raise
+    log.info(
+        "auto_render_queued",
+        highlight_id=str(highlight_id),
+        clip_id=str(started.clip_id),
+        created=started.created,
+    )
+
+
 @task_handler("social.publish")
 async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
     """Upload a queued social publication to YouTube / TikTok / Instagram."""
@@ -187,6 +252,17 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                 raise social_upload.UploadManualRequired(
                     "Publication TikTok refusée : le formulaire de consentement est requis."
                 )
+            username = str(tiktok_options.get("creator_username") or "")
+            if tiktok_options.get("auto"):
+                creator = await social_upload.query_tiktok_creator(token)
+                if not creator.can_post or not creator.privacy_level_options:
+                    raise social_upload.UploadManualRequired(
+                        creator.block_reason
+                        or "TikTok n'autorise pas la publication automatique pour ce compte."
+                    )
+                if privacy not in creator.privacy_level_options:
+                    privacy = creator.privacy_level_options[0]
+                username = creator.username or username
             video_url = social_service.clip_pull_url(ctx.settings, storage_key)
             tiktok_post = social_upload.TikTokPost(
                 title=title,
@@ -197,7 +273,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                 brand_organic=bool(tiktok_options.get("brand_organic")),
                 brand_content=bool(tiktok_options.get("brand_content")),
                 video_url=video_url,
-                creator_username=str(tiktok_options.get("creator_username") or ""),
+                creator_username=username,
             )
         elif social_upload.platform_needs_bytes(platform):
             video_bytes = await ctx.storage.get_object(storage_key)

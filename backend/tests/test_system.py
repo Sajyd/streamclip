@@ -95,6 +95,24 @@ async def test_meta_describes_real_capabilities(client: httpx.AsyncClient) -> No
 # --- Scheduled maintenance -----------------------------------------------------
 
 
+async def test_drain_still_runs_when_publication_promote_fails(
+    client: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A social-schema error must not skip the watch poll or the task drain."""
+
+    async def broken(_session: object) -> list[object]:
+        raise RuntimeError("social_publications.post_options missing")
+
+    monkeypatch.setattr("app.services.social.promote_due_publications", broken)
+    response = await client.get(
+        f"{API}/internal/cron/drain",
+        headers={"Authorization": f"Bearer {CRON_SECRET}"},
+    )
+    assert response.status_code == 200
+    assert response.json()["status"] == "ok"
+    assert "tasks" in response.json()
+
+
 async def test_cron_endpoint_requires_its_secret(client: httpx.AsyncClient) -> None:
     url = f"{API}/internal/cron/maintenance"
     for headers in (

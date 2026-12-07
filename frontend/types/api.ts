@@ -47,6 +47,28 @@ export type Clip = {
   created_at: string;
   stream_session_id: string | null;
   error?: string | null;
+  preview_url?: string | null;
+  live_title?: string | null;
+  publications?: ClipPublication[];
+};
+
+export type ClipPublication = {
+  platform: string;
+  status: string;
+  external_url?: string | null;
+};
+
+export type ClipLive = {
+  id: string;
+  title: string;
+  started_at: string | null;
+};
+
+export type ClipLibrary = {
+  items: Clip[];
+  total: number;
+  next_offset: number | null;
+  lives: ClipLive[];
 };
 
 export type HighlightWord = {

@@ -259,6 +259,44 @@ async def _latest_clip(
     ).scalar_one_or_none()
 
 
+async def queue_auto_renders(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    highlight_ids: list[uuid.UUID],
+) -> None:
+    """Render new highlights with default style when any social platform is armed.
+
+    Paid orgs only: free clips carry the watermark and stay manual.
+    """
+    if not highlight_ids:
+        return
+    from app.services.entitlements import watermark_required
+    from app.tasks.queue import enqueue
+
+    if await watermark_required(session, organization_id):
+        return
+    settings_row = await session.get(OrganizationSettings, organization_id)
+    auto = {
+        str(item)
+        for item in ((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
+    }
+    if not auto.intersection({"youtube", "tiktok", "instagram"}):
+        return
+    for highlight_id in highlight_ids:
+        await enqueue(
+            session,
+            "clip.auto_render",
+            {
+                "highlight_id": str(highlight_id),
+                "organization_id": str(organization_id),
+            },
+            queue="default",
+            organization_id=organization_id,
+            idempotency_key=f"auto-render:{highlight_id}",
+        )
+
+
 async def start_highlight_render(
     ctx: AppContext,
     principal: Principal,

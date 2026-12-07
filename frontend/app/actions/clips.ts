@@ -1,11 +1,11 @@
 "use server";
 
 import { getTranslations } from "next-intl/server";
-import { refresh } from "next/cache";
 
 import { api } from "@/lib/api";
 import { failure, success, type FormState } from "@/lib/form-state";
 import { authorized } from "@/lib/mutations";
+import type { ClipLibrary } from "@/types/api";
 
 export type DownloadState = FormState & { url?: string };
 
@@ -83,6 +83,35 @@ export async function publishClipAction(
   if (!result.ok) {
     return failure(result.error);
   }
-  refresh();
   return success(result.data.message || t("publishStarted"));
+}
+
+export type ClipQuery = {
+  q?: string;
+  live?: string;
+  dateFrom?: string;
+  dateTo?: string;
+  offset?: number;
+  limit?: number;
+};
+
+export async function loadClipsPage(query: ClipQuery = {}): Promise<ClipLibrary> {
+  const params = new URLSearchParams();
+  if (query.q) params.set("q", query.q);
+  if (query.live) params.set("live", query.live);
+  if (query.dateFrom) params.set("date_from", query.dateFrom);
+  if (query.dateTo) params.set("date_to", query.dateTo);
+  params.set("limit", String(query.limit ?? 12));
+  params.set("offset", String(query.offset ?? 0));
+  const empty: ClipLibrary = { items: [], total: 0, next_offset: null, lives: [] };
+  const result = await authorized((token) =>
+    api<ClipLibrary>(`/clips?${params.toString()}`, { token }),
+  );
+  if (!result.ok) return empty;
+  return {
+    items: result.data.items ?? [],
+    total: result.data.total ?? result.data.items?.length ?? 0,
+    next_offset: result.data.next_offset ?? null,
+    lives: result.data.lives ?? [],
+  };
 }

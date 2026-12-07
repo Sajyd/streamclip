@@ -1,12 +1,13 @@
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
-import { useRouter } from "next/navigation";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import {
   clipDownloadUrlAction,
+  loadClipsPage,
   publishClipAction,
+  type ClipQuery,
   type DownloadState,
 } from "@/app/actions/clips";
 import { TikTokPostForm } from "@/components/app/tiktok-post-form";
@@ -15,7 +16,7 @@ import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primiti
 import { toast, useActionToast } from "@/components/ui/toast";
 import { idleState, type FormState } from "@/lib/form-state";
 import { cx, formatDateTime } from "@/lib/format";
-import type { Clip } from "@/types/api";
+import type { Clip, ClipLibrary, ClipPublication } from "@/types/api";
 
 const CATEGORY_IDS = [
   "funny_story",
@@ -62,10 +63,60 @@ function statusLabel(status: string, t: (key: string) => string): string {
   return status;
 }
 
-function PublishButton({ clipId, platform }: { clipId: string; platform: string }) {
+function publicationTone(status: string): "ok" | "brand" | "danger" | "warn" {
+  if (status === "published") return "ok";
+  if (status === "failed" || status === "manual_required" || status === "canceled") return "danger";
+  if (status === "scheduled") return "warn";
+  return "brand";
+}
+
+function PublicationPills({ items }: { items: ClipPublication[] }) {
+  const t = useTranslations("clipsUi");
+  if (items.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {items.map((item) => {
+        const label = PLATFORM_LABELS[item.platform] ?? item.platform;
+        const text =
+          item.status === "published"
+            ? t("publishedOn", { platform: label })
+            : item.status === "failed" || item.status === "manual_required"
+              ? t("publishFailed", { platform: label })
+              : t("publishingOn", { platform: label });
+        const pill = (
+          <Badge tone={publicationTone(item.status)}>{text}</Badge>
+        );
+        return item.external_url && item.status === "published" ? (
+          <a key={item.platform} href={item.external_url} target="_blank" rel="noreferrer">
+            {pill}
+          </a>
+        ) : (
+          <span key={item.platform}>{pill}</span>
+        );
+      })}
+    </div>
+  );
+}
+
+function PublishButton({
+  clipId,
+  platform,
+  onDone,
+}: {
+  clipId: string;
+  platform: string;
+  onDone: () => void;
+}) {
   const t = useTranslations("clipsUi");
   const [state, formAction, pending] = useActionState(publishClipAction, idleState as FormState);
   useActionToast(state);
+  const seen = useRef(false);
+  useEffect(() => {
+    if (state.status === "success" && !seen.current) {
+      seen.current = true;
+      onDone();
+    }
+  }, [onDone, state.status]);
   return (
     <form action={formAction}>
       <input type="hidden" name="clip_id" value={clipId} />
@@ -115,28 +166,86 @@ function DownloadButton({ clip }: { clip: Clip }) {
   );
 }
 
+const PAGE = 12;
+
 export function ClipsLibrary({
-  clips,
+  initial,
   timeZone,
   platforms = [],
 }: {
-  clips: Clip[];
+  initial: ClipLibrary;
   timeZone: string;
   platforms?: string[];
 }) {
   const t = useTranslations("clipsUi");
-  const router = useRouter();
+  const [items, setItems] = useState(initial.items);
+  const [total, setTotal] = useState(initial.total);
+  const [nextOffset, setNextOffset] = useState(initial.next_offset);
+  const [lives, setLives] = useState(initial.lives);
+  const [q, setQ] = useState("");
+  const [live, setLive] = useState("");
+  const [dateFrom, setDateFrom] = useState("");
+  const [dateTo, setDateTo] = useState("");
+  const [loading, setLoading] = useState(false);
+  const sentinel = useRef<HTMLDivElement | null>(null);
   const reportedFailures = useRef(new Set<string>());
   const reportedReady = useRef(new Set<string>());
   const knownStatuses = useRef<Map<string, string> | null>(null);
-  const rendering = clips.some((clip) => clip.status === "queued" || clip.status === "rendering");
+  const rendering = items.some(
+    (clip) =>
+      clip.status === "queued" ||
+      clip.status === "rendering" ||
+      (clip.publications ?? []).some((item) =>
+        ["queued", "uploading", "processing", "scheduled"].includes(item.status),
+      ),
+  );
+
+  function currentQuery(offset = 0): ClipQuery {
+    return {
+      q: q.trim() || undefined,
+      live: live || undefined,
+      dateFrom: dateFrom || undefined,
+      dateTo: dateTo || undefined,
+      offset,
+      limit: PAGE,
+    };
+  }
+
+  async function reload() {
+    setLoading(true);
+    try {
+      const page = await loadClipsPage(currentQuery(0));
+      setItems(page.items);
+      setTotal(page.total);
+      setNextOffset(page.next_offset);
+      if (page.lives.length > 0) setLives(page.lives);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function loadMore() {
+    if (loading || nextOffset == null) return;
+    setLoading(true);
+    try {
+      const page = await loadClipsPage({ ...currentQuery(0), offset: nextOffset });
+      setItems((current) => {
+        const seen = new Set(current.map((clip) => clip.id));
+        return [...current, ...page.items.filter((clip) => !seen.has(clip.id))];
+      });
+      setTotal(page.total);
+      setNextOffset(page.next_offset);
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
     if (knownStatuses.current === null) {
-      knownStatuses.current = new Map(clips.map((clip) => [clip.id, clip.status]));
+      knownStatuses.current = new Map(items.map((clip) => [clip.id, clip.status]));
       return;
     }
-    for (const clip of clips) {
+    for (const clip of items) {
       const previous = knownStatuses.current.get(clip.id);
       knownStatuses.current.set(clip.id, clip.status);
       if (clip.status === "ready" && previous && previous !== "ready") {
@@ -150,13 +259,29 @@ export function ClipsLibrary({
       reportedFailures.current.add(key);
       toast(`${clip.title} : ${clip.error}`, "error");
     }
-  }, [clips, t]);
+  }, [items, t]);
+
+  useEffect(() => {
+    const node = sentinel.current;
+    if (!node || nextOffset == null) return;
+    const observer = new IntersectionObserver((entries) => {
+      if (entries.some((entry) => entry.isIntersecting)) {
+        void loadMore();
+      }
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+    // loadMore closes over the current offset and filters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nextOffset, q, live, dateFrom, dateTo, loading]);
 
   useEffect(() => {
     if (!rendering) return;
-    const timer = window.setInterval(() => router.refresh(), 8000);
+    const timer = window.setInterval(() => {
+      void reload();
+    }, 8000);
     return () => window.clearInterval(timer);
-  }, [rendering, router]);
+  }, [rendering]);
 
   return (
     <Card>
@@ -168,12 +293,56 @@ export function ClipsLibrary({
           <CardTitle className="mt-2">{t("libraryTitle")}</CardTitle>
           <CardDescription>{t("libraryDesc")}</CardDescription>
         </div>
-        <Badge tone={clips.length > 0 ? "brand" : "neutral"}>
-          {t("clipCount", { count: clips.length })}
+        <Badge tone={total > 0 ? "brand" : "neutral"}>
+          {t("clipCount", { count: total })}
         </Badge>
       </div>
 
-      {clips.length === 0 ? (
+      <form
+        className="mt-5 grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void reload();
+        }}
+      >
+        <input
+          value={q}
+          onChange={(event) => setQ(event.target.value)}
+          placeholder={t("searchPlaceholder")}
+          className="h-11 rounded-xl border border-white/10 bg-ink-950 px-3 text-sm text-white placeholder:text-ink-500 focus:border-brand-400 focus:outline-none"
+        />
+        <select
+          value={live}
+          onChange={(event) => setLive(event.target.value)}
+          className="h-11 rounded-xl border border-white/10 bg-ink-950 px-3 text-sm text-white focus:border-brand-400 focus:outline-none"
+        >
+          <option value="">{t("allLives")}</option>
+          {lives.map((item) => (
+            <option key={item.id} value={item.id}>
+              {item.title}
+            </option>
+          ))}
+        </select>
+        <input
+          type="date"
+          value={dateFrom}
+          onChange={(event) => setDateFrom(event.target.value)}
+          aria-label={t("dateFrom")}
+          className="h-11 rounded-xl border border-white/10 bg-ink-950 px-3 text-sm text-white focus:border-brand-400 focus:outline-none"
+        />
+        <input
+          type="date"
+          value={dateTo}
+          onChange={(event) => setDateTo(event.target.value)}
+          aria-label={t("dateTo")}
+          className="h-11 rounded-xl border border-white/10 bg-ink-950 px-3 text-sm text-white focus:border-brand-400 focus:outline-none"
+        />
+        <button type="submit" className={buttonClasses({ variant: "secondary", size: "sm", className: "sm:col-span-2 lg:col-span-4 w-fit" })}>
+          {loading ? t("searching") : t("search")}
+        </button>
+      </form>
+
+      {items.length === 0 ? (
         <div className="mt-6 rounded-2xl border border-dashed border-white/10 bg-ink-950/50 px-5 py-8 text-center">
           <p className="text-sm font-medium text-white">{t("emptyTitle")}</p>
           <p className="mx-auto mt-2 max-w-md text-sm leading-relaxed text-ink-400">
@@ -181,56 +350,96 @@ export function ClipsLibrary({
           </p>
         </div>
       ) : (
-        <ul className="mt-6 divide-y divide-white/5">
-          {clips.map((clip) => (
+        <ul className="mt-6 space-y-4">
+          {items.map((clip) => (
             <li
               key={clip.id}
-              className="flex flex-wrap items-center justify-between gap-4 py-4 first:pt-2"
+              className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4 sm:flex-row"
             >
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="truncate font-medium text-white">{clip.title}</p>
-                  <Badge
-                    tone={
-                      clip.status === "ready" ? "ok" : clip.status === "failed" ? "danger" : "brand"
-                    }
-                  >
-                    {statusLabel(clip.status, t)}
-                  </Badge>
-                </div>
-                <p className="mt-1 text-sm text-ink-400">
-                  {categoryLabel(clip.category, t)}
-                  {" · "}
-                  {formatDuration(clip.duration_ms)}
-                  {" · "}
-                  {formatDateTime(clip.created_at, timeZone)}
-                </p>
-                {clip.description ? (
-                  <p className={cx("mt-1 line-clamp-2 text-sm text-ink-300")}>{clip.description}</p>
-                ) : null}
+              <div className="mx-auto w-full max-w-[220px] shrink-0 overflow-hidden rounded-xl bg-black sm:mx-0">
+                {clip.preview_url ? (
+                  <video
+                    src={clip.preview_url}
+                    controls
+                    playsInline
+                    preload="metadata"
+                    className="aspect-[9/16] w-full bg-black"
+                  />
+                ) : (
+                  <div className="flex aspect-[9/16] items-center justify-center px-3 text-center text-xs text-ink-500">
+                    {clip.status === "ready" ? t("fileSoon") : t("preparing")}
+                  </div>
+                )}
               </div>
-              <div className="flex shrink-0 flex-col items-end gap-2">
-                <DownloadButton clip={clip} />
-                {clip.download_available && platforms.includes("tiktok") ? (
-                  <TikTokPostForm clipId={clip.id} defaultTitle={clip.title} />
-                ) : null}
-                {clip.download_available && platforms.length > 0
-                  ? platforms
-                      .filter((platform) => platform !== "tiktok")
-                      .map((platform) => (
-                        <PublishButton key={platform} clipId={clip.id} platform={platform} />
-                      ))
-                  : null}
-                {clip.download_available && platforms.length === 0 ? (
-                  <p className="max-w-48 text-right text-xs text-ink-500">
-                    {t("connectToPublish")}
+              <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p className="truncate font-medium text-white">{clip.title}</p>
+                    <Badge
+                      tone={
+                        clip.status === "ready"
+                          ? "ok"
+                          : clip.status === "failed"
+                            ? "danger"
+                            : "brand"
+                      }
+                    >
+                      {statusLabel(clip.status, t)}
+                    </Badge>
+                  </div>
+                  <p className="mt-1 text-sm text-ink-400">
+                    {categoryLabel(clip.category, t)}
+                    {" · "}
+                    {formatDuration(clip.duration_ms)}
+                    {" · "}
+                    {formatDateTime(clip.created_at, timeZone)}
+                    {clip.live_title ? ` · ${clip.live_title}` : ""}
                   </p>
-                ) : null}
+                  <PublicationPills items={clip.publications ?? []} />
+                  {clip.description ? (
+                    <p className={cx("mt-1 line-clamp-2 text-sm text-ink-300")}>{clip.description}</p>
+                  ) : null}
+                </div>
+                <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
+                  <DownloadButton clip={clip} />
+                  {clip.download_available && platforms.includes("tiktok") ? (
+                    <TikTokPostForm
+                      clipId={clip.id}
+                      defaultTitle={clip.title}
+                      onDone={() => {
+                        void reload();
+                      }}
+                    />
+                  ) : null}
+                  {clip.download_available && platforms.length > 0
+                    ? platforms
+                        .filter((platform) => platform !== "tiktok")
+                        .map((platform) => (
+                          <PublishButton
+                            key={platform}
+                            clipId={clip.id}
+                            platform={platform}
+                            onDone={() => {
+                              void reload();
+                            }}
+                          />
+                        ))
+                    : null}
+                  {clip.download_available && platforms.length === 0 ? (
+                    <p className="max-w-48 text-right text-xs text-ink-500">
+                      {t("connectToPublish")}
+                    </p>
+                  ) : null}
+                </div>
               </div>
             </li>
           ))}
         </ul>
       )}
+      <div ref={sentinel} className="h-8" />
+      {loading && items.length > 0 ? (
+        <p className="text-center text-xs text-ink-500">{t("loadingMore")}</p>
+      ) : null}
     </Card>
   );
 }

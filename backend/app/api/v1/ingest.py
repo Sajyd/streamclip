@@ -868,11 +868,13 @@ async def mediamtx_auth(body: IngestAuthHookRequest, request: Request, ctx: Ctx)
                     "Cette instance n'appartient pas à ce compte.",
                     code="direct_ingest_required",
                 )
-        await ingest_nodes.cancel_idle_termination(
-            session,
-            organization_id=key.organization_id,
-            node_id=node.id if node is not None else None,
-        )
+        if node is not None:
+            # Only this publisher's spot. node_id=None cancels every live.
+            await ingest_nodes.cancel_idle_termination(
+                session,
+                organization_id=key.organization_id,
+                node_id=node.id,
+            )
         await ingest_nodes.touch_heartbeat(session, node)
         from app.services.ingest_slots import slot_from_path
 
@@ -1226,9 +1228,13 @@ async def mediamtx_event(
                 session, stream, reason=StreamEndReason.PUBLISHER_ENDED
             )
             if stream.status not in ingest_service.OPEN_SESSION_STATUSES:
+                from app.services.ingest_slots import slot_from_path
+
                 kicks.extend(
                     await ingest_nodes.schedule_idle_termination(
-                        session, organization_id=key.organization_id
+                        session,
+                        organization_id=key.organization_id,
+                        slot=slot_from_path(body.path),
                     )
                 )
             await enqueue(
@@ -1277,11 +1283,13 @@ async def mediamtx_event(
                     ingest_service.clear_reconnect_attempts(stream)
                     stream.last_media_at = datetime.now(UTC)
                     await session.flush()
-                    await ingest_nodes.cancel_idle_termination(
-                        session,
-                        organization_id=key.organization_id,
-                        node_id=node.id if node is not None else stream.ingest_node_id,
-                    )
+                    keep_id = node.id if node is not None else stream.ingest_node_id
+                    if keep_id is not None:
+                        await ingest_nodes.cancel_idle_termination(
+                            session,
+                            organization_id=key.organization_id,
+                            node_id=keep_id,
+                        )
         elif event in ("processed", "tick"):
             # The segment loop emits this when ffmpeg stalls — including after
             # OBS has gone. It is not proof of a publisher, so it must not
@@ -1289,21 +1297,27 @@ async def mediamtx_event(
             # "En direct" up forever and blocked the stale closer).
             pass
         elif event in ("lost", "signal_lost"):
+            from app.services.ingest_slots import slot_from_path
+
             await ingest_service.close_session(session, stream, reason=StreamEndReason.SIGNAL_LOST)
             kicks.extend(
                 await ingest_nodes.schedule_idle_termination(
-                    session, organization_id=key.organization_id
+                    session,
+                    organization_id=key.organization_id,
+                    slot=slot_from_path(body.path),
                 )
             )
         elif event in ("publisher_ready", "start"):
             await ingest_service.resume_session(session, stream)
             stream.last_media_at = datetime.now(UTC)
             await session.flush()
-            await ingest_nodes.cancel_idle_termination(
-                session,
-                organization_id=key.organization_id,
-                node_id=node.id if node is not None else stream.ingest_node_id,
-            )
+            keep_id = node.id if node is not None else stream.ingest_node_id
+            if keep_id is not None:
+                await ingest_nodes.cancel_idle_termination(
+                    session,
+                    organization_id=key.organization_id,
+                    node_id=keep_id,
+                )
         _pipeline_audit(
             session,
             f"ingest.event.{event}",
@@ -1413,9 +1427,13 @@ async def segment_gate(
                 if stream is None:
                     result = SegmentGateOut(stop=True, record_seconds=0)
                 else:
-                    await ingest_nodes.cancel_idle_termination(
-                        session, organization_id=key.organization_id
-                    )
+                    keep = node.id if node is not None else stream.ingest_node_id
+                    if keep is not None:
+                        await ingest_nodes.cancel_idle_termination(
+                            session,
+                            organization_id=key.organization_id,
+                            node_id=keep,
+                        )
                     # Watch/VOD can buffer several minutes before the first
                     # 5‑min cut. Without a liveness touch here, close_stale_sessions
                     # (12 min) ends the live while the recorder is still waiting,
@@ -1655,7 +1673,7 @@ async def segment_analysis_persist(
             analysis_log["dropped_below_min_score"] = dropped_score
         if dropped_quota:
             analysis_log["dropped_past_quota"] = dropped_quota
-        await persist_segment_analysis(
+        saved = await persist_segment_analysis(
             session,
             stream=stream,
             sequence=sequence,
@@ -1669,7 +1687,17 @@ async def segment_analysis_persist(
             provider=body.provider or "onbox",
             diagnostics=analysis_log,
         )
-        if stream.status in (StreamSessionStatus.LIVE, StreamSessionStatus.PENDING):
+        from app.services.clip_render import queue_auto_renders
+
+        await queue_auto_renders(
+            session,
+            organization_id=stream.organization_id,
+            highlight_ids=saved.highlight_ids,
+        )
+        if (
+            stream.status in (StreamSessionStatus.LIVE, StreamSessionStatus.PENDING)
+            and stream.ingest_node_id is not None
+        ):
             await ingest_nodes.cancel_idle_termination(
                 session,
                 organization_id=stream.organization_id,

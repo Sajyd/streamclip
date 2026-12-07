@@ -210,6 +210,18 @@ class MeResponse(ApiModel):
     onboarding: OnboardingOut
 
 
+class ClipPublicationOut(ApiModel):
+    platform: str
+    status: str
+    external_url: str | None = None
+
+
+class ClipLiveOut(ApiModel):
+    id: uuid.UUID
+    title: str
+    started_at: datetime | None = None
+
+
 class ClipOut(ApiModel):
     id: uuid.UUID
     title: str
@@ -226,10 +238,16 @@ class ClipOut(ApiModel):
     created_at: datetime
     stream_session_id: uuid.UUID | None
     error: str | None = None
+    preview_url: str | None = None
+    live_title: str | None = None
+    publications: list[ClipPublicationOut] = []
 
 
 class ClipList(ApiModel):
     items: list[ClipOut]
+    total: int = 0
+    next_offset: int | None = None
+    lives: list[ClipLiveOut] = []
 
 
 class HighlightOut(ApiModel):

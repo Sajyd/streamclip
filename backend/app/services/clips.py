@@ -7,13 +7,14 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.context import AppContext
 from app.core.errors import NotFoundError, ServiceUnavailableError
-from app.models.clips import Clip, ClipVersion, StorageAsset
+from app.models.clips import Clip, ClipVersion, SocialPublication, StorageAsset
 from app.models.enums import AssetStatus, ClipStatus, ClipVersionStatus
+from app.models.media import StreamSession
 from app.services.auth import Principal
 
 
@@ -34,21 +35,79 @@ class ClipRow:
     created_at: datetime
     stream_session_id: uuid.UUID | None
     error: str | None = None
+    preview_key: str | None = None
+    live_title: str | None = None
+    publications: tuple[tuple[str, str, str | None], ...] = ()
+
+
+@dataclass(frozen=True)
+class ClipLiveOption:
+    id: uuid.UUID
+    title: str
+    started_at: datetime | None
 
 
 async def list_clips(
-    session: AsyncSession, organization_id: uuid.UUID, *, limit: int = 50
-) -> list[ClipRow]:
+    session: AsyncSession,
+    organization_id: uuid.UUID,
+    *,
+    q: str | None = None,
+    stream_session_id: uuid.UUID | None = None,
+    created_from: datetime | None = None,
+    created_to: datetime | None = None,
+    limit: int = 12,
+    offset: int = 0,
+) -> tuple[list[ClipRow], int, list[ClipLiveOption]]:
+    limit = max(1, min(limit, 24))
+    offset = max(0, offset)
+    filters = [Clip.organization_id == organization_id, Clip.deleted_at.is_(None)]
+    needle = (q or "").strip()
+    if needle:
+        filters.append(Clip.title.ilike(f"%{needle.replace('%', '').replace('_', '')}%"))
+    if stream_session_id is not None:
+        filters.append(Clip.stream_session_id == stream_session_id)
+    if created_from is not None:
+        filters.append(Clip.created_at >= created_from)
+    if created_to is not None:
+        filters.append(Clip.created_at < created_to)
+    total = int(
+        (
+            await session.execute(select(func.count()).select_from(Clip).where(*filters))
+        ).scalar_one()
+    )
     clips = (
         await session.execute(
             select(Clip)
-            .where(Clip.organization_id == organization_id, Clip.deleted_at.is_(None))
+            .where(*filters)
             .order_by(Clip.created_at.desc())
+            .offset(offset)
             .limit(limit)
         )
     ).scalars().all()
+    live_rows = (
+        await session.execute(
+            select(StreamSession)
+            .join(Clip, Clip.stream_session_id == StreamSession.id)
+            .where(Clip.organization_id == organization_id, Clip.deleted_at.is_(None))
+            .order_by(StreamSession.started_at.desc().nulls_last())
+            .limit(100)
+        )
+    ).scalars().unique().all()
+    seen_lives: set[uuid.UUID] = set()
+    live_options: list[ClipLiveOption] = []
+    for row in live_rows:
+        if row.id in seen_lives:
+            continue
+        seen_lives.add(row.id)
+        live_options.append(
+            ClipLiveOption(
+                id=row.id,
+                title=(row.title or "").strip() or "Live",
+                started_at=row.started_at,
+            )
+        )
     if not clips:
-        return []
+        return [], total, live_options
 
     version_ids = [c.current_version_id for c in clips if c.current_version_id]
     versions: dict[uuid.UUID, ClipVersion] = {}
@@ -70,6 +129,30 @@ async def list_clips(
             await session.execute(select(StorageAsset).where(StorageAsset.id.in_(asset_ids)))
         ).scalars():
             assets[asset.id] = asset
+
+    session_ids = [clip.stream_session_id for clip in clips if clip.stream_session_id]
+    live_titles: dict[uuid.UUID, str] = {}
+    if session_ids:
+        for row in (
+            await session.execute(
+                select(StreamSession.id, StreamSession.title).where(StreamSession.id.in_(session_ids))
+            )
+        ).all():
+            live_titles[row.id] = (row.title or "").strip() or "Live"
+    publications: dict[uuid.UUID, list[tuple[str, str, str | None]]] = {}
+    for pub in (
+        await session.execute(
+            select(SocialPublication)
+            .where(SocialPublication.clip_id.in_([clip.id for clip in clips]))
+            .order_by(SocialPublication.created_at.desc())
+        )
+    ).scalars():
+        if pub.clip_id is None:
+            continue
+        bucket = publications.setdefault(pub.clip_id, [])
+        if any(item[0] == pub.platform.value for item in bucket):
+            continue
+        bucket.append((pub.platform.value, pub.status.value, pub.external_url))
 
     rows: list[ClipRow] = []
     for clip in clips:
@@ -107,9 +190,12 @@ async def list_clips(
                     if version is not None and clip.status is ClipStatus.FAILED
                     else None
                 ),
+                preview_key=video.key if download_available and video is not None else None,
+                live_title=live_titles.get(clip.stream_session_id) if clip.stream_session_id else None,
+                publications=tuple(publications.get(clip.id, [])),
             )
         )
-    return rows
+    return rows, total, live_options
 
 
 async def download_url(ctx: AppContext, principal: Principal, clip_id: uuid.UUID) -> str:

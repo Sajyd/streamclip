@@ -130,9 +130,11 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
     """
     now = datetime.now(UTC)
     watch_bucket = now.strftime("%Y%m%d%H") + f"{now.minute // 5:02d}"
+    # Commit the watch ping before social work. A publication query must not
+    # roll back the poll or skip the drain — that left multi-live ensure tasks
+    # queued while the dashboard already saw a channel on air.
     async with ctx.db.system_tx() as session:
         from app.services import asr_spot
-        from app.services import social as social_service
 
         await asr_spot.reconcile(session, ctx.settings)
         await enqueue(
@@ -142,16 +144,22 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
             queue="ingest",
             idempotency_key=f"poll-watch:{watch_bucket}",
         )
-        due_pubs = await social_service.promote_due_publications(session)
-        for pub in due_pubs:
-            await enqueue(
-                session,
-                "social.publish",
-                {"publication_id": str(pub.id)},
-                queue="social",
-                organization_id=pub.organization_id,
-                idempotency_key=pub.idempotency_key,
-            )
+    try:
+        async with ctx.db.system_tx() as session:
+            from app.services import social as social_service
+
+            due_pubs = await social_service.promote_due_publications(session)
+            for pub in due_pubs:
+                await enqueue(
+                    session,
+                    "social.publish",
+                    {"publication_id": str(pub.id)},
+                    queue="social",
+                    organization_id=pub.organization_id,
+                    idempotency_key=pub.idempotency_key,
+                )
+    except Exception:
+        log.exception("cron_promote_publications_failed")
     summary = await run_due_tasks(
         ctx,
         worker=f"drain-{getattr(request.state, 'request_id', 'unknown')}",

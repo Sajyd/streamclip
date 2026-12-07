@@ -10,6 +10,7 @@ import type {
   AuthSession,
   BillingOverview,
   Clip,
+  ClipLibrary,
   DataExport,
   Highlight,
   HighlightList,
@@ -176,8 +177,14 @@ export async function getOnboarding(token: string, next: string): Promise<Onboar
   return unwrap(await api<Onboarding>("/onboarding", { token }), next);
 }
 
-export async function getClips(token: string, next: string): Promise<Clip[]> {
-  return unwrap(await api<{ items: Clip[] }>("/clips", { token }), next).items;
+export async function getClips(token: string, next: string): Promise<ClipLibrary> {
+  const data = await unwrap(await api<ClipLibrary>("/clips?limit=12", { token }), next);
+  return {
+    items: data.items ?? [],
+    total: data.total ?? data.items?.length ?? 0,
+    next_offset: data.next_offset ?? null,
+    lives: data.lives ?? [],
+  };
 }
 
 export type HighlightsQuery = {

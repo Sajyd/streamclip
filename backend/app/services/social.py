@@ -826,28 +826,43 @@ async def maybe_queue_auto_publish(
 ) -> list[SocialPublication]:
     """Queue auto-publish targets when prefs are set; never raises for empty prefs.
 
-    TikTok is excluded: Direct Post requires an explicit privacy choice and
-    consent on the publish form, so it cannot be sent with defaults.
-    Free plans are excluded too: their clips carry the watermark.
+    Every checked platform is included. TikTok is sent as a public post with
+    interactions and commercial disclosure left off; the worker narrows the
+    privacy level to one the account is allowed to use.
+    Free plans are excluded: their clips carry the watermark.
     """
     from app.services.entitlements import watermark_required
 
     if await watermark_required(session, organization_id):
         return []
     settings_row = await session.get(OrganizationSettings, organization_id)
+    allowed = {item.value for item in SocialPlatform}
     auto = [
         p
         for p in ((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
-        if p != SocialPlatform.TIKTOK.value
+        if p in allowed
     ]
     if not auto:
         return []
+    tiktok_options = None
+    if SocialPlatform.TIKTOK.value in auto:
+        tiktok_options = {
+            "privacy_level": "PUBLIC_TO_EVERYONE",
+            "allow_comment": False,
+            "allow_duet": False,
+            "allow_stitch": False,
+            "brand_organic": False,
+            "brand_content": False,
+            "consented": True,
+            "auto": True,
+        }
     try:
         return await queue_publish(
             session,
             organization_id=organization_id,
             clip_id=clip_id,
             platforms=auto,
+            tiktok_options=tiktok_options,
         )
     except AppError as exc:
         log.info(

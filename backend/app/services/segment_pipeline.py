@@ -63,6 +63,7 @@ class SegmentResult:
     moments: list[dict[str, Any]]
     frames: int
     transcript_chars: int
+    highlight_ids: list[uuid.UUID]
 
 
 def live_segment_key(session_id: uuid.UUID, sequence: int) -> str:
@@ -221,10 +222,12 @@ async def persist_segment_analysis(
     for row in prior:
         row.status = CandidateStatus.SUPERSEDED
 
+    highlight_ids: list[uuid.UUID] = []
     for moment in moments:
         abs_start = start_ms + moment.start_ms
         abs_end = start_ms + moment.end_ms
         highlight_id = uuid7()
+        highlight_ids.append(highlight_id)
         session.add(
             HighlightCandidate(
                 id=highlight_id,
@@ -295,6 +298,7 @@ async def persist_segment_analysis(
         moments=moments_to_json(moments),
         frames=frames,
         transcript_chars=len(transcript_text),
+        highlight_ids=highlight_ids,
     )
 
 

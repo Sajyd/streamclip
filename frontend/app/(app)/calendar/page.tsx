@@ -60,7 +60,7 @@ async function Calendar() {
 
       {tiktokConnected ? (
         <TikTokCalendarPost
-          clips={clips.map((clip) => ({
+          clips={clips.items.map((clip) => ({
             id: clip.id,
             title: clip.title,
             download_available: clip.download_available,
