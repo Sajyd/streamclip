@@ -427,11 +427,6 @@ export function ClipsLibrary({
                       {tiktokOpenId === clip.id ? t("tiktokClose") : t("tiktokPost")}
                     </button>
                   ) : null}
-                  {clip.download_available && platforms.length === 0 ? (
-                    <p className="max-w-48 text-right text-xs text-ink-500">
-                      {t("connectToPublish")}
-                    </p>
-                  ) : null}
                 </div>
               </div>
               </div>

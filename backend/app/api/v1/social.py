@@ -285,6 +285,15 @@ async def publish_clip(
                 idempotency_key=pub.idempotency_key,
                 run_at=run_at,
             )
+    if not pubs and body.platforms and "tiktok" in body.platforms:
+        return SocialPublishResult(
+            queued=0,
+            publication_ids=[],
+            message=(
+                "TikTok peut mettre quelques minutes à traiter la vidéo "
+                "avant qu'elle apparaisse sur le profil."
+            ),
+        )
     scheduled_count = sum(1 for p in pubs if p.status.value == "scheduled")
     queued_count = len(pubs) - scheduled_count
     if scheduled_count and not queued_count:
