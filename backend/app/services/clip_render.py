@@ -276,6 +276,21 @@ async def queue_auto_renders(
 
     if await watermark_required(session, organization_id):
         return
+    from app.models.clips import SocialAccount
+    from app.models.enums import SocialAccountStatus, SocialPlatform
+    from app.services.social import _enable_tiktok_auto
+
+    tiktok = (
+        await session.execute(
+            select(SocialAccount).where(
+                SocialAccount.organization_id == organization_id,
+                SocialAccount.platform == SocialPlatform.TIKTOK,
+                SocialAccount.status == SocialAccountStatus.CONNECTED,
+            )
+        )
+    ).scalars().first()
+    if tiktok is not None:
+        await _enable_tiktok_auto(session, organization_id)
     settings_row = await session.get(OrganizationSettings, organization_id)
     auto = {
         str(item)

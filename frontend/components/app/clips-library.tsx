@@ -84,14 +84,23 @@ function PublicationPills({ items }: { items: ClipPublication[] }) {
               ? t("publishFailed", { platform: label })
               : t("publishingOn", { platform: label });
         const pill = (
-          <Badge tone={publicationTone(item.status)}>{text}</Badge>
+          <Badge tone={publicationTone(item.status)}>
+            <span title={item.detail || undefined}>{text}</span>
+          </Badge>
         );
-        return item.external_url && item.status === "published" ? (
-          <a key={item.platform} href={item.external_url} target="_blank" rel="noreferrer">
-            {pill}
-          </a>
-        ) : (
-          <span key={item.platform}>{pill}</span>
+        return (
+          <span key={item.platform} className="inline-flex max-w-full flex-col gap-1">
+            {item.external_url && item.status === "published" ? (
+              <a href={item.external_url} target="_blank" rel="noreferrer">
+                {pill}
+              </a>
+            ) : (
+              pill
+            )}
+            {item.detail && item.status !== "published" ? (
+              <span className="max-w-64 text-xs text-ink-400">{item.detail}</span>
+            ) : null}
+          </span>
         );
       })}
     </div>

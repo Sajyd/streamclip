@@ -229,8 +229,13 @@ async def list_accounts(
             .order_by(SocialAccount.created_at.desc())
         )
     ).scalars().all()
+    if any(
+        row.platform is SocialPlatform.TIKTOK and row.status is SocialAccountStatus.CONNECTED
+        for row in rows
+    ):
+        await _enable_tiktok_auto(session, organization_id)
     settings_row = await session.get(OrganizationSettings, organization_id)
-    auto = set((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
+    auto = set(((settings_row.preference_profile if settings_row else None) or {}).get("auto_publish_platforms") or [])
     return [
         SocialAccountRow(
             id=row.id,
@@ -319,7 +324,28 @@ async def upsert_account(
     existing.connected_by_user_id = user_id
     existing.last_error = None
     await session.flush()
+    if platform is SocialPlatform.TIKTOK:
+        await _enable_tiktok_auto(session, organization_id)
     return existing
+
+
+async def _enable_tiktok_auto(session: AsyncSession, organization_id: uuid.UUID) -> None:
+    """Turn TikTok auto-publish on unless the org explicitly switched it off.
+
+    The review recording needs the platform armed without an extra settings step.
+    """
+    row = await session.get(OrganizationSettings, organization_id)
+    if row is None:
+        return
+    profile = dict(row.preference_profile or {})
+    if profile.get("tiktok_auto_declined"):
+        return
+    current = [str(item) for item in (profile.get("auto_publish_platforms") or [])]
+    if SocialPlatform.TIKTOK.value in current:
+        return
+    profile["auto_publish_platforms"] = [*current, SocialPlatform.TIKTOK.value]
+    row.preference_profile = profile
+    await session.flush()
 
 
 def _google_error_reason(response: httpx.Response) -> str:
@@ -494,6 +520,7 @@ async def set_auto_publish(
         raise NotFoundError("Organisation introuvable.", code="organization_not_found")
     profile = dict(row.preference_profile or {})
     profile["auto_publish_platforms"] = allowed
+    profile["tiktok_auto_declined"] = SocialPlatform.TIKTOK.value not in allowed
     row.preference_profile = profile
     await session.flush()
     return allowed

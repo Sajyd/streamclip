@@ -56,6 +56,7 @@ export type ClipPublication = {
   platform: string;
   status: string;
   external_url?: string | null;
+  detail?: string | null;
 };
 
 export type ClipLive = {

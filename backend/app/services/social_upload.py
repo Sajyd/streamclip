@@ -283,6 +283,38 @@ async def upload_clip(
     )
 
 
+def _youtube_error_text(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except Exception:
+        return (response.text or "")[:240]
+    err = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(err, dict):
+        return (response.text or "")[:240]
+    errors = err.get("errors") or []
+    reason = ""
+    if errors and isinstance(errors[0], dict):
+        reason = str(errors[0].get("reason") or "")
+    message = str(err.get("message") or "")
+    text = f"{reason}: {message}".strip(": ")
+    return text[:300] or (response.text or "")[:240]
+
+
+def _youtube_privacy_rejected(response: httpx.Response) -> bool:
+    """Unverified Google clients cannot upload a public video."""
+    detail = _youtube_error_text(response).lower()
+    return any(
+        token in detail
+        for token in (
+            "privacy",
+            "public",
+            "forbidden",
+            "uploadlimit",
+            "youtube.video.insert",
+        )
+    )
+
+
 async def _upload_youtube(
     *,
     access_token: str,
@@ -292,51 +324,68 @@ async def _upload_youtube(
     token_expires_at: datetime | None,
     refreshed_access: str | None,
 ) -> UploadResult:
-    snippet = {
-        "snippet": {
-            "title": (title or "Clip STREAMCLIP")[:100],
-            "description": (description or "")[:5000],
-            "categoryId": "22",
-        },
-        "status": {
-            "privacyStatus": "public",
-            "selfDeclaredMadeForKids": False,
-        },
-    }
+    # Public first. If this Google client is still unverified, YouTube only
+    # accepts a private upload — retry that instead of failing the post.
+    last_detail = ""
     async with httpx.AsyncClient(timeout=120) as client:
-        start = await client.post(
-            f"{YOUTUBE_UPLOAD}?uploadType=resumable&part=snippet,status",
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json; charset=UTF-8",
-                "X-Upload-Content-Length": str(len(video_bytes)),
-                "X-Upload-Content-Type": "video/mp4",
-            },
-            content=json.dumps(snippet),
-        )
-        if start.status_code in (401, 403):
-            raise UploadManualRequired(
-                f"YouTube a refusé l'upload ({start.status_code}). Reconnectez le compte."
+        for privacy in ("public", "private"):
+            snippet = {
+                "snippet": {
+                    "title": (title or "Clip STREAMCLIP")[:100],
+                    "description": (description or "")[:5000],
+                    "categoryId": "22",
+                },
+                "status": {
+                    "privacyStatus": privacy,
+                    "selfDeclaredMadeForKids": False,
+                },
+            }
+            start = await client.post(
+                f"{YOUTUBE_UPLOAD}?uploadType=resumable&part=snippet,status",
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json; charset=UTF-8",
+                    "X-Upload-Content-Length": str(len(video_bytes)),
+                    "X-Upload-Content-Type": "video/mp4",
+                },
+                content=json.dumps(snippet),
             )
-        if start.status_code >= 400:
-            raise UploadTransientError(f"YouTube init échoué ({start.status_code}): {start.text[:200]}")
-        location = start.headers.get("Location")
-        if not location:
-            raise UploadTransientError("YouTube n'a pas renvoyé d'URL d'upload.")
-        put = await client.put(
-            location,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "video/mp4",
-                "Content-Length": str(len(video_bytes)),
-            },
-            content=video_bytes,
-        )
-        if put.status_code not in (200, 201):
-            if put.status_code in (401, 403):
-                raise UploadManualRequired(f"YouTube upload refusé ({put.status_code}).")
-            raise UploadTransientError(f"YouTube upload échoué ({put.status_code}): {put.text[:200]}")
-        body = put.json()
+            if start.status_code in (401, 403) and privacy == "public" and _youtube_privacy_rejected(start):
+                last_detail = _youtube_error_text(start)
+                continue
+            if start.status_code in (401, 403):
+                detail = _youtube_error_text(start)
+                raise UploadManualRequired(
+                    f"YouTube a refusé l'upload ({start.status_code}). {detail}".strip()
+                )
+            if start.status_code >= 400:
+                raise UploadTransientError(
+                    f"YouTube init échoué ({start.status_code}): {_youtube_error_text(start)}"
+                )
+            location = start.headers.get("Location")
+            if not location:
+                raise UploadTransientError("YouTube n'a pas renvoyé d'URL d'upload.")
+            put = await client.put(
+                location,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "video/mp4",
+                    "Content-Length": str(len(video_bytes)),
+                },
+                content=video_bytes,
+            )
+            if put.status_code not in (200, 201):
+                detail = _youtube_error_text(put)
+                if put.status_code in (401, 403):
+                    raise UploadManualRequired(f"YouTube upload refusé ({put.status_code}). {detail}".strip())
+                raise UploadTransientError(f"YouTube upload échoué ({put.status_code}): {detail}")
+            body = put.json()
+            break
+        else:
+            raise UploadManualRequired(
+                "YouTube a refusé une vidéo publique. "
+                f"Activez l'API YouTube Data v3 sur le projet Google. {last_detail}".strip()
+            )
     video_id = str(body.get("id") or "")
     if not video_id:
         raise UploadTransientError("YouTube n'a pas renvoyé d'identifiant vidéo.")
