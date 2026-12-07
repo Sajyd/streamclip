@@ -83,24 +83,13 @@ function PublicationPills({ items }: { items: ClipPublication[] }) {
             : item.status === "failed" || item.status === "manual_required"
               ? t("publishFailed", { platform: label })
               : t("publishingOn", { platform: label });
-        const pill = (
-          <Badge tone={publicationTone(item.status)}>
-            <span title={item.detail || undefined}>{text}</span>
-          </Badge>
-        );
-        return (
-          <span key={item.platform} className="inline-flex max-w-full flex-col gap-1">
-            {item.external_url && item.status === "published" ? (
-              <a href={item.external_url} target="_blank" rel="noreferrer">
-                {pill}
-              </a>
-            ) : (
-              pill
-            )}
-            {item.detail && item.status !== "published" ? (
-              <span className="max-w-64 text-xs text-ink-400">{item.detail}</span>
-            ) : null}
-          </span>
+        const pill = <Badge tone={publicationTone(item.status)}>{text}</Badge>;
+        return item.external_url && item.status === "published" ? (
+          <a key={item.platform} href={item.external_url} target="_blank" rel="noreferrer">
+            {pill}
+          </a>
+        ) : (
+          <span key={item.platform}>{pill}</span>
         );
       })}
     </div>
@@ -196,6 +185,7 @@ export function ClipsLibrary({
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [loading, setLoading] = useState(false);
+  const [tiktokOpenId, setTiktokOpenId] = useState<string | null>(null);
   const sentinel = useRef<HTMLDivElement | null>(null);
   const reportedFailures = useRef(new Set<string>());
   const reportedReady = useRef(new Set<string>());
@@ -426,6 +416,17 @@ export function ClipsLibrary({
                           />
                         ))
                     : null}
+                  {clip.download_available ? (
+                    <button
+                      type="button"
+                      className={buttonClasses({ variant: "secondary", size: "sm" })}
+                      onClick={() =>
+                        setTiktokOpenId((current) => (current === clip.id ? null : clip.id))
+                      }
+                    >
+                      {tiktokOpenId === clip.id ? t("tiktokClose") : t("tiktokPost")}
+                    </button>
+                  ) : null}
                   {clip.download_available && platforms.length === 0 ? (
                     <p className="max-w-48 text-right text-xs text-ink-500">
                       {t("connectToPublish")}
@@ -434,11 +435,12 @@ export function ClipsLibrary({
                 </div>
               </div>
               </div>
-              {clip.download_available && platforms.includes("tiktok") ? (
+              {tiktokOpenId === clip.id && clip.download_available ? (
                 <TikTokPostForm
                   clipId={clip.id}
                   defaultTitle={clip.title}
                   defaultOpen
+                  hideTrigger
                   onDone={() => {
                     void reload();
                   }}

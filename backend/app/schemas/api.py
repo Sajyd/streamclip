@@ -214,7 +214,6 @@ class ClipPublicationOut(ApiModel):
     platform: str
     status: str
     external_url: str | None = None
-    detail: str | None = None
 
 
 class ClipLiveOut(ApiModel):

@@ -33,12 +33,13 @@ export function TikTokPostForm({
   defaultTitle,
   onDone,
   defaultOpen = false,
+  hideTrigger = false,
 }: {
   clipId: string;
   defaultTitle: string;
   onDone?: () => void;
-  /** Review recording: show the form immediately. Set back to false afterwards. */
   defaultOpen?: boolean;
+  hideTrigger?: boolean;
 }) {
   const t = useTranslations("clipsUi");
   const [open, setOpen] = useState(defaultOpen);
@@ -98,13 +99,15 @@ export function TikTokPostForm({
 
   return (
     <div className="w-full">
-      <button
-        type="button"
-        className={buttonClasses({ variant: "secondary", size: "sm" })}
-        onClick={() => setOpen((value) => !value)}
-      >
-        {open ? t("tiktokClose") : t("tiktokPost")}
-      </button>
+      {hideTrigger ? null : (
+        <button
+          type="button"
+          className={buttonClasses({ variant: "secondary", size: "sm" })}
+          onClick={() => setOpen((value) => !value)}
+        >
+          {open ? t("tiktokClose") : t("tiktokPost")}
+        </button>
+      )}
       {open ? (
         <form
           action={(formData) => {

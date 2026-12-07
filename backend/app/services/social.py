@@ -363,13 +363,20 @@ def _google_error_reason(response: httpx.Response) -> str:
 
 
 async def _youtube_identity(
-    client: httpx.AsyncClient, *, access_token: str, user_id: uuid.UUID
+    client: httpx.AsyncClient,
+    *,
+    access_token: str,
+    user_id: uuid.UUID,
+    api_key: str | None = None,
 ) -> tuple[str, str]:
     """Channel title when YouTube returns one. A refused channel lookup still connects."""
     headers = {"Authorization": f"Bearer {access_token}"}
+    params: dict[str, str] = {"part": "snippet", "mine": "true"}
+    if api_key:
+        params["key"] = api_key
     me = await client.get(
         "https://www.googleapis.com/youtube/v3/channels",
-        params={"part": "snippet", "mine": "true"},
+        params=params,
         headers=headers,
     )
     if me.status_code < 400:
@@ -439,7 +446,10 @@ async def complete_oauth(
                 )
             tokens = token_res.json()
             external_id, display_name = await _youtube_identity(
-                client, access_token=str(tokens["access_token"]), user_id=user_id
+                client,
+                access_token=str(tokens["access_token"]),
+                user_id=user_id,
+                api_key=social_upload.youtube_api_key(settings),
             )
         return await upsert_account(
             session,

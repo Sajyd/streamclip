@@ -37,7 +37,7 @@ class ClipRow:
     error: str | None = None
     preview_key: str | None = None
     live_title: str | None = None
-    publications: tuple[tuple[str, str, str | None, str | None], ...] = ()
+    publications: tuple[tuple[str, str, str | None], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -139,7 +139,7 @@ async def list_clips(
             )
         ).all():
             live_titles[row.id] = (row.title or "").strip() or "Live"
-    publications: dict[uuid.UUID, list[tuple[str, str, str | None, str | None]]] = {}
+    publications: dict[uuid.UUID, list[tuple[str, str, str | None]]] = {}
     for pub in (
         await session.execute(
             select(SocialPublication)
@@ -152,7 +152,7 @@ async def list_clips(
         bucket = publications.setdefault(pub.clip_id, [])
         if any(item[0] == pub.platform.value for item in bucket):
             continue
-        bucket.append((pub.platform.value, pub.status.value, pub.external_url, pub.last_error))
+        bucket.append((pub.platform.value, pub.status.value, pub.external_url))
 
     rows: list[ClipRow] = []
     for clip in clips:

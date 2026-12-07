@@ -71,6 +71,7 @@ class Settings(BaseSettings):
     social_oauth_redirect_url: str | None = None
     social_google_client_id: str | None = None
     social_google_client_secret: SecretStr | None = None
+    social_youtube_api_key: SecretStr | None = None
     social_tiktok_client_key: str | None = None
     social_tiktok_client_secret: SecretStr | None = None
     social_meta_app_id: str | None = None
