@@ -605,12 +605,8 @@ async def _ready_tiktok_clip(
     *,
     organization_id: uuid.UUID,
     clip_id: uuid.UUID,
-) -> tuple[str | None, int, bool, uuid.UUID | None, str]:
-    """Return access token, duration ms, watermark flag, highlight id, storage key.
-
-    A missing TikTok account still returns the clip so the review form can open.
-    Restore the connect requirement after the demo.
-    """
+) -> tuple[str, int, bool, uuid.UUID | None, str]:
+    """Return access token, duration ms, watermark flag, highlight id, storage key."""
     clip = await session.get(Clip, clip_id)
     if clip is None or clip.organization_id != organization_id or clip.deleted_at is not None:
         raise NotFoundError("Clip introuvable.", code="clip_not_found")
@@ -623,11 +619,19 @@ async def _ready_tiktok_clip(
             )
         )
     ).scalars().first()
-    access = (
-        unseal_token(settings, account.access_token_encrypted) if account is not None else None
-    )
+    if account is None:
+        raise AppError(
+            "Connectez TikTok dans Paramètres avant de publier.",
+            code="no_connected_account",
+            status_code=400,
+        )
+    access = unseal_token(settings, account.access_token_encrypted)
     if not access or access == "dev-token":
-        access = None
+        raise AppError(
+            "Reconnectez TikTok : le jeton d'accès est absent.",
+            code="tiktok_token_missing",
+            status_code=400,
+        )
     if clip.current_version_id is None:
         raise NotFoundError("Ce clip n'est pas encore prêt.", code="clip_not_ready")
     version = await session.get(ClipVersion, clip.current_version_id)
@@ -699,21 +703,7 @@ async def tiktok_composer(
         access, duration_ms, watermarked, highlight_id, storage_key = await _ready_tiktok_clip(
             session, ctx.settings, organization_id=organization_id, clip_id=clip_id
         )
-    if access:
-        info = await social_upload.query_tiktok_creator(access)
-    else:
-        info = social_upload.TikTokCreatorInfo(
-            nickname="TikTok",
-            username="",
-            avatar_url="",
-            privacy_level_options=list(social_upload.TIKTOK_PRIVACY_LEVELS),
-            comment_disabled=False,
-            duet_disabled=False,
-            stitch_disabled=False,
-            max_video_post_duration_sec=600,
-            can_post=True,
-            block_reason=None,
-        )
+    info = await social_upload.query_tiktok_creator(access)
     preview = None
     if ctx.storage is not None:
         preview = await ctx.storage.presigned_download_url(storage_key, expires_seconds=3600)
@@ -833,10 +823,8 @@ async def queue_publish(
         )
     ).scalars().all()
     if not accounts:
-        if set(plats) == {SocialPlatform.TIKTOK}:
-            return []
         raise AppError(
-            "Connectez d'abord YouTube ou Instagram dans Paramètres.",
+            "Connectez d'abord YouTube, TikTok ou Instagram dans Paramètres.",
             code="no_connected_account",
             status_code=400,
         )

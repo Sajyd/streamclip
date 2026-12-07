@@ -32,17 +32,13 @@ export function TikTokPostForm({
   clipId,
   defaultTitle,
   onDone,
-  defaultOpen = false,
-  hideTrigger = false,
 }: {
   clipId: string;
   defaultTitle: string;
   onDone?: () => void;
-  defaultOpen?: boolean;
-  hideTrigger?: boolean;
 }) {
   const t = useTranslations("clipsUi");
-  const [open, setOpen] = useState(defaultOpen);
+  const [open, setOpen] = useState(false);
   const [info, setInfo] = useState<TikTokCreatorInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -98,16 +94,14 @@ export function TikTokPostForm({
   const hover = commercialInvalid ? t("tiktokNeedDisclosure") : undefined;
 
   return (
-    <div className="w-full">
-      {hideTrigger ? null : (
-        <button
-          type="button"
-          className={buttonClasses({ variant: "secondary", size: "sm" })}
-          onClick={() => setOpen((value) => !value)}
-        >
-          {open ? t("tiktokClose") : t("tiktokPost")}
-        </button>
-      )}
+    <div className="w-full max-w-md">
+      <button
+        type="button"
+        className={buttonClasses({ variant: "secondary", size: "sm" })}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {open ? t("tiktokClose") : t("tiktokPost")}
+      </button>
       {open ? (
         <form
           action={(formData) => {

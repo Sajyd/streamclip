@@ -185,7 +185,6 @@ export function ClipsLibrary({
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [loading, setLoading] = useState(false);
-  const [tiktokOpenId, setTiktokOpenId] = useState<string | null>(null);
   const sentinel = useRef<HTMLDivElement | null>(null);
   const reportedFailures = useRef(new Set<string>());
   const reportedReady = useRef(new Set<string>());
@@ -353,9 +352,8 @@ export function ClipsLibrary({
           {items.map((clip) => (
             <li
               key={clip.id}
-              className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4"
+              className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4 sm:flex-row"
             >
-              <div className="flex flex-col gap-4 sm:flex-row">
               <div className="mx-auto w-full max-w-[220px] shrink-0 overflow-hidden rounded-xl bg-black sm:mx-0">
                 {clip.preview_url ? (
                   <video
@@ -402,6 +400,15 @@ export function ClipsLibrary({
                 </div>
                 <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
                   <DownloadButton clip={clip} />
+                  {clip.download_available && platforms.includes("tiktok") ? (
+                    <TikTokPostForm
+                      clipId={clip.id}
+                      defaultTitle={clip.title}
+                      onDone={() => {
+                        void reload();
+                      }}
+                    />
+                  ) : null}
                   {clip.download_available && platforms.length > 0
                     ? platforms
                         .filter((platform) => platform !== "tiktok")
@@ -416,31 +423,13 @@ export function ClipsLibrary({
                           />
                         ))
                     : null}
-                  {clip.download_available ? (
-                    <button
-                      type="button"
-                      className={buttonClasses({ variant: "secondary", size: "sm" })}
-                      onClick={() =>
-                        setTiktokOpenId((current) => (current === clip.id ? null : clip.id))
-                      }
-                    >
-                      {tiktokOpenId === clip.id ? t("tiktokClose") : t("tiktokPost")}
-                    </button>
+                  {clip.download_available && platforms.length === 0 ? (
+                    <p className="max-w-48 text-right text-xs text-ink-500">
+                      {t("connectToPublish")}
+                    </p>
                   ) : null}
                 </div>
               </div>
-              </div>
-              {tiktokOpenId === clip.id && clip.download_available ? (
-                <TikTokPostForm
-                  clipId={clip.id}
-                  defaultTitle={clip.title}
-                  defaultOpen
-                  hideTrigger
-                  onDone={() => {
-                    void reload();
-                  }}
-                />
-              ) : null}
             </li>
           ))}
         </ul>
