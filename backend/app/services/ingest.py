@@ -59,6 +59,10 @@ ADMIN_STOP_HOLD = timedelta(seconds=90)
 # Relay / segment-gate / publisher_ready may resume the same session id so the
 # spot keeps writing into the same S3 prefix.
 REOPEN_PUBLISHER_HELD_WITHIN = timedelta(minutes=45)
+# Watch mode follows the platform, not a single RTMP socket. A false "offline"
+# or a stalled Streamlink pull must rejoin the same live for the rest of the
+# broadcast, including after the OBS reconnect budget is spent.
+WATCH_REOPEN_WITHIN = timedelta(hours=18)
 REOPENABLE_PUBLISHER_END_REASONS = frozenset(
     {
         StreamEndReason.SIGNAL_LOST,
@@ -85,6 +89,17 @@ def generate_stream_secret() -> str:
 
 def generate_public_id() -> str:
     return secrets.token_urlsafe(_PUBLIC_ID_BYTES)[:16]
+
+
+def session_slot(stream: StreamSession) -> int:
+    """Tab index stored on ``title`` (``slot:N``). Untagged sessions are slot 0."""
+    title = stream.title or ""
+    if not title.startswith("slot:"):
+        return 0
+    try:
+        return int(title.split(":", 1)[1])
+    except ValueError:
+        return 0
 
 
 def parse_obs_key(raw: str) -> tuple[str, str] | None:
@@ -812,6 +827,68 @@ async def reopen_publisher_held_session(
     return stream
 
 
+async def continue_watch_broadcast(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    stream_key_id: uuid.UUID,
+    slot: int,
+) -> tuple[StreamSession | None, bool]:
+    """Keep this slot's live open while the platform says the channel is on air.
+
+    Returns ``(session, reopened)``. A still-open row is reused. A live that
+    was soft-closed (signal lost, publisher flap, reconnect budget) is resumed
+    on the same id so analysis and highlights continue. Admin stops and quota
+    closes are left alone.
+    """
+    rows = (
+        await session.execute(
+            select(StreamSession)
+            .where(
+                StreamSession.organization_id == organization_id,
+                StreamSession.stream_key_id == stream_key_id,
+            )
+            .order_by(StreamSession.created_at.desc())
+            .limit(12)
+        )
+    ).scalars().all()
+    stream = next((row for row in rows if session_slot(row) == slot), None)
+    if stream is None:
+        return None, False
+    if stream.status in OPEN_SESSION_STATUSES:
+        return stream, False
+    if stream.end_reason not in REOPENABLE_PUBLISHER_END_REASONS:
+        return None, False
+    if stream.ended_at is None:
+        return None, False
+    ended = stream.ended_at if stream.ended_at.tzinfo else stream.ended_at.replace(tzinfo=UTC)
+    if datetime.now(UTC) - ended > WATCH_REOPEN_WITHIN:
+        return None, False
+    try:
+        entitlement = await entitlements.get_entitlement(session, organization_id)
+    except LookupError:
+        return None, False
+    if entitlement.quota.exhausted or entitlement.quota.remaining_ms <= 0:
+        return None, False
+    now = datetime.now(UTC)
+    via = stream.end_reason.value if stream.end_reason else "watch"
+    stream.status = StreamSessionStatus.LIVE
+    stream.end_reason = None
+    stream.ended_at = None
+    clear_reconnect_attempts(stream)
+    await session.flush()
+    audit(
+        session,
+        "ingest.watch_resumed",
+        actor_type=ActorType.SYSTEM,
+        organization_id=organization_id,
+        target_type="stream_session",
+        target_id=stream.id,
+        details={"via": via, "slot": slot, "resumed_at": now.isoformat()},
+    )
+    return stream, True
+
+
 async def interrupt_session(
     session: AsyncSession,
     stream: StreamSession,
@@ -958,12 +1035,41 @@ async def close_stale_sessions(
     if organization_id is not None:
         statement = statement.where(StreamSession.organization_id == organization_id)
     stale = list((await session.execute(statement)).scalars().all())
+    held = await _watch_slots_still_on_air(session, stale)
     closed: list[StreamSession] = []
     for stream in stale:
+        if stream.id in held:
+            # The platform still lists this channel as live. Missing segments
+            # are a stuck pull, not the end of the broadcast — the watch poll
+            # relaunches capture instead of flipping the dashboard to waiting.
+            continue
         closed.append(
             await close_session(session, stream, reason=StreamEndReason.SIGNAL_LOST)
         )
     return closed
+
+
+async def _watch_slots_still_on_air(
+    session: AsyncSession, streams: list[StreamSession]
+) -> set[uuid.UUID]:
+    """Session ids whose watch slot was confirmed (or tentatively) still live."""
+    if not streams:
+        return set()
+    from app.models.identity import OrganizationSettings
+    from app.services.watch_poll import held_watch_slots
+
+    org_ids = {stream.organization_id for stream in streams}
+    rows = (
+        await session.execute(
+            select(OrganizationSettings).where(OrganizationSettings.organization_id.in_(org_ids))
+        )
+    ).scalars().all()
+    by_org = {row.organization_id: held_watch_slots(row.preference_profile) for row in rows}
+    keep: set[uuid.UUID] = set()
+    for stream in streams:
+        if session_slot(stream) in by_org.get(stream.organization_id, set()):
+            keep.add(stream.id)
+    return keep
 
 
 async def record_processed_tick(

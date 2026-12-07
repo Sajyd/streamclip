@@ -476,6 +476,15 @@ async def finalize_interrupted_live(ctx: AppContext, task: ClaimedTask) -> None:
             return
         if stream.status is not StreamSessionStatus.INTERRUPTED:
             return
+        from app.models.identity import OrganizationSettings
+        from app.services.watch_poll import held_watch_slots
+
+        settings_row = await session.get(OrganizationSettings, stream.organization_id)
+        profile = settings_row.preference_profile if settings_row is not None else None
+        if ingest_service.session_slot(stream) in held_watch_slots(profile):
+            # Streamlink flaps must not end a broadcast the platform still lists.
+            await ingest_service.resume_session(session, stream)
+            return
         await ingest_service.close_session(
             session, stream, reason=StreamEndReason.PUBLISHER_ENDED
         )
