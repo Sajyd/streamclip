@@ -398,7 +398,7 @@ export function ClipsLibrary({
                     <p className={cx("mt-1 line-clamp-2 text-sm text-ink-300")}>{clip.description}</p>
                   ) : null}
                 </div>
-                <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
+                <div className="flex shrink-0 flex-col items-end gap-2">
                   <DownloadButton clip={clip} />
                   {clip.download_available && platforms.includes("tiktok") ? (
                     <TikTokPostForm

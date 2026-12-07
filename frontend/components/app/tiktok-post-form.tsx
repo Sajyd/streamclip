@@ -94,7 +94,7 @@ export function TikTokPostForm({
   const hover = commercialInvalid ? t("tiktokNeedDisclosure") : undefined;
 
   return (
-    <div className="w-full max-w-md">
+    <div className="flex w-full max-w-md flex-col items-end">
       <button
         type="button"
         className={buttonClasses({ variant: "secondary", size: "sm" })}
@@ -112,7 +112,7 @@ export function TikTokPostForm({
             }
             formAction(formData);
           }}
-          className="mt-3 space-y-4 rounded-2xl border border-white/10 bg-ink-950/70 p-4 text-left"
+          className="mt-3 w-full space-y-4 rounded-2xl border border-white/10 bg-ink-950/70 p-4 text-left"
         >
           <input type="hidden" name="clip_id" value={clipId} />
           <input type="hidden" name="platform" value="tiktok" />
@@ -136,18 +136,6 @@ export function TikTokPostForm({
                   <p className="font-medium text-white">{info.nickname || info.username}</p>
                 </div>
               </div>
-
-              {info.previewUrl ? (
-                <div>
-                  <p className="text-xs font-medium text-ink-300">{t("tiktokPreview")}</p>
-                  <video
-                    src={info.previewUrl}
-                    controls
-                    playsInline
-                    className="mt-2 max-h-80 w-full rounded-xl bg-black"
-                  />
-                </div>
-              ) : null}
 
               {info.watermarked ? (
                 <p className="text-sm text-warn-300">
