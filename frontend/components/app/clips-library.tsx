@@ -363,8 +363,9 @@ export function ClipsLibrary({
           {items.map((clip) => (
             <li
               key={clip.id}
-              className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4 sm:flex-row"
+              className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4"
             >
+              <div className="flex flex-col gap-4 sm:flex-row">
               <div className="mx-auto w-full max-w-[220px] shrink-0 overflow-hidden rounded-xl bg-black sm:mx-0">
                 {clip.preview_url ? (
                   <video
@@ -411,15 +412,6 @@ export function ClipsLibrary({
                 </div>
                 <div className="flex shrink-0 flex-col items-stretch gap-2 sm:items-end">
                   <DownloadButton clip={clip} />
-                  {clip.download_available && platforms.includes("tiktok") ? (
-                    <TikTokPostForm
-                      clipId={clip.id}
-                      defaultTitle={clip.title}
-                      onDone={() => {
-                        void reload();
-                      }}
-                    />
-                  ) : null}
                   {clip.download_available && platforms.length > 0
                     ? platforms
                         .filter((platform) => platform !== "tiktok")
@@ -441,6 +433,17 @@ export function ClipsLibrary({
                   ) : null}
                 </div>
               </div>
+              </div>
+              {clip.download_available && platforms.includes("tiktok") ? (
+                <TikTokPostForm
+                  clipId={clip.id}
+                  defaultTitle={clip.title}
+                  defaultOpen
+                  onDone={() => {
+                    void reload();
+                  }}
+                />
+              ) : null}
             </li>
           ))}
         </ul>

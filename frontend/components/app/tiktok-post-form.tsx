@@ -32,13 +32,16 @@ export function TikTokPostForm({
   clipId,
   defaultTitle,
   onDone,
+  defaultOpen = false,
 }: {
   clipId: string;
   defaultTitle: string;
   onDone?: () => void;
+  /** Review recording: show the form immediately. Set back to false afterwards. */
+  defaultOpen?: boolean;
 }) {
   const t = useTranslations("clipsUi");
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [info, setInfo] = useState<TikTokCreatorInfo | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -94,7 +97,7 @@ export function TikTokPostForm({
   const hover = commercialInvalid ? t("tiktokNeedDisclosure") : undefined;
 
   return (
-    <div className="w-full max-w-md">
+    <div className="w-full">
       <button
         type="button"
         className={buttonClasses({ variant: "secondary", size: "sm" })}
