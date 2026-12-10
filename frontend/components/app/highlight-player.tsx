@@ -23,14 +23,14 @@ import type { Highlight, HighlightStyle } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
-import { cx, formatDateTime } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
 
 const HighlightStudioPlayer = dynamic(
   () =>
     import("@/components/app/highlight-studio-player").then((mod) => mod.HighlightStudioPlayer),
   {
     ssr: false,
-    loading: () => <div className="aspect-[9/16] max-h-[560px] bg-ink-950" />,
+    loading: () => <div className="aspect-[9/16] w-full bg-ink-950" />,
   },
 );
 
@@ -166,7 +166,7 @@ function GalleryPreview({
   return (
     <div
       ref={frameRef}
-      className="mx-auto aspect-[9/16] h-[min(560px,75svh)] w-auto overflow-hidden bg-[#010014]"
+      className="aspect-[9/16] w-full overflow-hidden bg-[#010014]"
     >
       {near && src && layout === "dual" ? (
         <div className="flex h-full w-full flex-col gap-[0.4%] p-[0.4%]">
@@ -376,7 +376,7 @@ export function HighlightPlayer({
       style={style}
     />
   ) : (
-    <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">
+    <div className="flex aspect-[9/16] w-full items-center justify-center bg-ink-950">
       {highlight.media_available ? (
         <button
           type="button"
@@ -470,14 +470,7 @@ export function HighlightPlayer({
             : "mt-5"
         }
       >
-        <div
-          className={cx(
-            "relative isolate z-0 overflow-hidden rounded-2xl bg-black [contain:paint]",
-            styleControl
-              ? "mx-auto w-full max-w-sm shrink-0 lg:mx-0"
-              : null,
-          )}
-        >
+        <div className="relative isolate z-0 mx-auto w-full max-w-[calc(min(560px,75svh)*9/16)] shrink-0 overflow-hidden rounded-2xl bg-[#010014] [contain:paint]">
           {galleryMode && src ? (
             <a
               href={detailHref}

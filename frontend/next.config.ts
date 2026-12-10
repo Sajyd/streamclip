@@ -5,6 +5,19 @@ const withNextIntl = createNextIntlPlugin("./i18n/request.ts");
 
 const isDev = process.env.NODE_ENV === "development";
 
+// Presigned playback is virtual-hosted S3 in eu-north-1:
+//   https://<bucket>.s3.eu-north-1.amazonaws.com/<key>
+// A CSP host wildcard covers one label only, so `*.amazonaws.com` matches
+// `s3.amazonaws.com` and misses `bucket.s3.eu-north-1.amazonaws.com`. The
+// browser then blocks <video>/<audio> and reports no supported sources.
+const s3Origins = [
+  "https://*.amazonaws.com",
+  "https://*.s3.amazonaws.com",
+  "https://s3.amazonaws.com",
+  "https://*.s3.eu-north-1.amazonaws.com",
+  "https://s3.eu-north-1.amazonaws.com",
+].join(" ");
+
 // Pages are prerendered (static shell + streamed content), which rules out
 // per-request nonces: scripts are restricted to this origin instead. Payment
 // pages are hosted by Stripe, reached by top-level navigation only.
@@ -12,13 +25,13 @@ const contentSecurityPolicy = [
   "default-src 'self'",
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' blob: data: https://*.amazonaws.com",
-  "media-src 'self' blob: https://*.amazonaws.com",
+  `img-src 'self' blob: data: ${s3Origins}`,
+  `media-src 'self' blob: ${s3Origins}`,
   "font-src 'self'",
   // hls.js demuxes MPEG-TS in a blob worker. Without this it falls back to the
   // main thread and a live preview stalls the tab.
   "worker-src 'self' blob:",
-  `connect-src 'self' https://*.amazonaws.com${isDev ? " ws:" : ""}`,
+  `connect-src 'self' ${s3Origins}${isDev ? " ws:" : ""}`,
   "object-src 'none'",
   "base-uri 'self'",
   "form-action 'self' https://checkout.stripe.com https://billing.stripe.com",

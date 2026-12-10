@@ -185,7 +185,13 @@ function ClipPreview({ src }: { src: string }) {
   return (
     <div ref={boxRef} className="aspect-[9/16] w-full bg-black">
       {active ? (
-        <video src={src} controls playsInline preload="metadata" className="size-full bg-black" />
+        <video
+          src={src}
+          controls
+          playsInline
+          preload="metadata"
+          className="size-full bg-black object-contain"
+        />
       ) : null}
     </div>
   );

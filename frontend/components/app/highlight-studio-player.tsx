@@ -60,7 +60,7 @@ export function HighlightStudioPlayer({
       compositionWidth={COMPOSITION.width}
       compositionHeight={COMPOSITION.height}
       fps={COMPOSITION.fps}
-      style={{ width: "min(100%, calc(min(560px, 75svh) * 9 / 16))", aspectRatio: "9 / 16" }}
+      style={{ width: "100%" }}
       controls
       clickToPlay
       loop
