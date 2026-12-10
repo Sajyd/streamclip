@@ -17,14 +17,6 @@ log = structlog.get_logger(__name__)
 
 YOUTUBE_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
-
-
-def youtube_api_key(settings: Settings) -> str | None:
-    raw = settings.social_youtube_api_key
-    if raw is None:
-        return None
-    value = raw.get_secret_value().strip()
-    return value or None
 TIKTOK_TOKEN = "https://open.tiktokapis.com/v2/oauth/token/"
 TIKTOK_INIT = "https://open.tiktokapis.com/v2/post/publish/video/init/"
 TIKTOK_CREATOR = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
@@ -267,6 +259,8 @@ async def upload_clip(
                 token = access_token
         if not video_bytes:
             raise UploadTransientError("Fichier clip manquant pour YouTube.")
+        # OAuth alone. An API key from another Google project makes videos.insert
+        # return 400 ("API Key and the authentication credential are from different projects").
         return await _upload_youtube(
             access_token=token,
             title=title,
@@ -274,7 +268,6 @@ async def upload_clip(
             video_bytes=video_bytes,
             token_expires_at=expires,
             refreshed_access=token if token != access_token else None,
-            api_key=youtube_api_key(settings),
         )
     if platform is SocialPlatform.TIKTOK:
         if tiktok is None or not tiktok.video_url:
@@ -324,6 +317,17 @@ def _youtube_privacy_rejected(response: httpx.Response) -> bool:
     )
 
 
+def _youtube_text(value: str, *, limit: int, fallback: str) -> str:
+    """YouTube rejects empty titles and any `<` or `>` in the title or description."""
+    cleaned = value.replace("<", "").replace(">", "").replace("\x00", "").strip()
+    if not cleaned:
+        cleaned = fallback
+    encoded = cleaned.encode("utf-8")
+    if len(encoded) <= limit:
+        return cleaned
+    return encoded[:limit].decode("utf-8", errors="ignore").strip() or fallback
+
+
 async def _upload_youtube(
     *,
     access_token: str,
@@ -332,24 +336,24 @@ async def _upload_youtube(
     video_bytes: bytes,
     token_expires_at: datetime | None,
     refreshed_access: str | None,
-    api_key: str | None = None,
 ) -> UploadResult:
     # Public first. If this Google client is still unverified, YouTube only
     # accepts a private upload — retry that instead of failing the post.
     query = "uploadType=resumable&part=snippet,status"
-    if api_key:
-        query = f"{query}&key={quote(api_key)}"
+    safe_title = _youtube_text(title or "", limit=100, fallback="Clip STREAMCLIP")
+    safe_description = _youtube_text(description or "", limit=5000, fallback="")
     async with httpx.AsyncClient(timeout=120) as client:
         for privacy in ("public", "private"):
             snippet = {
                 "snippet": {
-                    "title": (title or "Clip STREAMCLIP")[:100],
-                    "description": (description or "")[:5000],
+                    "title": safe_title,
+                    "description": safe_description,
                     "categoryId": "22",
                 },
                 "status": {
                     "privacyStatus": privacy,
                     "selfDeclaredMadeForKids": False,
+                    "containsSyntheticMedia": False,
                 },
             }
             start = await client.post(
@@ -362,25 +366,37 @@ async def _upload_youtube(
                 },
                 content=json.dumps(snippet),
             )
-            if start.status_code in (401, 403) and privacy == "public" and _youtube_privacy_rejected(start):
+            if (
+                start.status_code in (401, 403)
+                and privacy == "public"
+                and _youtube_privacy_rejected(start)
+            ):
                 log.warning("youtube_public_rejected", reason=_youtube_error_text(start))
                 continue
+            detail = _youtube_error_text(start)
             if start.status_code in (401, 403):
                 log.warning(
                     "youtube_upload_refused",
                     status=start.status_code,
-                    reason=_youtube_error_text(start),
+                    reason=detail,
                 )
                 raise UploadManualRequired(
-                    f"YouTube a refusé l'upload ({start.status_code}). Reconnectez le compte."
+                    f"YouTube a refusé l'upload ({start.status_code}). {detail}".strip()[:500]
                 )
             if start.status_code >= 400:
                 log.warning(
                     "youtube_upload_init_failed",
                     status=start.status_code,
-                    reason=_youtube_error_text(start),
+                    reason=detail,
                 )
-                raise UploadTransientError(f"YouTube init échoué ({start.status_code}).")
+                # A 400 is rejected metadata. Retrying the same body will not succeed.
+                if start.status_code == 400:
+                    raise UploadManualRequired(
+                        f"YouTube a refusé la publication (400). {detail}".strip()[:500]
+                    )
+                raise UploadTransientError(
+                    f"YouTube init échoué ({start.status_code}). {detail}".strip()[:500]
+                )
             location = start.headers.get("Location")
             if not location:
                 raise UploadTransientError("YouTube n'a pas renvoyé d'URL d'upload.")

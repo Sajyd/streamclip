@@ -50,7 +50,10 @@ class User(Base, IdMixin, TimestampMixin):
     )
 
     email: Mapped[str] = mapped_column(String(320), nullable=False, unique=True)
-    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
+    # Null when the account signs in with Google only.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    # Google "sub". Set when the account has signed in with Google.
+    google_sub: Mapped[str | None] = mapped_column(String(255), unique=True)
     display_name: Mapped[str | None] = mapped_column(String(120))
     locale: Mapped[str] = mapped_column(String(10), nullable=False, server_default="fr")
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, server_default="Europe/Paris")

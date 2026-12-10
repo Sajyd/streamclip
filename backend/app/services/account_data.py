@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.context import AppContext
 from app.core.errors import (
+    AppError,
     ConflictError,
     NotFoundError,
     PermissionDeniedError,
@@ -258,6 +259,13 @@ async def request_account_deletion(
     _require_owner(principal)
     async with ctx.db.system_tx() as session:
         user = await session.get_one(User, principal.user_id)
+    if not user.password_hash:
+        raise AppError(
+            "Ce compte se connecte avec Google. Définissez un mot de passe "
+            "via « mot de passe oublié » avant de supprimer le compte.",
+            code="password_not_set",
+            status_code=422,
+        )
     if not await verify_password(user.password_hash, password):
         raise PermissionDeniedError("Mot de passe incorrect.", code="invalid_current_password")
 

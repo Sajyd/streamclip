@@ -13,16 +13,31 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const PATH = "/clips";
 
-async function ClipsContent() {
+type SearchParams = Promise<Record<string, string | string[] | undefined>>;
+
+function one(value: string | string[] | undefined): string {
+  return Array.isArray(value) ? (value[0] ?? "") : (value ?? "");
+}
+
+async function ClipsContent({ searchParams }: { searchParams: SearchParams }) {
   const { token, me } = await requireSession(PATH);
+  const clipId = one((await searchParams).clip);
+  const focusClipId = /^[0-9a-f-]{36}$/i.test(clipId) ? clipId : null;
   const [clips, social] = await Promise.all([
-    getClips(token, PATH),
+    getClips(token, PATH, focusClipId),
     getSocialAccounts(token, PATH),
   ]);
   const platforms = social.items
     .filter((account) => account.status === "connected")
     .map((account) => account.platform);
-  return <ClipsLibrary initial={clips} timeZone={me.user.timezone} platforms={platforms} />;
+  return (
+    <ClipsLibrary
+      initial={clips}
+      timeZone={me.user.timezone}
+      platforms={platforms}
+      focusClipId={focusClipId}
+    />
+  );
 }
 
 async function ClipsLoadingFallback() {
@@ -34,7 +49,7 @@ async function ClipsLoadingFallback() {
   );
 }
 
-export default async function ClipsPage() {
+export default async function ClipsPage({ searchParams }: { searchParams: SearchParams }) {
   const t = await getTranslations("clips");
 
   return (
@@ -44,7 +59,7 @@ export default async function ClipsPage() {
         <p className="mt-1 text-sm text-ink-300">{t("subtitle")}</p>
       </div>
       <Suspense fallback={<ClipsLoadingFallback />}>
-        <ClipsContent />
+        <ClipsContent searchParams={searchParams} />
       </Suspense>
     </div>
   );

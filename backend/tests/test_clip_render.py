@@ -16,9 +16,10 @@ from app.context import AppContext
 from app.core import release
 from app.core.ids import uuid7
 from app.models.clips import Clip, ClipVersion
-from app.models.enums import IngestProtocol, StreamSessionStatus
+from app.models.enums import IngestProtocol, MembershipRole, PlatformRole, StreamSessionStatus
 from app.models.media import StreamSession
 from app.services import clip_render
+from app.services.auth import Principal
 from tests.helpers import API, FakeStorage, error_code, register
 
 HOOK_SECRET = "ingest-hook-render-secret-32chars"
@@ -175,7 +176,69 @@ async def test_export_starts_remotion_and_callback_makes_the_clip_downloadable(
     assert item["title"] == "A exporter"
 
     highlights = await client.get(f"{API}/highlights", headers=account.headers)
-    assert highlights.json()["items"][0]["clip_status"] == "ready"
+    listed = highlights.json()["items"][0]
+    assert listed["clip_status"] == "ready"
+    assert listed["clip_id"] == body["clip_id"]
+
+
+@pytest.mark.asyncio
+async def test_auto_render_uses_saved_highlight_layout(
+    client: httpx.AsyncClient,
+    ctx: AppContext,
+    storage: FakeStorage,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(release, "INGEST_KEYS_AVAILABLE", True)
+    account, highlight_id = await _seed_highlight(client, ctx)
+    ctx.settings.remotion_render_url = "https://render.test"
+    ctx.settings.remotion_render_secret = SecretStr(RENDER_SECRET)
+    ctx.settings.remotion_function_name = None
+    ctx.settings.remotion_serve_url = None
+    seen: dict[str, object] = {}
+
+    async def fake_post(url: str, secret: str, payload: dict) -> None:
+        seen["url"] = url
+        seen["secret"] = secret
+        seen["payload"] = payload
+
+    monkeypatch.setattr(clip_render, "post_render_job", fake_post)
+    saved = await client.put(
+        f"{API}/highlights/default-style",
+        headers=account.headers,
+        json={
+            "gameplay_fit": "width",
+            "gameplay_scale": 1.4,
+            "gameplay_offset_x": 12,
+            "gameplay_offset_y": -8,
+            "camera_scale": 1.25,
+            "camera_offset_x": -6,
+            "camera_offset_y": 4,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["saved"] is True
+
+    principal = Principal(
+        user_id=account.user_id,
+        organization_id=account.organization_id,
+        session_id=account.session_id,
+        platform_role=PlatformRole.USER,
+        membership_role=MembershipRole.OWNER,
+        email_verified=True,
+    )
+    assert ctx.storage is storage
+    started = await clip_render.start_highlight_render(ctx, principal, highlight_id)
+    assert started.created is True
+    payload = seen["payload"]
+    assert isinstance(payload, dict)
+    props = payload["input_props"]
+    assert props["gameplayFit"] == "width"
+    assert props["gameplayScale"] == 1.4
+    assert props["gameplayOffsetX"] == 12.0
+    assert props["gameplayOffsetY"] == -8.0
+    assert props["cameraScale"] == 1.25
+    assert props["cameraOffsetX"] == -6.0
+    assert props["cameraOffsetY"] == 4.0
 
 
 @pytest.mark.asyncio

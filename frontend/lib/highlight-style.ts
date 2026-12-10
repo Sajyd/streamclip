@@ -24,6 +24,8 @@ export const DEFAULT_HIGHLIGHT_STYLE: HighlightStyle = {
 
 const STORAGE_PREFIX = "streamclip.highlightStyle.v1";
 
+export const HIGHLIGHT_DEFAULT_STYLE_EVENT = "streamclip-default-style";
+
 function highlightStorageKey(highlightId: string): string {
   return `${STORAGE_PREFIX}.hl.${highlightId}`;
 }
@@ -66,6 +68,9 @@ export function saveDefaultHighlightStyle(
   if (liveId) {
     // Also refresh the global fallback so highlights outside this live inherit it.
     writeStyle(defaultStorageKey(null), style);
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(HIGHLIGHT_DEFAULT_STYLE_EVENT));
   }
 }
 

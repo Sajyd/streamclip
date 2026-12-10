@@ -45,6 +45,7 @@ def capabilities(ctx: AppContext) -> Capabilities:
         ingest_rtmp_url=ctx.settings.edge_rtmp_url if release.INGEST_KEYS_AVAILABLE else None,
         ingest_api_url=ingest_api_url(ctx.settings) if release.INGEST_KEYS_AVAILABLE else None,
         social_oauth=release.SOCIAL_OAUTH_AVAILABLE,
+        google_login=ctx.settings.google_oauth_credentials() is not None,
     )
 
 

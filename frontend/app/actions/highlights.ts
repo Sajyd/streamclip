@@ -61,6 +61,25 @@ function parseStyle(raw: string): HighlightStyle | null {
   }
 }
 
+export async function getHighlightDefaultStyleAction(): Promise<{
+  saved: boolean;
+  style: HighlightStyle;
+} | null> {
+  const result = await authorized((token) =>
+    api<{ saved: boolean; style: HighlightStyle }>("/highlights/default-style", { token }),
+  );
+  if (!result.ok) return null;
+  return result.data;
+}
+
+export async function saveHighlightDefaultStyleAction(style: HighlightStyle): Promise<void> {
+  const parsed = parseStyle(JSON.stringify(style));
+  if (!parsed) return;
+  await authorized((token) =>
+    api("/highlights/default-style", { method: "PUT", token, body: parsed }),
+  );
+}
+
 export async function renderHighlightAction(
   _previous: FormState,
   formData: FormData,

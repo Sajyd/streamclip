@@ -93,6 +93,7 @@ export type ClipQuery = {
   dateTo?: string;
   offset?: number;
   limit?: number;
+  clip?: string;
 };
 
 export async function loadClipsPage(query: ClipQuery = {}): Promise<ClipLibrary> {
@@ -103,6 +104,7 @@ export async function loadClipsPage(query: ClipQuery = {}): Promise<ClipLibrary>
   if (query.dateTo) params.set("date_to", query.dateTo);
   params.set("limit", String(query.limit ?? 12));
   params.set("offset", String(query.offset ?? 0));
+  if (query.clip && /^[0-9a-f-]{36}$/i.test(query.clip)) params.set("clip", query.clip);
   const empty: ClipLibrary = { items: [], total: 0, next_offset: null, lives: [] };
   const result = await authorized((token) =>
     api<ClipLibrary>(`/clips?${params.toString()}`, { token }),

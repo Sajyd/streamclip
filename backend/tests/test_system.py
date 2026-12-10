@@ -89,6 +89,7 @@ async def test_meta_describes_real_capabilities(client: httpx.AsyncClient) -> No
         "ingest_rtmp_url": None,
         "ingest_api_url": "http://app.test/rtmp",
         "social_oauth": True,
+        "google_login": False,
     }
 
 

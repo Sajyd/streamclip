@@ -77,6 +77,44 @@ def _fit(raw: str | None) -> str:
     return "width" if raw == "width" else "height"
 
 
+def _num(raw: object, default: float, lo: float, hi: float) -> float:
+    try:
+        value = float(raw)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return default
+    return min(hi, max(lo, value))
+
+
+def saved_style_props(blob: object) -> dict[str, Any]:
+    """Camel-case layout saved as the org default (camera + gameplay)."""
+    if not isinstance(blob, dict) or not blob:
+        return {}
+    fonts = {"komika", "impact", "montserrat", "bebas", "system"}
+    animations = {"none", "scale", "bounce", "fade"}
+    positions = {"center", "top", "bottom"}
+    font = blob.get("font")
+    animation = blob.get("caption_animation")
+    position = blob.get("caption_position")
+    return {
+        "font": font if font in fonts else "komika",
+        "captionColor": blob.get("caption_color")
+        if isinstance(blob.get("caption_color"), str)
+        else "#FFFFFF",
+        "highlightColor": blob.get("highlight_color")
+        if isinstance(blob.get("highlight_color"), str)
+        else "#FFE566",
+        "captionAnimation": animation if animation in animations else "scale",
+        "captionPosition": position if position in positions else "center",
+        "gameplayFit": _fit(str(blob.get("gameplay_fit") or "")),
+        "gameplayScale": _num(blob.get("gameplay_scale"), 1.0, 0.6, 1.8),
+        "gameplayOffsetX": _num(blob.get("gameplay_offset_x"), 0.0, -40, 40),
+        "gameplayOffsetY": _num(blob.get("gameplay_offset_y"), 0.0, -40, 40),
+        "cameraScale": _num(blob.get("camera_scale"), 1.0, 0.6, 1.8),
+        "cameraOffsetX": _num(blob.get("camera_offset_x"), 0.0, -40, 40),
+        "cameraOffsetY": _num(blob.get("camera_offset_y"), 0.0, -40, 40),
+    }
+
+
 async def post_render_job(url: str, secret: str, payload: dict[str, Any]) -> None:
     """POST one job to the Remotion site. 200/202 means it accepted the work."""
     endpoint = url.rstrip("/") + "/renders"
@@ -371,6 +409,12 @@ async def start_highlight_render(
         elif org_settings is not None and org_settings.content_category_override is not None:
             category = org_settings.content_category_override
         camera_detected = bool(camera.get("detected"))
+        # Manual exports send their own style. Auto render / auto publish do not,
+        # so they use the layout the org saved as default.
+        if style_props is None and org_settings is not None:
+            style_props = saved_style_props(org_settings.caption_style) or None
+            if style_props is not None and gameplay_fit is None:
+                fit = _fit(str(style_props.get("gameplayFit") or fit))
         layout_mode = str(
             style_props.get("layoutMode")
             if style_props and style_props.get("layoutMode")

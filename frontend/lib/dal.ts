@@ -177,8 +177,14 @@ export async function getOnboarding(token: string, next: string): Promise<Onboar
   return unwrap(await api<Onboarding>("/onboarding", { token }), next);
 }
 
-export async function getClips(token: string, next: string): Promise<ClipLibrary> {
-  const data = await unwrap(await api<ClipLibrary>("/clips?limit=12", { token }), next);
+export async function getClips(
+  token: string,
+  next: string,
+  clipId?: string | null,
+): Promise<ClipLibrary> {
+  const params = new URLSearchParams({ limit: "12" });
+  if (clipId && /^[0-9a-f-]{36}$/i.test(clipId)) params.set("clip", clipId);
+  const data = await unwrap(await api<ClipLibrary>(`/clips?${params}`, { token }), next);
   return {
     items: data.items ?? [],
     total: data.total ?? data.items?.length ?? 0,

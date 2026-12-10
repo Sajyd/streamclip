@@ -61,6 +61,7 @@ async def list_clips(
     date_to: datetime | None = None,
     limit: int = Query(default=12, ge=1, le=24),
     offset: int = Query(default=0, ge=0),
+    clip: uuid.UUID | None = None,
 ) -> ClipList:
     def _aware(value: datetime | None) -> datetime | None:
         if value is None:
@@ -82,6 +83,7 @@ async def list_clips(
             created_to=end,
             limit=limit,
             offset=offset,
+            pin_id=clip,
         )
     previews: dict[uuid.UUID, str] = {}
     if ctx.storage is not None:

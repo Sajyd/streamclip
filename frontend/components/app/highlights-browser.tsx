@@ -3,9 +3,18 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from "react";
 import { useLocale, useTranslations } from "next-intl";
 
+import {
+  getHighlightDefaultStyleAction,
+  saveHighlightDefaultStyleAction,
+} from "@/app/actions/highlights";
 import { HighlightPlayer } from "@/components/app/highlight-player";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { intlLocale, type Locale } from "@/i18n/config";
+import {
+  DEFAULT_HIGHLIGHT_STYLE,
+  loadDefaultHighlightStyle,
+  saveDefaultHighlightStyle,
+} from "@/lib/highlight-style";
 import type { Highlight, HighlightList, StreamSession } from "@/types/api";
 
 type SortKey = "date" | "score" | "live";
@@ -98,6 +107,25 @@ export function HighlightsBrowser({
     const timer = window.setTimeout(() => setDebouncedQ(q), 300);
     return () => window.clearTimeout(timer);
   }, [q]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      const remote = await getHighlightDefaultStyleAction();
+      if (cancelled || !remote) return;
+      if (remote.saved) {
+        saveDefaultHighlightStyle(remote.style, null);
+        return;
+      }
+      const local = loadDefaultHighlightStyle(null);
+      if (JSON.stringify(local) !== JSON.stringify(DEFAULT_HIGHLIGHT_STYLE)) {
+        await saveHighlightDefaultStyleAction(local);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const reload = useCallback(() => {
     const id = ++requestId.current;

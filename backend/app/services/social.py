@@ -370,13 +370,14 @@ async def _youtube_identity(
     *,
     access_token: str,
     user_id: uuid.UUID,
-    api_key: str | None = None,
 ) -> tuple[str, str]:
-    """Channel title when YouTube returns one. A refused channel lookup still connects."""
+    """Channel title when YouTube returns one. A refused channel lookup still connects.
+
+    Do not attach an API key: the OAuth client and the key live in different
+    Google projects, and YouTube answers 400 when both are sent.
+    """
     headers = {"Authorization": f"Bearer {access_token}"}
     params: dict[str, str] = {"part": "snippet", "mine": "true"}
-    if api_key:
-        params["key"] = api_key
     me = await client.get(
         "https://www.googleapis.com/youtube/v3/channels",
         params=params,
@@ -452,7 +453,6 @@ async def complete_oauth(
                 client,
                 access_token=str(tokens["access_token"]),
                 user_id=user_id,
-                api_key=social_upload.youtube_api_key(settings),
             )
         return await upsert_account(
             session,

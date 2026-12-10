@@ -9,7 +9,10 @@ from typing import Any, Literal
 from fastapi import APIRouter, Query
 
 from app.api.deps import Ctx, CurrentPrincipal
+from app.core.errors import NotFoundError
+from app.models.identity import OrganizationSettings
 from app.schemas.api import (
+    HighlightDefaultStyleOut,
     HighlightList,
     HighlightOut,
     HighlightRenderOut,
@@ -114,6 +117,31 @@ async def list_highlights(
         next_offset=page.next_offset,
         total=page.total,
     )
+
+
+@router.get("/highlights/default-style", response_model=HighlightDefaultStyleOut)
+async def get_default_highlight_style(
+    principal: CurrentPrincipal, ctx: Ctx
+) -> HighlightDefaultStyleOut:
+    async with ctx.db.tenant_tx(principal.tenant) as session:
+        row = await session.get(OrganizationSettings, principal.organization_id)
+    blob = row.caption_style if row is not None else {}
+    if not isinstance(blob, dict) or not blob:
+        return HighlightDefaultStyleOut(saved=False, style=HighlightStyle())
+    return HighlightDefaultStyleOut(saved=True, style=HighlightStyle.model_validate(blob))
+
+
+@router.put("/highlights/default-style", response_model=HighlightDefaultStyleOut)
+async def save_default_highlight_style(
+    body: HighlightStyle, principal: CurrentPrincipal, ctx: Ctx
+) -> HighlightDefaultStyleOut:
+    """Layout used by auto render and auto publish (camera and gameplay)."""
+    async with ctx.db.tenant_tx(principal.tenant) as session:
+        row = await session.get(OrganizationSettings, principal.organization_id)
+        if row is None:
+            raise NotFoundError("Réglages introuvables.", code="settings_not_found")
+        row.caption_style = body.model_dump(mode="json")
+    return HighlightDefaultStyleOut(saved=True, style=body)
 
 
 @router.get("/highlights/{highlight_id}", response_model=HighlightOut)

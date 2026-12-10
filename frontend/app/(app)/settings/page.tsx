@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { getLocale, getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
@@ -161,26 +162,39 @@ async function Settings() {
 
         <Card>
           <CardTitle>{t("passwordTitle")}</CardTitle>
-          <CardDescription>{t("passwordDesc")}</CardDescription>
-          <Form action={changePasswordAction} className="mt-5">
-            <Field
-              name="current_password"
-              type="password"
-              label={t("currentPassword")}
-              autoComplete="current-password"
-              required
-            />
-            <Field
-              name="password"
-              type="password"
-              label={t("newPassword")}
-              autoComplete="new-password"
-              minLength={PASSWORD_MIN_LENGTH}
-              required
-              hint={t("passwordHint", { min: PASSWORD_MIN_LENGTH })}
-            />
-            <SubmitButton pendingLabel={t("changePasswordPending")}>{t("changePassword")}</SubmitButton>
-          </Form>
+          <CardDescription>
+            {user.has_password ? t("passwordDesc") : t("googlePasswordDesc")}
+          </CardDescription>
+          {user.has_password ? (
+            <Form action={changePasswordAction} className="mt-5">
+              <Field
+                name="current_password"
+                type="password"
+                label={t("currentPassword")}
+                autoComplete="current-password"
+                required
+              />
+              <Field
+                name="password"
+                type="password"
+                label={t("newPassword")}
+                autoComplete="new-password"
+                minLength={PASSWORD_MIN_LENGTH}
+                required
+                hint={t("passwordHint", { min: PASSWORD_MIN_LENGTH })}
+              />
+              <SubmitButton pendingLabel={t("changePasswordPending")}>
+                {t("changePassword")}
+              </SubmitButton>
+            </Form>
+          ) : capabilities.email_delivery ? (
+            <Link
+              href="/forgot-password"
+              className="mt-5 inline-block text-sm text-brand-300 hover:text-brand-200"
+            >
+              {t("googlePasswordLink")}
+            </Link>
+          ) : null}
         </Card>
 
         {capabilities.social_oauth && canManage ? (
@@ -309,26 +323,30 @@ async function Settings() {
       {canManage ? (
         <Card className="border-danger-500/40">
           <CardTitle>{t("deleteTitle")}</CardTitle>
-          <CardDescription>{t("deleteDesc")}</CardDescription>
-          <Form action={deleteAccountAction} className="mt-5 max-w-md">
-            <Field
-              name="current_password"
-              type="password"
-              label={t("deletePassword")}
-              autoComplete="current-password"
-              required
-            />
-            <Field
-              name="confirmation"
-              label={t("deleteConfirmLabel")}
-              autoComplete="off"
-              autoCapitalize="characters"
-              required
-            />
-            <SubmitButton variant="danger" pendingLabel={t("deletePending")}>
-              {t("deleteSubmit")}
-            </SubmitButton>
-          </Form>
+          <CardDescription>
+            {user.has_password ? t("deleteDesc") : t("googleDeleteDesc")}
+          </CardDescription>
+          {user.has_password ? (
+            <Form action={deleteAccountAction} className="mt-5 max-w-md">
+              <Field
+                name="current_password"
+                type="password"
+                label={t("deletePassword")}
+                autoComplete="current-password"
+                required
+              />
+              <Field
+                name="confirmation"
+                label={t("deleteConfirmLabel")}
+                autoComplete="off"
+                autoCapitalize="characters"
+                required
+              />
+              <SubmitButton variant="danger" pendingLabel={t("deletePending")}>
+                {t("deleteSubmit")}
+              </SubmitButton>
+            </Form>
+          ) : null}
         </Card>
       ) : null}
     </div>

@@ -4,12 +4,16 @@ import { Player } from "@remotion/player";
 import { useActionState, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
-import { renderHighlightAction } from "@/app/actions/highlights";
+import {
+  renderHighlightAction,
+  saveHighlightDefaultStyleAction,
+} from "@/app/actions/highlights";
 import { HighlightStyleControls } from "@/components/app/highlight-style-controls";
 import { ViralHighlight, COMPOSITION } from "@/remotion/ViralHighlight";
 import { idleState, type FormState } from "@/lib/form-state";
 import {
   DEFAULT_HIGHLIGHT_STYLE,
+  HIGHLIGHT_DEFAULT_STYLE_EVENT,
   loadHighlightStyle,
   saveDefaultHighlightStyle,
   saveHighlightStyle,
@@ -62,6 +66,7 @@ export function HighlightPlayer({
   );
   useActionToast(renderState);
   const [clipStatus, setClipStatus] = useState(highlight.clip_status ?? null);
+  const [clipId, setClipId] = useState<string | null>(highlight.clip_id ?? null);
   const previousStatus = useRef(highlight.clip_status ?? null);
   const detailHref = `/highlights/${highlight.id}`;
   // Gallery cards: hard navigation (plain <a>) — Next Link soft-nav is aborted by
@@ -70,7 +75,8 @@ export function HighlightPlayer({
 
   useEffect(() => {
     setClipStatus(highlight.clip_status ?? null);
-  }, [highlight.id, highlight.clip_status]);
+    setClipId(highlight.clip_id ?? null);
+  }, [highlight.id, highlight.clip_id, highlight.clip_status]);
 
   useEffect(() => {
     if (renderState.status === "success") {
@@ -98,6 +104,7 @@ export function HighlightPlayer({
       const next = await fetchHighlight(highlight.id, controller.signal);
       if (cancelled || !next) return;
       setClipStatus(next.clip_status ?? null);
+      setClipId(next.clip_id ?? null);
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 4000);
@@ -159,7 +166,10 @@ export function HighlightPlayer({
   }, [highlight.id]);
 
   useEffect(() => {
-    setStyle(loadHighlightStyle(highlight.id, sessionId));
+    const apply = () => setStyle(loadHighlightStyle(highlight.id, sessionId));
+    apply();
+    window.addEventListener(HIGHLIGHT_DEFAULT_STYLE_EVENT, apply);
+    return () => window.removeEventListener(HIGHLIGHT_DEFAULT_STYLE_EVENT, apply);
   }, [highlight.id, sessionId]);
 
   function updateStyle(next: HighlightStyle) {
@@ -169,6 +179,7 @@ export function HighlightPlayer({
 
   function saveAsDefault() {
     saveDefaultHighlightStyle(style, sessionId);
+    void saveHighlightDefaultStyleAction(style);
     toast(t("styleSavedDefault"), "success");
   }
 
@@ -217,68 +228,73 @@ export function HighlightPlayer({
 
   return (
     <Card className="overflow-hidden">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
-            {t("score", { value: Math.round(highlight.score * 100) })}
-          </p>
-          <CardTitle className="mt-2 truncate">
-            <a href={detailHref} className="hover:text-brand-200">
-              {highlight.title}
-            </a>
-          </CardTitle>
-          <CardDescription className="mt-1 line-clamp-2">{highlight.description}</CardDescription>
-          {highlight.hashtags.length > 0 ? (
-            <p className="mt-2 text-xs text-brand-300">{highlight.hashtags.join(" ")}</p>
-          ) : null}
-          {showLiveLink ? (
-            <p className="mt-2 text-xs text-ink-500">
-              <a
-                href={`/live/${highlight.stream_session_id}`}
-                className="text-brand-300 hover:text-brand-200"
-              >
-                {highlight.live_title?.trim() || t("viewLive")}
-              </a>
-              {" · "}
-              {formatDateTime(highlight.created_at, timeZone)}
+      <div className="space-y-3">
+        <div className="grid grid-cols-2 items-start gap-3">
+          <div className="min-w-0">
+            <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">
+              {t("score", { value: Math.round(highlight.score * 100) })}
             </p>
-          ) : null}
-        </div>
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Badge tone="brand">{highlight.category}</Badge>
-          {highlight.camera.detected ? <Badge tone="neutral">{t("streamerCam")}</Badge> : null}
-          {highlight.triggers?.includes("chat") ? <Badge tone="neutral">{t("chat")}</Badge> : null}
-          {highlight.triggers?.includes("audio") ? (
-            <Badge tone="neutral">{t("volume")}</Badge>
-          ) : null}
-          {clipStatus === "ready" ? (
-            <a href="/clips" className={buttonClasses({ variant: "secondary", size: "sm" })}>
-              {t("viewClip")}
-            </a>
-          ) : null}
-          {isRenderingStatus(clipStatus) ? (
-            <span className="rounded-full bg-brand-500/15 px-3 py-1 text-xs font-medium text-brand-200">
-              {t("rendering")}
-            </span>
-          ) : (
-            <form action={renderAction}>
-              <input type="hidden" name="highlight_id" value={highlight.id} />
-              <input type="hidden" name="gameplay_fit" value={style.gameplay_fit} />
-              <input type="hidden" name="style_json" value={JSON.stringify(style)} />
-              <button
-                type="submit"
-                disabled={renderPending || !highlight.media_available}
-                className={buttonClasses({ size: "sm" })}
+            <CardTitle className="mt-2 break-words">
+              <a href={detailHref} className="hover:text-brand-200">
+                {highlight.title}
+              </a>
+            </CardTitle>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
+            <Badge tone="brand">{highlight.category}</Badge>
+            {highlight.camera.detected ? <Badge tone="neutral">{t("streamerCam")}</Badge> : null}
+            {highlight.triggers?.includes("chat") ? <Badge tone="neutral">{t("chat")}</Badge> : null}
+            {highlight.triggers?.includes("audio") ? (
+              <Badge tone="neutral">{t("volume")}</Badge>
+            ) : null}
+            {clipId ? (
+              <a
+                href={`/clips?clip=${clipId}`}
+                className={buttonClasses({ variant: "secondary", size: "sm" })}
               >
-                {renderPending
-                  ? t("submitting")
-                  : clipStatus === "failed"
-                    ? t("retry")
-                    : t("export")}
-              </button>
-            </form>
-          )}
+                {t("viewClip")}
+              </a>
+            ) : null}
+            {isRenderingStatus(clipStatus) ? (
+              <span className="rounded-full bg-brand-500/15 px-3 py-1 text-xs font-medium text-brand-200">
+                {t("rendering")}
+              </span>
+            ) : (
+              <form action={renderAction}>
+                <input type="hidden" name="highlight_id" value={highlight.id} />
+                <input type="hidden" name="gameplay_fit" value={style.gameplay_fit} />
+                <input type="hidden" name="style_json" value={JSON.stringify(style)} />
+                <button
+                  type="submit"
+                  disabled={renderPending || !highlight.media_available}
+                  className={buttonClasses({ size: "sm" })}
+                >
+                  {renderPending
+                    ? t("submitting")
+                    : clipStatus === "failed"
+                      ? t("retry")
+                      : t("export")}
+                </button>
+              </form>
+            )}
+          </div>
         </div>
+        <CardDescription className="line-clamp-2">{highlight.description}</CardDescription>
+        {highlight.hashtags.length > 0 ? (
+          <p className="text-xs text-brand-300">{highlight.hashtags.join(" ")}</p>
+        ) : null}
+        {showLiveLink ? (
+          <p className="text-xs text-ink-500">
+            <a
+              href={`/live/${highlight.stream_session_id}`}
+              className="text-brand-300 hover:text-brand-200"
+            >
+              {highlight.live_title?.trim() || t("viewLive")}
+            </a>
+            {" · "}
+            {formatDateTime(highlight.created_at, timeZone)}
+          </p>
+        ) : null}
       </div>
 
       <div

@@ -15,7 +15,7 @@ import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
 import { idleState, type FormState } from "@/lib/form-state";
-import { cx, formatDateTime } from "@/lib/format";
+import { formatDateTime } from "@/lib/format";
 import type { Clip, ClipLibrary, ClipPublication } from "@/types/api";
 
 const CATEGORY_IDS = [
@@ -170,10 +170,12 @@ export function ClipsLibrary({
   initial,
   timeZone,
   platforms = [],
+  focusClipId = null,
 }: {
   initial: ClipLibrary;
   timeZone: string;
   platforms?: string[];
+  focusClipId?: string | null;
 }) {
   const t = useTranslations("clipsUi");
   const [items, setItems] = useState(initial.items);
@@ -206,8 +208,15 @@ export function ClipsLibrary({
       dateTo: dateTo || undefined,
       offset,
       limit: PAGE,
+      clip: focusClipId || undefined,
     };
   }
+
+  useEffect(() => {
+    if (!focusClipId) return;
+    const node = document.getElementById(`clip-${focusClipId}`);
+    node?.scrollIntoView({ block: "center" });
+  }, [focusClipId, items]);
 
   async function reload() {
     setLoading(true);
@@ -352,7 +361,12 @@ export function ClipsLibrary({
           {items.map((clip) => (
             <li
               key={clip.id}
-              className="flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4 sm:flex-row"
+              id={`clip-${clip.id}`}
+              className={
+                focusClipId === clip.id
+                  ? "flex scroll-mt-24 flex-col gap-4 rounded-2xl border border-brand-400 bg-ink-950/40 p-4 ring-2 ring-brand-400/60 sm:flex-row"
+                  : "flex flex-col gap-4 rounded-2xl border border-white/10 bg-ink-950/40 p-4 sm:flex-row"
+              }
             >
               <div className="mx-auto w-full max-w-[220px] shrink-0 overflow-hidden rounded-xl bg-black sm:mx-0">
                 {clip.preview_url ? (
@@ -369,66 +383,70 @@ export function ClipsLibrary({
                   </div>
                 )}
               </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                <div className="min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <p className="truncate font-medium text-white">{clip.title}</p>
-                    <Badge
-                      tone={
-                        clip.status === "ready"
-                          ? "ok"
-                          : clip.status === "failed"
-                            ? "danger"
-                            : "brand"
-                      }
-                    >
-                      {statusLabel(clip.status, t)}
-                    </Badge>
-                  </div>
-                  <p className="mt-1 text-sm text-ink-400">
-                    {categoryLabel(clip.category, t)}
-                    {" · "}
-                    {formatDuration(clip.duration_ms)}
-                    {" · "}
-                    {formatDateTime(clip.created_at, timeZone)}
-                    {clip.live_title ? ` · ${clip.live_title}` : ""}
-                  </p>
-                  <PublicationPills items={clip.publications ?? []} />
-                  {clip.description ? (
-                    <p className={cx("mt-1 line-clamp-2 text-sm text-ink-300")}>{clip.description}</p>
-                  ) : null}
-                </div>
-                <div className="flex shrink-0 flex-col items-end gap-2">
-                  <DownloadButton clip={clip} />
-                  {clip.download_available && platforms.includes("tiktok") ? (
-                    <TikTokPostForm
-                      clipId={clip.id}
-                      defaultTitle={clip.title}
-                      onDone={() => {
-                        void reload();
-                      }}
-                    />
-                  ) : null}
-                  {clip.download_available && platforms.length > 0
-                    ? platforms
-                        .filter((platform) => platform !== "tiktok")
-                        .map((platform) => (
-                          <PublishButton
-                            key={platform}
-                            clipId={clip.id}
-                            platform={platform}
-                            onDone={() => {
-                              void reload();
-                            }}
-                          />
-                        ))
-                    : null}
-                  {clip.download_available && platforms.length === 0 ? (
-                    <p className="max-w-48 text-right text-xs text-ink-500">
-                      {t("connectToPublish")}
+              <div className="flex min-w-0 flex-1 flex-col gap-3">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="font-medium break-words text-white">{clip.title}</p>
+                      <Badge
+                        tone={
+                          clip.status === "ready"
+                            ? "ok"
+                            : clip.status === "failed"
+                              ? "danger"
+                              : "brand"
+                        }
+                      >
+                        {statusLabel(clip.status, t)}
+                      </Badge>
+                    </div>
+                    <p className="mt-1 text-sm text-ink-400">
+                      {categoryLabel(clip.category, t)}
+                      {" · "}
+                      {formatDuration(clip.duration_ms)}
+                      {" · "}
+                      {formatDateTime(clip.created_at, timeZone)}
+                      {clip.live_title ? ` · ${clip.live_title}` : ""}
                     </p>
-                  ) : null}
+                    <PublicationPills items={clip.publications ?? []} />
+                  </div>
+                  <div className="flex shrink-0 flex-wrap justify-end gap-2">
+                    <DownloadButton clip={clip} />
+                    {clip.download_available && platforms.includes("tiktok") ? (
+                      <TikTokPostForm
+                        clipId={clip.id}
+                        defaultTitle={clip.title}
+                        onDone={() => {
+                          void reload();
+                        }}
+                      />
+                    ) : null}
+                    {clip.download_available && platforms.length > 0
+                      ? platforms
+                          .filter((platform) => platform !== "tiktok")
+                          .map((platform) => (
+                            <PublishButton
+                              key={platform}
+                              clipId={clip.id}
+                              platform={platform}
+                              onDone={() => {
+                                void reload();
+                              }}
+                            />
+                          ))
+                      : null}
+                    {clip.download_available && platforms.length === 0 ? (
+                      <p className="max-w-48 text-right text-xs text-ink-500">
+                        {t("connectToPublish")}
+                      </p>
+                    ) : null}
+                  </div>
                 </div>
+                {clip.description ? (
+                  <p className="text-sm leading-relaxed whitespace-pre-wrap text-ink-300">
+                    {clip.description}
+                  </p>
+                ) : null}
               </div>
             </li>
           ))}

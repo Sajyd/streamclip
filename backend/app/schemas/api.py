@@ -50,6 +50,20 @@ class LoginRequest(ApiModel):
     password: Password
 
 
+class GoogleStartRequest(ApiModel):
+    accept_terms: bool = False
+    next: Annotated[str | None, Field(max_length=200)] = None
+
+
+class GoogleStartResponse(ApiModel):
+    authorize_url: str
+
+
+class GoogleCallbackRequest(ApiModel):
+    code: Annotated[str, Field(min_length=1, max_length=2048)]
+    state: Annotated[str, Field(min_length=1, max_length=4096)]
+
+
 class RefreshRequest(ApiModel):
     refresh_token: OpaqueToken
 
@@ -92,6 +106,8 @@ class UserOut(ApiModel):
     locale: str
     timezone: str
     email_verified: bool
+    # False for an account that only signs in with Google.
+    has_password: bool
     platform_role: str
     created_at: datetime
 
@@ -99,6 +115,13 @@ class UserOut(ApiModel):
 class AuthResponse(ApiModel):
     user: UserOut
     tokens: Tokens
+
+
+class GoogleAuthResponse(ApiModel):
+    user: UserOut
+    tokens: Tokens
+    next_path: str
+    created: bool
 
 
 class SessionOut(ApiModel):
@@ -140,6 +163,8 @@ class Capabilities(ApiModel):
     ingest_api_url: str | None
     # Official OAuth for social networks (YouTube / TikTok / Instagram).
     social_oauth: bool
+    # Sign-in / sign-up with Google. True when a Google OAuth client is configured.
+    google_login: bool
 
 
 class MetaResponse(ApiModel):
@@ -294,6 +319,11 @@ class HighlightStyle(ApiModel):
     camera_scale: Annotated[float, Field(ge=0.6, le=1.8)] = 1.0
     camera_offset_x: Annotated[float, Field(ge=-40, le=40)] = 0.0
     camera_offset_y: Annotated[float, Field(ge=-40, le=40)] = 0.0
+
+
+class HighlightDefaultStyleOut(ApiModel):
+    saved: bool = False
+    style: HighlightStyle = Field(default_factory=lambda: HighlightStyle())
 
 
 class HighlightRenderRequest(ApiModel):

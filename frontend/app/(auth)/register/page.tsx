@@ -4,7 +4,7 @@ import { getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
 import { registerAction } from "@/app/actions/auth";
-import { RedirectIfSignedIn } from "@/components/auth/auth-helpers";
+import { GoogleSignIn, ReasonNotice, RedirectIfSignedIn } from "@/components/auth/auth-helpers";
 import { Checkbox, Field, Form, SubmitButton } from "@/components/ui/form";
 import { defaultLocale } from "@/i18n/config";
 import { PASSWORD_MIN_LENGTH } from "@/lib/constants";
@@ -21,6 +21,7 @@ async function RegisterForm() {
     <>
       <h1 className="text-2xl font-semibold tracking-tight text-white">{t("registerTitle")}</h1>
       <p className="mt-2 mb-6 text-sm text-ink-300">{t("registerSubtitle")}</p>
+      <GoogleSignIn acceptTerms />
       <Form action={registerAction}>
         <Field
           name="display_name"
@@ -64,11 +65,14 @@ async function RegisterForm() {
   );
 }
 
-export default function RegisterPage() {
+export default function RegisterPage({ searchParams }: PageProps<"/register">) {
   return (
     <>
       <Suspense fallback={null}>
         <RedirectIfSignedIn />
+      </Suspense>
+      <Suspense fallback={null}>
+        <ReasonNotice searchParams={searchParams} />
       </Suspense>
       <Suspense
         fallback={<div className="h-64 animate-pulse rounded-xl bg-white/5" aria-hidden />}

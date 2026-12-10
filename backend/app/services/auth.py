@@ -190,6 +190,68 @@ async def _revoke_sessions(
 # --- Registration and sign-in ------------------------------------------------
 
 
+async def _insert_account(
+    ctx: AppContext,
+    session: AsyncSession,
+    *,
+    email: str,
+    password_hash: str | None,
+    display_name: str | None,
+    marketing_opt_in: bool,
+    now: datetime,
+    email_verified_at: datetime | None,
+    google_sub: str | None,
+    meta: RequestMeta,
+    audit_action: str,
+) -> tuple[User, uuid.UUID, TokenPair]:
+    """Personal organization, free plan, and a first session. Caller owns the transaction."""
+    user = User(
+        email=email,
+        password_hash=password_hash,
+        google_sub=google_sub,
+        display_name=display_name,
+        terms_version=ctx.settings.terms_version,
+        terms_accepted_at=now,
+        marketing_opt_in=marketing_opt_in,
+        email_verified_at=email_verified_at,
+        last_login_at=now,
+    )
+    session.add(user)
+    await session.flush()
+    organization = Organization(
+        name=(display_name or email.split("@", 1)[0])[:120],
+        owner_user_id=user.id,
+        billing_email=email,
+    )
+    session.add(organization)
+    await session.flush()
+    session.add_all(
+        [
+            Membership(
+                organization_id=organization.id,
+                user_id=user.id,
+                role=MembershipRole.OWNER,
+            ),
+            UserSettings(user_id=user.id),
+            OrganizationSettings(organization_id=organization.id),
+        ]
+    )
+    await start_free_subscription(session, organization.id, now)
+    tokens = await _open_session(
+        ctx, session, user_id=user.id, organization_id=organization.id, meta=meta, now=now
+    )
+    audit(
+        session,
+        audit_action,
+        meta=meta,
+        actor_user_id=user.id,
+        organization_id=organization.id,
+        target_type="user",
+        target_id=user.id,
+    )
+    return user, organization.id, tokens
+
+
 async def register(
     ctx: AppContext,
     *,
@@ -219,39 +281,18 @@ async def register(
 
     try:
         async with ctx.db.system_tx() as session:
-            user = User(
+            user, organization_id, tokens = await _insert_account(
+                ctx,
+                session,
                 email=email,
                 password_hash=password_hash,
                 display_name=display_name,
-                terms_version=ctx.settings.terms_version,
-                terms_accepted_at=now,
                 marketing_opt_in=marketing_opt_in,
-                last_login_at=now,
-            )
-            session.add(user)
-            await session.flush()
-            # Every account owns a personal organization: the tenant boundary.
-            organization = Organization(
-                name=(display_name or email.split("@", 1)[0])[:120],
-                owner_user_id=user.id,
-                billing_email=email,
-            )
-            session.add(organization)
-            await session.flush()
-            session.add_all(
-                [
-                    Membership(
-                        organization_id=organization.id,
-                        user_id=user.id,
-                        role=MembershipRole.OWNER,
-                    ),
-                    UserSettings(user_id=user.id),
-                    OrganizationSettings(organization_id=organization.id),
-                ]
-            )
-            await start_free_subscription(session, organization.id, now)
-            tokens = await _open_session(
-                ctx, session, user_id=user.id, organization_id=organization.id, meta=meta, now=now
+                now=now,
+                email_verified_at=None,
+                google_sub=None,
+                meta=meta,
+                audit_action="auth.register",
             )
             if ctx.mailer.enabled:
                 await enqueue(
@@ -259,17 +300,8 @@ async def register(
                     "email.verification",
                     {"user_id": str(user.id)},
                     idempotency_key=f"email.verification:{user.id}:signup",
-                    organization_id=organization.id,
+                    organization_id=organization_id,
                 )
-            audit(
-                session,
-                "auth.register",
-                meta=meta,
-                actor_user_id=user.id,
-                organization_id=organization.id,
-                target_type="user",
-                target_id=user.id,
-            )
     except IntegrityError as exc:
         if _is_unique_violation(exc, "uq_users_email"):
             await audit_independent(
@@ -305,7 +337,8 @@ async def login(
         user = (await session.execute(select(User).where(User.email == email))).scalar_one_or_none()
 
     # Hashing happens outside any transaction: no connection is held meanwhile.
-    if user is None:
+    # A Google-only account has no password: spend the same time, then fail.
+    if user is None or not user.password_hash:
         await verify_dummy_password(password)
         password_ok = False
     else:
@@ -338,7 +371,11 @@ async def login(
             )
         raise invalid  # account being deleted: it no longer exists for its owner
 
-    upgraded_hash = await hash_password(password) if needs_rehash(user.password_hash) else None
+    upgraded_hash = (
+        await hash_password(password)
+        if user.password_hash and needs_rehash(user.password_hash)
+        else None
+    )
     now = datetime.now(UTC)
     async with ctx.db.system_tx() as session:
         organization_id = (
@@ -723,6 +760,13 @@ async def change_password(
     await ctx.rate_limiter.check(limits.PASSWORD_CHANGE_PER_USER, str(principal.user_id))
     async with ctx.db.system_tx() as session:
         user = await session.get_one(User, principal.user_id)
+    if not user.password_hash:
+        raise AppError(
+            "Ce compte se connecte avec Google. "
+            "Utilisez « mot de passe oublié » pour en définir un.",
+            code="password_not_set",
+            status_code=422,
+        )
     if not await verify_password(user.password_hash, current_password):
         await audit_independent(
             ctx.db,

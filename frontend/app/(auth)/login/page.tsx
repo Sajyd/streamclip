@@ -6,6 +6,7 @@ import { Suspense } from "react";
 import { loginAction } from "@/app/actions/auth";
 import {
   ForgotPasswordLink,
+  GoogleSignIn,
   QueryField,
   ReasonNotice,
   RedirectIfSignedIn,
@@ -29,6 +30,9 @@ export default async function LoginPage({ searchParams }: PageProps<"/login">) {
       <p className="mt-2 mb-6 text-sm text-ink-300">{t("loginSubtitle")}</p>
       <Suspense fallback={null}>
         <ReasonNotice searchParams={searchParams} />
+      </Suspense>
+      <Suspense fallback={null}>
+        <GoogleSignIn searchParams={searchParams} acceptTerms={false} />
       </Suspense>
       <Form action={loginAction}>
         <Suspense fallback={null}>

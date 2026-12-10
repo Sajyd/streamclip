@@ -15,7 +15,7 @@ from app.context import AppContext
 from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.models.analysis import HighlightCandidate
 from app.models.clips import Clip
-from app.models.enums import CandidateStatus
+from app.models.enums import CandidateStatus, ClipStatus
 from app.models.identity import OrganizationSettings
 from app.models.media import StreamSession
 from app.services.auth import Principal
@@ -118,14 +118,22 @@ async def _attach_clips(
             .order_by(Clip.created_at.desc())
         )
     ).scalars()
+    # Newest clip drives the rendering badge. The link target is the newest
+    # clip that actually finished rendering, when several exist.
     latest: dict[uuid.UUID, Clip] = {}
+    latest_ready: dict[uuid.UUID, Clip] = {}
     for clip in clips:
-        if clip.highlight_candidate_id and clip.highlight_candidate_id not in latest:
-            latest[clip.highlight_candidate_id] = clip
+        highlight_id = clip.highlight_candidate_id
+        if highlight_id is None:
+            continue
+        if highlight_id not in latest:
+            latest[highlight_id] = clip
+        if clip.status is ClipStatus.READY and highlight_id not in latest_ready:
+            latest_ready[highlight_id] = clip
     return [
         replace(
             row,
-            clip_id=latest[row.id].id if row.id in latest else None,
+            clip_id=latest_ready[row.id].id if row.id in latest_ready else None,
             clip_status=latest[row.id].status.value if row.id in latest else None,
         )
         for row in rows

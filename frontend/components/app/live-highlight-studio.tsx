@@ -1,8 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
+import {
+  getHighlightDefaultStyleAction,
+  saveHighlightDefaultStyleAction,
+} from "@/app/actions/highlights";
 import { HighlightPlayer } from "@/components/app/highlight-player";
 import { HighlightStyleControls } from "@/components/app/highlight-style-controls";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
@@ -30,14 +34,36 @@ export function LiveHighlightStudio({
 }: Props) {
   const t = useTranslations("liveUi");
   const [defaultStyle, setDefaultStyle] = useState<HighlightStyle>(DEFAULT_HIGHLIGHT_STYLE);
+  const saveTimer = useRef<number | null>(null);
 
   useEffect(() => {
-    setDefaultStyle(loadDefaultHighlightStyle(liveId));
+    let cancelled = false;
+    void (async () => {
+      const remote = await getHighlightDefaultStyleAction();
+      if (cancelled) return;
+      if (remote?.saved) {
+        saveDefaultHighlightStyle(remote.style, liveId);
+        setDefaultStyle(remote.style);
+        return;
+      }
+      const local = loadDefaultHighlightStyle(liveId);
+      setDefaultStyle(local);
+      if (JSON.stringify(local) !== JSON.stringify(DEFAULT_HIGHLIGHT_STYLE)) {
+        await saveHighlightDefaultStyleAction(local);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, [liveId]);
 
   function updateDefaultStyle(next: HighlightStyle) {
     setDefaultStyle(next);
     saveDefaultHighlightStyle(next, liveId);
+    if (saveTimer.current != null) window.clearTimeout(saveTimer.current);
+    saveTimer.current = window.setTimeout(() => {
+      void saveHighlightDefaultStyleAction(next);
+    }, 400);
   }
 
   return (

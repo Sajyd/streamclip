@@ -57,6 +57,7 @@ async def list_clips(
     created_to: datetime | None = None,
     limit: int = 12,
     offset: int = 0,
+    pin_id: uuid.UUID | None = None,
 ) -> tuple[list[ClipRow], int, list[ClipLiveOption]]:
     limit = max(1, min(limit, 24))
     offset = max(0, offset)
@@ -75,15 +76,26 @@ async def list_clips(
             await session.execute(select(func.count()).select_from(Clip).where(*filters))
         ).scalar_one()
     )
-    clips = (
-        await session.execute(
-            select(Clip)
-            .where(*filters)
-            .order_by(Clip.created_at.desc())
-            .offset(offset)
-            .limit(limit)
-        )
-    ).scalars().all()
+    clips = list(
+        (
+            await session.execute(
+                select(Clip)
+                .where(*filters)
+                .order_by(Clip.created_at.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        ).scalars().all()
+    )
+    if pin_id is not None and all(clip.id != pin_id for clip in clips):
+        pinned = await session.get(Clip, pin_id)
+        if (
+            pinned is not None
+            and pinned.organization_id == organization_id
+            and pinned.deleted_at is None
+            and (stream_session_id is None or pinned.stream_session_id == stream_session_id)
+        ):
+            clips.insert(0, pinned)
     live_rows = (
         await session.execute(
             select(StreamSession)

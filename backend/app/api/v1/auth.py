@@ -11,6 +11,10 @@ from app.schemas.api import (
     AuthResponse,
     ChangePasswordRequest,
     ForgotPasswordRequest,
+    GoogleAuthResponse,
+    GoogleCallbackRequest,
+    GoogleStartRequest,
+    GoogleStartResponse,
     LoginRequest,
     Message,
     RefreshRequest,
@@ -22,6 +26,7 @@ from app.schemas.api import (
     UserOut,
 )
 from app.services import auth as auth_service
+from app.services import google_auth
 from app.services.auth import TokenPair
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -35,6 +40,7 @@ def user_out(user: User) -> UserOut:
         locale=user.locale,
         timezone=user.timezone,
         email_verified=user.email_verified_at is not None,
+        has_password=user.password_hash is not None,
         platform_role=user.platform_role.value,
         created_at=user.created_at,
     )
@@ -72,6 +78,28 @@ async def login(body: LoginRequest, ctx: Ctx, meta: Meta) -> AuthResponse:
         ctx, email=body.email, password=body.password, meta=meta
     )
     return AuthResponse(user=user_out(user), tokens=tokens_out(tokens))
+
+
+@router.post("/google/start", response_model=GoogleStartResponse)
+async def google_start(body: GoogleStartRequest, ctx: Ctx) -> GoogleStartResponse:
+    return GoogleStartResponse(
+        authorize_url=google_auth.start_google_oauth(
+            ctx.settings, accept_terms=body.accept_terms, next_path=body.next
+        )
+    )
+
+
+@router.post("/google/callback", response_model=GoogleAuthResponse)
+async def google_callback(body: GoogleCallbackRequest, ctx: Ctx, meta: Meta) -> GoogleAuthResponse:
+    result = await google_auth.complete_google_oauth(
+        ctx, code=body.code, state=body.state, meta=meta
+    )
+    return GoogleAuthResponse(
+        user=user_out(result.user),
+        tokens=tokens_out(result.tokens),
+        next_path=result.next_path,
+        created=result.created,
+    )
 
 
 @router.post("/refresh", response_model=Tokens)

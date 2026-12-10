@@ -15,6 +15,8 @@ export type Capabilities = {
   /** Status / docs URL (not the OBS server field). */
   ingest_api_url: string | null;
   social_oauth: boolean;
+  /** Sign-in with Google is configured on the API. */
+  google_login: boolean;
 };
 
 export type Onboarding = {
@@ -174,6 +176,8 @@ export type User = {
   locale: string;
   timezone: string;
   email_verified: boolean;
+  /** False when the account only signs in with Google. */
+  has_password: boolean;
   platform_role: "user" | "support" | "admin";
   created_at: string;
 };
@@ -188,6 +192,11 @@ export type Tokens = {
 };
 
 export type AuthResponse = { user: User; tokens: Tokens };
+
+export type GoogleAuthResponse = AuthResponse & {
+  next_path: string;
+  created: boolean;
+};
 
 export type Organization = { id: string; name: string; role: "owner" | "admin" | "member" };
 
