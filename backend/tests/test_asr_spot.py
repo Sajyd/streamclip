@@ -1,4 +1,4 @@
-"""The shared Whisper spot is spot-only and stays inside the user-data cap."""
+"""The shared Whisper GPU is a Paris spot and stays inside the user-data cap."""
 
 from __future__ import annotations
 
@@ -55,10 +55,27 @@ class _Client:
             return {"Subnets": [{"SubnetId": "subnet-a", "VpcId": "vpc-1"}]}
         return {
             "Subnets": [
-                {"SubnetId": "subnet-a", "AvailabilityZone": "eu-north-1a"},
-                {"SubnetId": "subnet-b", "AvailabilityZone": "eu-north-1b"},
+                {
+                    "SubnetId": "subnet-a",
+                    "AvailabilityZone": "eu-west-3a",
+                    "MapPublicIpOnLaunch": True,
+                },
+                {
+                    "SubnetId": "subnet-b",
+                    "AvailabilityZone": "eu-west-3b",
+                    "MapPublicIpOnLaunch": True,
+                },
             ]
         }
+
+    def describe_vpcs(self, **_kwargs):
+        return {"Vpcs": [{"VpcId": "vpc-paris"}]}
+
+    def describe_security_groups(self, **_kwargs):
+        return {"SecurityGroups": [{"GroupId": "sg-paris"}]}
+
+    def create_tags(self, **_kwargs):
+        return {}
 
     def authorize_security_group_ingress(self, **_kwargs):
         return {}
@@ -98,25 +115,24 @@ def test_asr_user_data_stays_under_the_ec2_cap() -> None:
     compile(server, "streamclip-asr.py", "exec")
 
 
-def test_a_g4dn_setting_is_ignored() -> None:
+def test_a_g6f_setting_is_ignored() -> None:
     settings = _Settings()
-    settings.asr_instance_type = "g4dn.xlarge"
-    assert asr_spot._instance_types(settings) == ["g6f.large", "g6f.xlarge"]
+    settings.asr_instance_type = "g6f.large"
+    assert asr_spot._instance_type(settings) == "g4dn.xlarge"
     settings.asr_instance_type = "g5.xlarge"
-    assert "g5.xlarge" not in asr_spot._instance_types(settings)
-    settings.asr_instance_type = "g6.xlarge"
-    assert asr_spot._instance_types(settings) == ["g6f.large", "g6f.xlarge"]
+    assert asr_spot._instance_type(settings) == "g4dn.xlarge"
 
 
-def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
+def test_launch_is_a_paris_g4dn_spot_with_a_public_address() -> None:
     asr_spot._AMI_CACHE = None
     client = _Client()
     instance_id = asr_spot._launch(client, _Settings())
 
     assert instance_id == "i-asr"
+    assert asr_spot._LAST_REGION == "eu-west-3"
     assert len(client.calls) == 1
     params = client.calls[0]
-    assert params["InstanceType"] == "g6f.large"
+    assert params["InstanceType"] == "g4dn.xlarge"
     spot = params["InstanceMarketOptions"]["SpotOptions"]
     assert params["InstanceMarketOptions"]["MarketType"] == "spot"
     assert spot["SpotInstanceType"] == "persistent"
@@ -124,76 +140,41 @@ def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     assert params["InstanceInitiatedShutdownBehavior"] == "stop"
     assert params["NetworkInterfaces"][0]["AssociatePublicIpAddress"] is True
     assert params["NetworkInterfaces"][0]["SubnetId"] == "subnet-b"
+    assert params["NetworkInterfaces"][0]["Groups"] == ["sg-paris"]
     assert isinstance(params["UserData"], bytes)
 
 
-def test_launch_falls_back_to_the_next_fractional_gpu_when_g6f_large_is_full() -> None:
+def test_an_unsupported_zone_does_not_hide_a_capacity_miss() -> None:
     asr_spot._AMI_CACHE = None
 
-    class _NoG6fLarge(_Client):
+    class _Mixed(_Client):
         def run_instances(self, **kwargs):
-            if kwargs["InstanceType"] == "g6f.large":
+            subnet = kwargs["NetworkInterfaces"][0]["SubnetId"]
+            if subnet == "subnet-a":
                 raise ClientError(
                     {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
                     "RunInstances",
                 )
-            if kwargs["InstanceType"] != "g6f.xlarge":
-                raise ClientError(
-                    {"Error": {"Code": "Unsupported", "Message": "no"}},
-                    "RunInstances",
-                )
-            self.calls.append(kwargs)
-            return {"Instances": [{"InstanceId": "i-small"}]}
-
-    client = _NoG6fLarge()
-    assert asr_spot._launch(client, _Settings()) == "i-small"
-    assert [call["InstanceType"] for call in client.calls] == ["g6f.xlarge"]
-    spot = client.calls[0]["InstanceMarketOptions"]
-    assert spot["MarketType"] == "spot"
-    assert "InstanceMarketOptions" in client.calls[0]
-
-
-def test_launch_tries_another_eu_region_when_stockholm_has_no_gpu(monkeypatch) -> None:
-    asr_spot._AMI_CACHE = None
-
-    class _Full(_Client):
-        def run_instances(self, **kwargs):
             raise ClientError(
-                {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
+                {"Error": {"Code": "Unsupported", "Message": "not in this zone"}},
                 "RunInstances",
             )
 
-    class _Ready(_Client):
-        def run_instances(self, **kwargs):
-            self.calls.append(kwargs)
-            return {"Instances": [{"InstanceId": "i-ie"}]}
-
-    ireland = _Ready()
-    monkeypatch.setattr(
-        asr_spot,
-        "_other_region_targets",
-        lambda _settings: [("eu-west-1", ireland, ["subnet-ie"], "sg-ie")],
-    )
-    assert asr_spot._launch(_Full(), _Settings()) == "i-ie"
-    assert ireland.calls[0]["InstanceType"] == "g6f.large"
-    assert ireland.calls[0]["NetworkInterfaces"][0]["SubnetId"] == "subnet-ie"
-    assert ireland.calls[0]["NetworkInterfaces"][0]["Groups"] == ["sg-ie"]
-    assert asr_spot._LAST_REGION == "eu-west-1"
-    spot = ireland.calls[0]["InstanceMarketOptions"]
-    assert spot["MarketType"] == "spot"
+    assert asr_spot._launch(_Mixed(), _Settings()) is None
+    assert asr_spot._LAST_LAUNCH_ERROR == "InsufficientInstanceCapacity"
 
 
-def test_a_gpu_outside_stockholm_is_reached_on_its_public_ip() -> None:
+def test_a_public_address_is_what_spots_and_the_api_use() -> None:
     assert asr_spot._reach_host({"PrivateIpAddress": "10.0.0.8"}) == "10.0.0.8"
     assert (
         asr_spot._reach_host(
             {
                 "PrivateIpAddress": "10.1.0.4",
-                "PublicIpAddress": "18.200.1.2",
-                "_asr_region": "eu-west-1",
+                "PublicIpAddress": "15.188.1.2",
+                "_asr_region": "eu-west-3",
             }
         )
-        == "18.200.1.2"
+        == "15.188.1.2"
     )
 
 
@@ -210,7 +191,7 @@ def test_launch_stops_on_a_hard_error_without_trying_smaller_types() -> None:
 
     client = _Denied()
     assert asr_spot._launch(client, _Settings()) is None
-    assert [call["InstanceType"] for call in client.calls] == ["g6f.large"]
+    assert [call["InstanceType"] for call in client.calls] == ["g4dn.xlarge"]
 
 
 def test_three_launch_failures_wait_then_try_again() -> None:
@@ -252,7 +233,7 @@ def _install_fleet(monkeypatch: pytest.MonkeyPatch, fleet: _Fleet) -> None:
                 "InstanceId": fleet.instance_id,
                 "State": {"Name": fleet.state},
                 "PrivateIpAddress": ip,
-                "InstanceType": "g6f.large",
+                "InstanceType": "g4dn.xlarge",
             }
         ]
 

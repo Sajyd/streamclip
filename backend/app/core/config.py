@@ -120,17 +120,17 @@ class Settings(BaseSettings):
     ingest_rtmps_url: str | None = None
 
     # --- ASR / transcription ------------------------------------------------
-    # On the ingest spot: whisper (shared g6f spot, word times) | none.
+    # On the ingest spot: whisper (shared g4dn.xlarge spot in Paris, word times) | none.
     # When the shared GPU is cold/capacity-missed, the analysis spot falls
     # back to Amazon Transcribe on the segment already in S3 (word timings).
     asr_provider: str = "whisper"
     asr_api_key: SecretStr | None = None
     asr_base_url: str = ""
     asr_model: str = "Systran/faster-whisper-large-v3-turbo"
-    # Shared by every live. Persistent spot: start on the first live, stop
-    # after 15 minutes with no media (the model stays on the volume).
-    # Stockholm first; any other EU region when that region has no GPU spot.
-    asr_instance_type: str = "g6f.large"
+    # Shared by every live. Paris (eu-west-3) spot. Stopped after 15 minutes
+    # with no media so the model stays on the volume. Ingest stays in Stockholm
+    # and reaches this box on its public address.
+    asr_instance_type: str = "g4dn.xlarge"
 
     # --- Bedrock multimodal (OpenAI GPT-6 Luna) -----------------------------
     # One regional endpoint covers eu-north-1a, eu-north-1b and eu-north-1c.

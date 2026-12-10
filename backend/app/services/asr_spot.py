@@ -4,14 +4,11 @@ The instance starts when the first live on the platform opens and keeps
 serving until none remain. Fifteen minutes after the last media it is stopped,
 not terminated, so the GPU drivers and the model stay on the volume and the
 next live is a start, not a cold install. An open session with no recent
-media does not keep it up. Spot only: persistent request, stop on
-interruption, no on-demand fallback.
-
-Stockholm is tried first, on the ingest VPC, and the analysis spots post audio
-to that private IP. When no EU-north GPU is free, the same fractional L4
-is tried in the other EU regions (default VPC). Those boxes are reached on their
-public IP. Port 8081 is open there because the security group cannot see the
-Stockholm ingest group; transcribe still requires the hook secret.
+media does not keep it up. Spot only, in Paris (eu-west-3): persistent
+request, stop on interruption, no on-demand fallback. The GPU is not on
+the Stockholm ingest VPC. It has a public address, port 8081 is open, and
+the hook secret still guards transcribe. Ingest spots and the API reach
+that address. The box itself calls the API for its boot log.
 """
 
 from __future__ import annotations
@@ -39,20 +36,10 @@ ASR_IDLE_SECONDS = 15 * 60
 ASR_START_ATTEMPTS = 3
 # A burst of 3 failures pauses briefly, then the next live segment tries again.
 ASR_RETRY_COOLDOWN_SECONDS = 90
-# Fractional L4 only. Both are cheaper than a g4dn.xlarge (~$0.56/h in Stockholm):
-# g6f.large ~$0.21/h, g6f.xlarge ~$0.25/h. A configured g4dn/g5/g6 is ignored.
-ASR_INSTANCE_TYPES = ("g6f.large", "g6f.xlarge")
-# Home region first, then the rest of the EU. Stockholm is not the only option.
-ASR_EU_REGIONS = (
-    "eu-north-1",
-    "eu-central-1",
-    "eu-west-1",
-    "eu-west-2",
-    "eu-west-3",
-    "eu-south-1",
-    "eu-south-2",
-    "eu-central-2",
-)
+# One T4 in Paris. Cheaper there than in Stockholm, and far enough that
+# the ingest spots reach it on a public address. A g6f/g5/g6 setting is ignored.
+ASR_REGION = "eu-west-3"
+ASR_INSTANCE_TYPE = "g4dn.xlarge"
 _AMI_CACHE: dict[str, str] | None = None
 _LAST_LAUNCH_ERROR = ""
 _LAST_INSTANCE_TYPE = ""
@@ -429,7 +416,8 @@ def _ec2(settings: Settings, region: str):
 
 
 def _client(settings: Settings):
-    return _ec2(settings, _home_region(settings))
+    """The speech GPU lives in Paris, not on the Stockholm ingest VPC."""
+    return _ec2(settings, ASR_REGION)
 
 
 def _client_region(client) -> str:
@@ -473,34 +461,7 @@ def _ami_id(client) -> str:
 
 
 def _open_asr_port(client, security_group_id: str) -> None:
-    """Let ingest spots reach :8081. Duplicate rules are the steady state."""
-    from botocore.exceptions import ClientError
-
-    try:
-        client.authorize_security_group_ingress(
-            GroupId=security_group_id,
-            IpPermissions=[
-                {
-                    "IpProtocol": "tcp",
-                    "FromPort": ASR_PORT,
-                    "ToPort": ASR_PORT,
-                    "UserIdGroupPairs": [
-                        {
-                            "GroupId": security_group_id,
-                            "Description": "streamclip shared whisper",
-                        }
-                    ],
-                }
-            ],
-        )
-    except ClientError as exc:
-        code = exc.response.get("Error", {}).get("Code", "")
-        if code != "InvalidPermission.Duplicate":
-            log.warning("asr_spot_ingress_failed", code=code)
-
-
-def _open_asr_port_public(client, security_group_id: str) -> None:
-    """Cross-region spots are not on the ingest VPC. The hook still guards transcribe."""
+    """Ingest spots and the API are outside this VPC. The hook still guards transcribe."""
     from botocore.exceptions import ClientError
 
     try:
@@ -514,7 +475,7 @@ def _open_asr_port_public(client, security_group_id: str) -> None:
                     "IpRanges": [
                         {
                             "CidrIp": "0.0.0.0/0",
-                            "Description": "ingest spots outside this region",
+                            "Description": "ingest spots and api",
                         }
                     ],
                 }
@@ -527,7 +488,7 @@ def _open_asr_port_public(client, security_group_id: str) -> None:
 
 
 def _public_network(client) -> tuple[list[str], str]:
-    """Default-VPC public subnets and a security group in a region we do not own."""
+    """Public subnets and the speech security group in the Paris default VPC."""
     from botocore.exceptions import ClientError
 
     vpcs = (
@@ -535,8 +496,19 @@ def _public_network(client) -> tuple[list[str], str]:
         or []
     )
     if not vpcs:
+        try:
+            created = client.create_default_vpc()
+        except ClientError as exc:
+            log.warning(
+                "asr_spot_vpc_failed",
+                error=str(exc.response.get("Error", {}).get("Code", ""))[:120],
+            )
+            return [], ""
+        vpc_id = (created.get("Vpc") or {}).get("VpcId") or ""
+    else:
+        vpc_id = vpcs[0]["VpcId"]
+    if not vpc_id:
         return [], ""
-    vpc_id = vpcs[0]["VpcId"]
     subnets = (
         client.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}]).get("Subnets")
         or []
@@ -544,7 +516,7 @@ def _public_network(client) -> tuple[list[str], str]:
     ids = [
         row["SubnetId"]
         for row in sorted(subnets, key=lambda row: row.get("AvailabilityZone") or "")
-        if row.get("SubnetId")
+        if row.get("SubnetId") and row.get("MapPublicIpOnLaunch") is not False
     ]
     name = "streamclip-asr"
     groups = (
@@ -560,7 +532,7 @@ def _public_network(client) -> tuple[list[str], str]:
         sg = groups[0]["GroupId"]
     else:
         try:
-            created = client.create_security_group(
+            created_sg = client.create_security_group(
                 GroupName=name,
                 Description="Streamclip shared Whisper",
                 VpcId=vpc_id,
@@ -581,33 +553,13 @@ def _public_network(client) -> tuple[list[str], str]:
                 return ids, ""
             sg = groups[0]["GroupId"]
         else:
-            sg = created["GroupId"]
+            sg = created_sg["GroupId"]
     try:
         client.create_tags(Resources=[sg], Tags=[{"Key": "Name", "Value": name}])
     except ClientError:
         pass
-    _open_asr_port_public(client, sg)
+    _open_asr_port(client, sg)
     return ids, sg
-
-
-def _other_region_targets(settings: Settings) -> list[tuple[str, Any, list[str], str]]:
-    """(region, client, subnets, security group) for every EU region except home."""
-    home = _home_region(settings)
-    targets: list[tuple[str, Any, list[str], str]] = []
-    for region in ASR_EU_REGIONS:
-        if region == home:
-            continue
-        try:
-            client = _ec2(settings, region)
-            subnets, sg = _public_network(client)
-        except Exception as exc:  # noqa: BLE001 — one dry region must not skip the rest
-            log.warning("asr_spot_region_skipped", region=region, error=str(exc)[:160])
-            continue
-        if not subnets or not sg:
-            log.warning("asr_spot_region_skipped", region=region, error="no_default_vpc")
-            continue
-        targets.append((region, client, subnets, sg))
-    return targets
 
 
 def _tagged(client) -> list[dict[str, Any]]:
@@ -659,28 +611,26 @@ def _terminate(client, instance_ids: list[str]) -> None:
     log.info("asr_spot_terminated", instance_ids=ids)
 
 
-def _instance_types(settings: Settings) -> list[str]:
-    """g6f.large, then g6f.xlarge. Anything at or above a g4dn.xlarge is refused."""
-    requested = (settings.asr_instance_type or "").strip()
-    primary = requested if requested in ASR_INSTANCE_TYPES else ASR_INSTANCE_TYPES[0]
-    return [primary, *[name for name in ASR_INSTANCE_TYPES if name != primary]]
+def _instance_type(settings: Settings) -> str:
+    """Paris T4 only. A g6f, g5, or full g6 setting is ignored."""
+    _ = settings
+    return ASR_INSTANCE_TYPE
 
 
 def _launch(client, settings: Settings) -> str | None:
-    """Spot only. Home region first, then any other EU region that has a GPU."""
+    """Spot only, in Paris, on a public subnet the ingest spots can reach."""
     global _LAST_LAUNCH_ERROR, _LAST_INSTANCE_TYPE, _LAST_REGION
-
-    from app.services.ingest_launcher import AwsSpotLauncher
 
     _LAST_LAUNCH_ERROR = ""
     _LAST_INSTANCE_TYPE = ""
-    _LAST_REGION = _home_region(settings)
+    _LAST_REGION = ASR_REGION
 
-    security_group_id = settings.ingest_ec2_security_group_id or ""
-    _open_asr_port(client, security_group_id)
+    subnets, security_group_id = _public_network(client)
+    if not subnets or not security_group_id:
+        _LAST_LAUNCH_ERROR = "no_subnet"
+        log.error("asr_spot_launch_failed", code="no_subnet", region=ASR_REGION)
+        return None
     ami = _ami_id(client)
-    launcher = AwsSpotLauncher(settings)
-    subnets = launcher._candidate_subnets(client, settings.ingest_ec2_subnet_id or "")
     user_data = user_data_gzip(settings)
     capacity = {
         "InsufficientInstanceCapacity",
@@ -689,8 +639,9 @@ def _launch(client, settings: Settings) -> str | None:
         "SpotMaxPriceTooLow",
         "Unsupported",
     }
-    launched = _launch_types(
+    launched = _launch_type(
         client,
+        instance_type=_instance_type(settings),
         subnets=subnets,
         ami=ami,
         user_data=user_data,
@@ -698,75 +649,10 @@ def _launch(client, settings: Settings) -> str | None:
         settings=settings,
         capacity=capacity,
     )
-    if launched == "fatal":
+    if launched in {"fatal", None}:
+        log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR or "no_subnet")
         return None
-    if isinstance(launched, str) and launched:
-        return launched
-    for region, foreign, foreign_subnets, foreign_sg in _other_region_targets(settings):
-        log.warning("asr_spot_region_fallback", region=region, error=_LAST_LAUNCH_ERROR)
-        try:
-            foreign_ami = _ami_id(foreign)
-        except Exception as exc:  # noqa: BLE001
-            log.warning("asr_spot_region_skipped", region=region, error=str(exc)[:160])
-            continue
-        launched = _launch_types(
-            foreign,
-            subnets=foreign_subnets,
-            ami=foreign_ami,
-            user_data=user_data,
-            security_group_id=foreign_sg,
-            settings=settings,
-            capacity=capacity,
-        )
-        if launched == "fatal":
-            return None
-        if isinstance(launched, str) and launched:
-            _LAST_REGION = region
-            return launched
-    log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR or "no_subnet")
-    return None
-
-
-def _launch_types(
-    client,
-    *,
-    subnets: list[str],
-    ami: str,
-    user_data: bytes,
-    security_group_id: str,
-    settings: Settings,
-    capacity: set[str],
-) -> str | None:
-    """One region's GPU types. 'fatal' stops the search. None means try the next region."""
-    global _LAST_LAUNCH_ERROR
-
-    types = _instance_types(settings)
-    last_error = ""
-    for instance_type in types:
-        launched = _launch_type(
-            client,
-            instance_type=instance_type,
-            subnets=subnets,
-            ami=ami,
-            user_data=user_data,
-            security_group_id=security_group_id,
-            settings=settings,
-            capacity=capacity,
-        )
-        if launched == "fatal":
-            return "fatal"
-        if isinstance(launched, str) and launched:
-            return launched
-        last_error = _LAST_LAUNCH_ERROR or last_error
-        if instance_type != types[-1]:
-            log.warning(
-                "asr_spot_fallback",
-                instance_type=instance_type,
-                region=_client_region(client),
-                error=last_error,
-            )
-    _LAST_LAUNCH_ERROR = last_error or "no_subnet"
-    return None
+    return launched
 
 
 def _launch_type(
@@ -830,10 +716,19 @@ def _launch_type(
             response = client.run_instances(**params)
         except ClientError as exc:
             code = exc.response.get("Error", {}).get("Code", "") or "launch_failed"
-            last_error = code
-            _LAST_LAUNCH_ERROR = code
+            # A zone that does not offer the type answers Unsupported. That
+            # code is often the last subnet, so it must not hide a capacity
+            # miss in an earlier zone.
+            if not (code == "Unsupported" and last_error and last_error != "Unsupported"):
+                last_error = code
+            _LAST_LAUNCH_ERROR = last_error
             if code not in capacity:
-                log.error("asr_spot_launch_failed", code=code, subnet_id=subnet_id)
+                log.error(
+                    "asr_spot_launch_failed",
+                    code=code,
+                    subnet_id=subnet_id,
+                    instance_type=instance_type,
+                )
                 return "fatal"
             log.warning(
                 "asr_spot_capacity",
@@ -924,11 +819,15 @@ def _private_ip(instance: dict[str, Any]) -> str:
 
 
 def _reach_host(instance: dict[str, Any] | None) -> str:
-    """Private IP on the ingest VPC. Public IP when the GPU is in another EU region."""
+    """Public address so Stockholm ingest spots and the API can open it.
+
+    A private address is only a last resort before the public one is assigned.
+    """
     if not instance:
         return ""
-    if str(instance.get("_asr_region") or "").strip():
-        return (instance.get("PublicIpAddress") or "").strip()
+    public = (instance.get("PublicIpAddress") or "").strip()
+    if public:
+        return public
     return _private_ip(instance)
 
 
@@ -1011,8 +910,8 @@ def _ensure_node(session: AsyncSession, settings: Settings, node: IngestNode | N
         name=ASR_NODE_NAME,
         kind=IngestNodeKind.DEDICATED,
         status=IngestNodeStatus.STARTING,
-        region=settings.ingest_ec2_region or settings.s3_region or "eu-north-1",
-        instance_type=(settings.asr_instance_type or "g6f.large").strip(),
+        region=ASR_REGION,
+        instance_type=ASR_INSTANCE_TYPE,
         capacity_streams=0,
         active_streams=0,
         details={"spot": True, "asr_port": ASR_PORT},
@@ -1276,11 +1175,15 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
     node = await _node(session)
     client = _client(settings)
     instances = await asyncio.to_thread(_tagged, client)
+    for row in instances:
+        row["_asr_region"] = ASR_REGION
     by_id: dict[str, Any] = {
         row.get("InstanceId") or "": client for row in instances if row.get("InstanceId")
     }
     stored = _stored_region(node, settings)
-    if stored != _home_region(settings):
+    # The speech client is already Paris. Only a leftover row in some other
+    # region needs a second lookup.
+    if stored not in {_home_region(settings), ASR_REGION}:
         foreign = _ec2(settings, stored)
         extra = await asyncio.to_thread(_tagged, foreign)
         for row in extra:
