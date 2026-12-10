@@ -6,7 +6,7 @@ import { useTranslations } from "next-intl";
 import { LivePlayer } from "@/components/app/live-player";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { cx, formatDateTime } from "@/lib/format";
-import { fetchLiveHighlights, fetchLivePlayback, sessionSlot } from "@/lib/live-poll";
+import { fetchLiveHighlights, fetchLivePlayback, playbackSnapshot, sessionSlot } from "@/lib/live-poll";
 import type { Highlight, LivePlayback } from "@/types/api";
 
 type Toast = { id: string; title: string; score: number };
@@ -69,17 +69,34 @@ export function LiveMonitor({
 
   useEffect(() => {
     let cancelled = false;
+    let running = false;
     const controller = new AbortController();
     const tick = async () => {
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden" || running) return;
+      running = true;
       try {
         const next = await fetchLivePlayback(controller.signal, slot);
         if (cancelled) return;
-        setPlayback(next);
+        setPlayback((prev) =>
+          playbackSnapshot(prev) === playbackSnapshot(next) ? prev : next,
+        );
         if (!pollHighlights || playerOnly) return;
         const list = await fetchLiveHighlights(next.session_id, controller.signal);
         if (cancelled) return;
-        setHighlights(list);
+        setHighlights((prev) => {
+          if (
+            prev.length === list.length &&
+            prev.every(
+              (item, index) =>
+                item.id === list[index]?.id &&
+                item.title === list[index]?.title &&
+                item.score === list[index]?.score,
+            )
+          ) {
+            return prev;
+          }
+          return list;
+        });
         for (const item of list) {
           if (knownIds.current.has(item.id)) continue;
           knownIds.current.add(item.id);
@@ -91,6 +108,8 @@ export function LiveMonitor({
         }
       } catch {
         // Keep last known state on transient failures.
+      } finally {
+        running = false;
       }
     };
     void tick();

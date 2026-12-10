@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 
 import { LivePlayer } from "@/components/app/live-player";
+import { playbackSnapshot } from "@/lib/live-poll";
 import { Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import type { LivePlayback } from "@/types/api";
 
@@ -86,10 +87,17 @@ export function AdminLivePlayer({
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    let running = false;
     const tick = async () => {
-      if (document.visibilityState === "hidden") return;
-      const next = await fetchAdminPlayback(liveId, playbackMessages, controller.signal);
-      if (!cancelled) setPlayback(next);
+      if (document.visibilityState === "hidden" || running) return;
+      running = true;
+      try {
+        const next = await fetchAdminPlayback(liveId, playbackMessages, controller.signal);
+        if (cancelled) return;
+        setPlayback((prev) => (playbackSnapshot(prev) === playbackSnapshot(next) ? prev : next));
+      } finally {
+        running = false;
+      }
     };
     void tick();
     const timer = window.setInterval(() => void tick(), 5000);

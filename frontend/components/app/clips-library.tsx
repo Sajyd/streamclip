@@ -166,6 +166,31 @@ function DownloadButton({ clip }: { clip: Clip }) {
 
 const PAGE = 12;
 
+/** Attach the file only while the row is on screen so the list does not keep every decoder. */
+function ClipPreview({ src }: { src: string }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [active, setActive] = useState(false);
+
+  useEffect(() => {
+    const node = boxRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setActive(Boolean(entry?.isIntersecting)),
+      { rootMargin: "120px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <div ref={boxRef} className="aspect-[9/16] w-full bg-black">
+      {active ? (
+        <video src={src} controls playsInline preload="metadata" className="size-full bg-black" />
+      ) : null}
+    </div>
+  );
+}
+
 export function ClipsLibrary({
   initial,
   timeZone,
@@ -370,13 +395,7 @@ export function ClipsLibrary({
             >
               <div className="mx-auto w-full max-w-[220px] shrink-0 overflow-hidden rounded-xl bg-black sm:mx-0">
                 {clip.preview_url ? (
-                  <video
-                    src={clip.preview_url}
-                    controls
-                    playsInline
-                    preload="metadata"
-                    className="aspect-[9/16] w-full bg-black"
-                  />
+                  <ClipPreview src={clip.preview_url} />
                 ) : (
                   <div className="flex aspect-[9/16] items-center justify-center px-3 text-center text-xs text-ink-500">
                     {clip.status === "ready" ? t("fileSoon") : t("preparing")}

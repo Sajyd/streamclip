@@ -3,7 +3,7 @@ import type { Highlight, HighlightList } from "@/types/api";
 /** Browser fetch poll. Null means the request failed; an empty list is a real result. */
 export async function fetchHighlights(signal?: AbortSignal): Promise<Highlight[] | null> {
   try {
-    const res = await fetch("/api/live/highlights?limit=50&sort=date&order=desc", {
+    const res = await fetch("/api/live/highlights?limit=6&sort=date&order=desc&summary=1", {
       cache: "no-store",
       credentials: "same-origin",
       signal,

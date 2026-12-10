@@ -36,6 +36,7 @@ async function HighlightsContent({ searchParams }: { searchParams: SearchParams 
       sort: "date",
       order: "desc",
       limit: 12,
+      summary: true,
       ...(liveId ? { stream_session_id: liveId } : {}),
     }),
     getBillingOverview(token, PATH),

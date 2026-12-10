@@ -55,13 +55,31 @@ export function LiveDetector({
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    let running = false;
     const tick = async () => {
-      if (document.visibilityState === "hidden") return;
+      if (document.visibilityState === "hidden" || running) return;
+      running = true;
       try {
         const next = await fetchIngestSessions(controller.signal);
-        if (!cancelled) setSessions(next);
+        if (cancelled) return;
+        setSessions((prev) => {
+          if (
+            prev.length === next.length &&
+            prev.every(
+              (session, index) =>
+                session.id === next[index]?.id &&
+                session.status === next[index]?.status &&
+                session.title === next[index]?.title,
+            )
+          ) {
+            return prev;
+          }
+          return next;
+        });
       } catch {
         // Keep last known state on transient failures.
+      } finally {
+        running = false;
       }
     };
     void tick();

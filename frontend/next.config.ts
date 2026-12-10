@@ -15,6 +15,9 @@ const contentSecurityPolicy = [
   "img-src 'self' blob: data: https://*.amazonaws.com",
   "media-src 'self' blob: https://*.amazonaws.com",
   "font-src 'self'",
+  // hls.js demuxes MPEG-TS in a blob worker. Without this it falls back to the
+  // main thread and a live preview stalls the tab.
+  "worker-src 'self' blob:",
   `connect-src 'self' https://*.amazonaws.com${isDev ? " ws:" : ""}`,
   "object-src 'none'",
   "base-uri 'self'",

@@ -21,6 +21,7 @@ export async function GET(request: Request) {
     "order",
     "limit",
     "offset",
+    "summary",
   ] as const;
   const query = new URLSearchParams();
   for (const key of allowed) {

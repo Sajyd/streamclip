@@ -28,6 +28,7 @@ async function LiveContent() {
       sort: "date",
       order: "desc",
       limit: 50,
+      summary: true,
     }),
     canManage ? getIngestSource(token, PATH) : Promise.resolve(null),
   ]);

@@ -1,7 +1,7 @@
 "use client";
 
-import { Player } from "@remotion/player";
-import { useActionState, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import {
@@ -9,7 +9,6 @@ import {
   saveHighlightDefaultStyleAction,
 } from "@/app/actions/highlights";
 import { HighlightStyleControls } from "@/components/app/highlight-style-controls";
-import { ViralHighlight, COMPOSITION } from "@/remotion/ViralHighlight";
 import { idleState, type FormState } from "@/lib/form-state";
 import {
   DEFAULT_HIGHLIGHT_STYLE,
@@ -17,7 +16,6 @@ import {
   loadHighlightStyle,
   saveDefaultHighlightStyle,
   saveHighlightStyle,
-  styleToPlayerProps,
 } from "@/lib/highlight-style";
 import { fetchHighlight } from "@/lib/highlights-poll";
 import type { Highlight, HighlightStyle } from "@/types/api";
@@ -26,8 +24,86 @@ import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primiti
 import { toast, useActionToast } from "@/components/ui/toast";
 import { cx, formatDateTime } from "@/lib/format";
 
+const HighlightStudioPlayer = dynamic(
+  () =>
+    import("@/components/app/highlight-studio-player").then((mod) => mod.HighlightStudioPlayer),
+  {
+    ssr: false,
+    loading: () => <div className="aspect-[9/16] max-h-[560px] bg-ink-950" />,
+  },
+);
+
 function isRenderingStatus(status: string | null | undefined): boolean {
   return status === "queued" || status === "rendering";
+}
+
+/** Still frame only, and only while the card is near the viewport. */
+function GalleryPreview({
+  highlightId,
+  mediaAvailable,
+  mediaUrlAction,
+  soonLabel,
+}: {
+  highlightId: string;
+  mediaAvailable: boolean;
+  mediaUrlAction: (id: string) => Promise<{ url?: string; error?: string }>;
+  soonLabel: string;
+}) {
+  const frameRef = useRef<HTMLDivElement>(null);
+  const actionRef = useRef(mediaUrlAction);
+  const [near, setNear] = useState(false);
+  const [src, setSrc] = useState<string | null>(null);
+  actionRef.current = mediaUrlAction;
+
+  useEffect(() => {
+    const node = frameRef.current;
+    if (!node) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setNear(Boolean(entry?.isIntersecting)),
+      { rootMargin: "160px" },
+    );
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!near || !mediaAvailable || src) return;
+    let cancelled = false;
+    void actionRef.current(highlightId).then((result) => {
+      if (!cancelled && result.url) setSrc(result.url);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [near, mediaAvailable, src, highlightId]);
+
+  return (
+    <div
+      ref={frameRef}
+      className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950"
+    >
+      {near && src ? (
+        <video
+          key={src}
+          src={src}
+          muted
+          playsInline
+          preload="metadata"
+          className="pointer-events-none size-full object-contain"
+          onLoadedMetadata={(event) => {
+            const video = event.currentTarget;
+            try {
+              if (video.duration > 0.2 && video.currentTime < 0.05) video.currentTime = 0.1;
+            } catch {
+              /* A rejected seek still leaves the first decoded frame. */
+            }
+          }}
+        />
+      ) : (
+        <p className="px-4 text-center text-sm text-ink-400">{mediaAvailable ? "\u00a0" : soonLabel}</p>
+      )}
+    </div>
+  );
 }
 
 type Props = {
@@ -120,11 +196,6 @@ export function HighlightPlayer({
     };
   }, [clipStatus, highlight.id]);
 
-  const durationInFrames = useMemo(() => {
-    const ms = Math.max(1000, playableEndMs - highlight.relative_start_ms);
-    return Math.round((ms / 1000) * COMPOSITION.fps);
-  }, [playableEndMs, highlight.relative_start_ms]);
-
   async function loadMedia() {
     setLoading(true);
     const result = await mediaUrlAction(highlight.id);
@@ -141,7 +212,7 @@ export function HighlightPlayer({
   }, [highlight.id, highlight.relative_end_ms]);
 
   useEffect(() => {
-    if (!src) {
+    if (!styleControl || !src) {
       return;
     }
     const video = document.createElement("video");
@@ -156,14 +227,13 @@ export function HighlightPlayer({
     return () => {
       video.src = "";
     };
-  }, [src]);
+  }, [src, styleControl]);
 
   useEffect(() => {
-    if (highlight.media_available && !src) {
-      void loadMedia();
-    }
+    if (!styleControl || !highlight.media_available || src) return;
+    void loadMedia();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- load once per highlight
-  }, [highlight.id]);
+  }, [highlight.id, styleControl]);
 
   useEffect(() => {
     const apply = () => setStyle(loadHighlightStyle(highlight.id, sessionId));
@@ -183,31 +253,20 @@ export function HighlightPlayer({
     toast(t("styleSavedDefault"), "success");
   }
 
-  const styleProps = styleToPlayerProps(style);
-
-  const player = src ? (
-    <Player
-      component={ViralHighlight}
-      inputProps={{
-        src,
-        relativeStartMs: highlight.relative_start_ms,
-        relativeEndMs: playableEndMs,
-        words: highlight.words,
-        camera: highlight.camera,
-        title: highlight.title,
-        layoutMode: highlight.layout_mode ?? (highlight.camera.detected ? "dual" : "full"),
-        showWatermark,
-        ...styleProps,
-      }}
-      durationInFrames={durationInFrames}
-      compositionWidth={COMPOSITION.width}
-      compositionHeight={COMPOSITION.height}
-      fps={COMPOSITION.fps}
-      style={{ width: "100%", aspectRatio: "9 / 16", maxHeight: 560 }}
-      controls={!galleryMode}
-      clickToPlay={!galleryMode}
-      loop
-      acknowledgeRemotionLicense
+  const player = galleryMode ? (
+    <GalleryPreview
+      highlightId={highlight.id}
+      mediaAvailable={highlight.media_available}
+      mediaUrlAction={mediaUrlAction}
+      soonLabel={t("clipSoon")}
+    />
+  ) : src ? (
+    <HighlightStudioPlayer
+      highlight={highlight}
+      src={src}
+      playableEndMs={playableEndMs}
+      showWatermark={showWatermark}
+      style={style}
     />
   ) : (
     <div className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950">

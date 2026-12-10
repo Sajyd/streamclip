@@ -71,11 +71,31 @@ export function LiveNotifications({ notifications, timeZone, pollMs = 5000 }: Pr
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    let running = false;
     const tick = async () => {
-      if (document.visibilityState === "hidden") return;
-      const next = await fetchNotifications(controller.signal);
-      if (cancelled || !next) return;
-      setCurrent(next);
+      if (document.visibilityState === "hidden" || running) return;
+      running = true;
+      try {
+        const next = await fetchNotifications(controller.signal);
+        if (cancelled || !next) return;
+        setCurrent((prev) => {
+          if (
+            prev.unread_count === next.unread_count &&
+            prev.items.length === next.items.length &&
+            prev.items.every(
+              (item, index) =>
+                item.id === next.items[index]?.id &&
+                item.read_at === next.items[index]?.read_at &&
+                item.title === next.items[index]?.title,
+            )
+          ) {
+            return prev;
+          }
+          return next;
+        });
+      } finally {
+        running = false;
+      }
     };
     const timer = window.setInterval(() => void tick(), pollMs);
     const onVis = () => {

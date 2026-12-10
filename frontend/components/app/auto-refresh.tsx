@@ -13,7 +13,7 @@ export function AutoRefresh({ intervalMs = 3000, attempts = 15 }: { intervalMs?:
     let remaining = attempts;
     const timer = setInterval(() => {
       remaining -= 1;
-      router.refresh();
+      if (document.visibilityState !== "hidden") router.refresh();
       if (remaining <= 0) {
         clearInterval(timer);
       }

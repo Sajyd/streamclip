@@ -128,16 +128,20 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
       netTries = 0;
       mediaTries = 0;
       hls = new Hls({
-        // Blob workers are blocked by the page CSP; demux on the main thread.
-        enableWorker: false,
+        // Demux off the main thread (CSP allows blob workers).
+        enableWorker: true,
+        capLevelToPlayerSize: true,
         // A deeper buffer and long fragment retries: a slow link waits for the
         // segment instead of skipping ahead (frozen picture, then a time jump).
+        // backBufferLength must stay finite — the default is Infinity, so a
+        // long live keeps every segment and the tab runs out of memory.
         lowLatencyMode: false,
         liveDurationInfinity: true,
-        liveSyncDurationCount: 5,
-        liveMaxLatencyDurationCount: 20,
-        maxBufferLength: 30,
-        maxMaxBufferLength: 60,
+        liveSyncDurationCount: 3,
+        liveMaxLatencyDurationCount: 12,
+        maxBufferLength: 16,
+        maxMaxBufferLength: 28,
+        backBufferLength: 20,
         maxBufferHole: 0.5,
         manifestLoadingMaxRetry: 12,
         manifestLoadingRetryDelay: 1000,
@@ -205,8 +209,22 @@ export function LivePlayer({ src, status, message, className, fill = false }: Pr
 
     attach();
 
+    const onVis = () => {
+      if (cancelled) return;
+      const current = hlsRef.current;
+      if (document.visibilityState === "hidden") {
+        video.pause();
+        current?.stopLoad();
+        return;
+      }
+      current?.startLoad(-1);
+      void tryPlay();
+    };
+    document.addEventListener("visibilitychange", onVis);
+
     return () => {
       cancelled = true;
+      document.removeEventListener("visibilitychange", onVis);
       window.clearTimeout(retryTimer);
       video.removeEventListener("waiting", onWaiting);
       video.removeEventListener("playing", onPlaying);

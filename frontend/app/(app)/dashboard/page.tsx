@@ -41,7 +41,7 @@ async function Dashboard() {
       getBillingOverview(token, PATH),
       getNotifications(token, PATH),
       capabilities.ingest_keys ? getIngestSessions(token, PATH) : Promise.resolve([]),
-      getHighlights(token, PATH, { sort: "date", order: "desc", limit: 50 }),
+      getHighlights(token, PATH, { sort: "date", order: "desc", limit: 6, summary: true }),
       capabilities.ingest_keys
         ? getLivePlayback(token, PATH)
         : Promise.resolve({

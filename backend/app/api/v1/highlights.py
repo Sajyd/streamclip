@@ -28,7 +28,7 @@ router = APIRouter(tags=["highlights"])
 _HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 
 
-def _out(row: highlights_service.HighlightRow) -> HighlightOut:
+def _out(row: highlights_service.HighlightRow, *, include_words: bool = True) -> HighlightOut:
     return HighlightOut(
         id=row.id,
         stream_session_id=row.stream_session_id,
@@ -42,7 +42,7 @@ def _out(row: highlights_service.HighlightRow) -> HighlightOut:
         relative_end_ms=row.relative_end_ms,
         segment_sequence=row.segment_sequence,
         hashtags=row.hashtags,
-        words=row.words,
+        words=row.words if include_words else [],
         camera=row.camera,
         media_available=bool(row.storage_key),
         created_at=row.created_at,
@@ -100,6 +100,7 @@ async def list_highlights(
     order: Literal["asc", "desc"] = Query(default="desc"),
     limit: int = Query(default=12, ge=1, le=50),
     offset: int = Query(default=0, ge=0),
+    summary: bool = Query(default=False),
 ) -> HighlightList:
     async with ctx.db.tenant_tx(principal.tenant) as session:
         page = await highlights_service.list_highlights(
@@ -113,7 +114,7 @@ async def list_highlights(
             offset=offset,
         )
     return HighlightList(
-        items=[_out(item) for item in page.items],
+        items=[_out(item, include_words=not summary) for item in page.items],
         next_offset=page.next_offset,
         total=page.total,
     )

@@ -46,6 +46,7 @@ async function fetchPage(params: {
   query.set("order", params.order);
   if (params.q.trim()) query.set("q", params.q.trim());
   if (params.liveId) query.set("stream_session_id", params.liveId);
+  query.set("summary", "1");
   try {
     const res = await fetch(`/api/live/highlights?${query}`, {
       cache: "no-store",

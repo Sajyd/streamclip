@@ -32,7 +32,7 @@ export function RecentHighlights({
   highlights,
   mediaUrlAction,
   showWatermark = false,
-  pollMs = 5000,
+  pollMs = 8000,
 }: Props) {
   const t = useTranslations("highlightsUi");
   const [current, setCurrent] = useState(() => mostRecentHighlights(highlights, LIMIT));
@@ -44,12 +44,18 @@ export function RecentHighlights({
   useEffect(() => {
     let cancelled = false;
     const controller = new AbortController();
+    let running = false;
     const tick = async () => {
-      if (document.visibilityState === "hidden") return;
-      const next = await fetchHighlights(controller.signal);
-      if (cancelled || !next) return;
-      const recent = mostRecentHighlights(next, LIMIT);
-      setCurrent((previous) => (sameList(previous, recent) ? previous : recent));
+      if (document.visibilityState === "hidden" || running) return;
+      running = true;
+      try {
+        const next = await fetchHighlights(controller.signal);
+        if (cancelled || !next) return;
+        const recent = mostRecentHighlights(next, LIMIT);
+        setCurrent((previous) => (sameList(previous, recent) ? previous : recent));
+      } finally {
+        running = false;
+      }
     };
     const timer = window.setInterval(() => void tick(), pollMs);
     const onVis = () => {

@@ -43,6 +43,7 @@ async function LiveDetail({ params }: Props) {
       sort: "date",
       order: "desc",
       limit: 50,
+      summary: true,
     }),
     getBillingOverview(token, path),
   ]);

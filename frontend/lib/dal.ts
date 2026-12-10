@@ -200,6 +200,7 @@ export type HighlightsQuery = {
   order?: "asc" | "desc";
   limit?: number;
   offset?: number;
+  summary?: boolean;
 };
 
 export async function getHighlights(
@@ -214,6 +215,7 @@ export async function getHighlights(
   if (query.order) params.set("order", query.order);
   if (query.limit != null) params.set("limit", String(query.limit));
   if (query.offset != null) params.set("offset", String(query.offset));
+  if (query.summary) params.set("summary", "1");
   const suffix = params.size ? `?${params}` : "";
   return unwrap(await api<HighlightList>(`/highlights${suffix}`, { token }), next);
 }

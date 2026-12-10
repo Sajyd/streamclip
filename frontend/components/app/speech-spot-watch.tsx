@@ -8,7 +8,10 @@ export function SpeechSpotWatch({ active }: { active: boolean }) {
   const router = useRouter();
   useEffect(() => {
     if (!active) return;
-    const id = window.setInterval(() => router.refresh(), 8000);
+    const id = window.setInterval(() => {
+      if (document.visibilityState === "hidden") return;
+      router.refresh();
+    }, 8000);
     return () => window.clearInterval(id);
   }, [active, router]);
   return null;

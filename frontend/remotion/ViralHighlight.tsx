@@ -54,6 +54,12 @@ export type ViralHighlightProps = {
   gameplayFit?: GameplayFit;
   /** Free accounts only — paid plans render without watermark. */
   showWatermark?: boolean;
+  /**
+   * Full-frame blurred copy behind the crop. Exports keep it.
+   * The in-browser player turns it off: that layer decodes the whole frame
+   * again and blurs it at 1080×1920, which is what makes the tab stall.
+   */
+  blurBackdrop?: boolean;
   font?: CaptionFont;
   captionColor?: string;
   highlightColor?: string;
@@ -361,6 +367,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
   layoutMode,
   gameplayFit = "height",
   showWatermark = false,
+  blurBackdrop = true,
   font = "komika",
   captionColor = "#FFFFFF",
   highlightColor = "#FFE566",
@@ -392,22 +399,24 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
 
   return (
     <AbsoluteFill style={{ backgroundColor: "#010014", overflow: "hidden" }}>
-      <OffthreadVideo
-        src={src}
-        startFrom={startFrom}
-        endAt={endAt}
-        muted
-        pauseWhenBuffering
-        style={{
-          position: "absolute",
-          inset: 0,
-          width: "100%",
-          height: "100%",
-          objectFit: "cover",
-          filter: "blur(48px)",
-          transform: "scale(1.15)",
-        }}
-      />
+      {blurBackdrop ? (
+        <OffthreadVideo
+          src={src}
+          startFrom={startFrom}
+          endAt={endAt}
+          muted
+          pauseWhenBuffering
+          style={{
+            position: "absolute",
+            inset: 0,
+            width: "100%",
+            height: "100%",
+            objectFit: "cover",
+            filter: "blur(48px)",
+            transform: "scale(1.15)",
+          }}
+        />
+      ) : null}
       <Sequence from={0} durationInFrames={durationFrames}>
         {focus ? (
           <AbsoluteFill style={{ overflow: "hidden" }}>

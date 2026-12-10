@@ -24,6 +24,18 @@ function offline(message: string): LivePlayback {
   };
 }
 
+/** Stable enough to skip a React update when a poll returns the same preview. */
+export function playbackSnapshot(playback: LivePlayback): string {
+  return [
+    playback.status,
+    playback.session_id,
+    playback.preview_available,
+    playback.title,
+    playback.message,
+    playback.public_id,
+  ].join("|");
+}
+
 /** Browser fetch polls — do not use Server Actions (they block App Router navigations). */
 export async function fetchLivePlayback(
   signal?: AbortSignal,
@@ -69,7 +81,12 @@ export async function fetchLiveHighlights(
   signal?: AbortSignal,
 ): Promise<Highlight[]> {
   try {
-    const query = new URLSearchParams({ limit: "50", sort: "date", order: "desc" });
+    const query = new URLSearchParams({
+      limit: "50",
+      sort: "date",
+      order: "desc",
+      summary: "1",
+    });
     if (sessionId) query.set("stream_session_id", sessionId);
     const res = await fetch(`/api/live/highlights?${query}`, {
       cache: "no-store",
