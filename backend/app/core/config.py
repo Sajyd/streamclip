@@ -128,7 +128,7 @@ class Settings(BaseSettings):
     asr_base_url: str = ""
     asr_model: str = "Systran/faster-whisper-large-v3-turbo"
     # Shared by every live. Persistent spot: start on the first live, stop
-    # after 30 minutes with none (the model stays on the volume).
+    # after 15 minutes with no media (the model stays on the volume).
     asr_instance_type: str = "g6f.large"
 
     # --- Bedrock multimodal (OpenAI GPT-6 Luna) -----------------------------
@@ -141,7 +141,8 @@ class Settings(BaseSettings):
     segment_duration_sec: int = 300
 
     # --- Remotion -----------------------------------------------------------
-    # Lambda render in eu-north-1. The function name is bound to Remotion 4.0.314.
+    # Lambda render in eu-north-1. The function name is bound to Remotion 4.0.314
+    # at 2048 MB RAM and 2048 MB disk (a segment is about 200 MB).
     # The secret signs the webhook Remotion sends when the MP4 is ready.
     remotion_render_url: str | None = None
     remotion_render_secret: SecretStr | None = None
@@ -150,7 +151,7 @@ class Settings(BaseSettings):
         "/sites/viral-highlight/index.html"
     )
     remotion_function_name: str | None = (
-        "remotion-render-4-0-314-mem3009mb-disk10240mb-900sec"
+        "remotion-render-4-0-314-mem2048mb-disk2048mb-900sec"
     )
     remotion_aws_region: str = "eu-north-1"
 

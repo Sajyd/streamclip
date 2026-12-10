@@ -1486,7 +1486,7 @@ async def segment_analysis_persist(
     Never downloads video, never runs FFmpeg/ASR/Bedrock — that work stays on the spot.
     """
     _require_hook_secret(request, ctx)
-    from app.services.bedrock_luna import CameraBox, ViralMoment
+    from app.services.bedrock_luna import CameraBox, ViralMoment, restrain_score
     from app.services.segment_pipeline import WINDOW_MS, persist_segment_analysis
     from app.services.spike_signals import (
         enrich_moments,
@@ -1544,11 +1544,14 @@ async def segment_analysis_persist(
         triggers = [
             item for item in (raw.get("triggers") or []) if item in ("chat", "audio", "video")
         ]
+        score = restrain_score(float(raw.get("score") or 0), raw.get("payoff"))
+        if score is None:
+            continue
         moments.append(
             ViralMoment(
                 start_ms=int(raw["start_ms"]),
                 end_ms=int(raw["end_ms"]),
-                score=float(raw.get("score") or 0),
+                score=score,
                 title=str(raw.get("title") or "Moment fort")[:200],
                 description=str(raw.get("description") or "")[:2000],
                 hashtags=[str(tag) for tag in (raw.get("hashtags") or [])][:12],

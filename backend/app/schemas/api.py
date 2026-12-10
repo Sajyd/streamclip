@@ -1008,6 +1008,7 @@ class SegmentAnalysisMomentIn(ApiModel):
     start_ms: int = Field(ge=0, le=300_000)
     end_ms: int = Field(ge=0, le=300_000)
     score: float = Field(ge=0, le=1)
+    payoff: Annotated[str, Field(max_length=32)] = ""
     title: Annotated[str, Field(max_length=200)] = "Moment fort"
     description: Annotated[str, Field(max_length=2000)] = ""
     hashtags: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list)

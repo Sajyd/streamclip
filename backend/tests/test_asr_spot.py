@@ -170,13 +170,13 @@ def test_three_launch_failures_wait_then_try_again() -> None:
     assert "retry_after" not in details
 
 
-def test_idle_window_is_thirty_minutes() -> None:
+def test_idle_window_is_fifteen_minutes() -> None:
     now = datetime(2026, 6, 1, tzinfo=UTC)
-    assert asr_spot.ASR_IDLE_SECONDS == 30 * 60
+    assert asr_spot.ASR_IDLE_SECONDS == 15 * 60
     assert asr_spot.ASR_START_ATTEMPTS == 3
     assert asr_spot._idle_due(None, now) is False
-    assert asr_spot._idle_due(now - timedelta(minutes=29), now) is False
-    assert asr_spot._idle_due(now - timedelta(minutes=30), now) is True
+    assert asr_spot._idle_due(now - timedelta(minutes=14), now) is False
+    assert asr_spot._idle_due(now - timedelta(minutes=15), now) is True
 
 
 class _Fleet:

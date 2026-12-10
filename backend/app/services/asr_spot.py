@@ -1,9 +1,10 @@
 """One shared g6f.large faster-whisper spot for every live.
 
 The instance starts when the first live on the platform opens and keeps
-serving until none remain. After 20 minutes with no live it is stopped, not
-terminated, so the GPU drivers and the model stay on the volume and the next
-live is a start, not a cold install. Spot only: persistent request, stop on
+serving until none remain. Fifteen minutes after the last media it is stopped,
+not terminated, so the GPU drivers and the model stay on the volume and the
+next live is a start, not a cold install. An open session with no recent
+media does not keep it up. Spot only: persistent request, stop on
 interruption, no on-demand fallback.
 
 Audio is posted from the ingest spots to the private IP. A public IP exists
@@ -31,8 +32,8 @@ log = structlog.get_logger(__name__)
 
 ASR_NODE_NAME = "asr-shared"
 ASR_PORT = 8081
-# No live for half an hour: stop the spot. The root disk keeps the weights.
-ASR_IDLE_SECONDS = 30 * 60
+# No media for 15 minutes: stop the spot. The root disk keeps the weights.
+ASR_IDLE_SECONDS = 15 * 60
 ASR_START_ATTEMPTS = 3
 # A burst of 3 failures pauses briefly, then the next live segment tries again.
 ASR_RETRY_COOLDOWN_SECONDS = 90
@@ -731,26 +732,52 @@ def _idle_due(since: datetime | None, now: datetime) -> bool:
     return now - since >= timedelta(seconds=ASR_IDLE_SECONDS)
 
 
-async def _asr_needed(session: AsyncSession) -> bool:
-    """True while any live on the platform is still open."""
+def _as_utc(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value
+
+
+async def _open_session_anchor(session: AsyncSession) -> datetime | None:
+    """Newest media or start time on an open session. None when none are open."""
     from app.models.enums import StreamSessionStatus
     from app.models.media import StreamSession
 
-    live = await session.scalar(
-        select(StreamSession.id)
-        .where(
-            StreamSession.status.in_(
-                (
-                    StreamSessionStatus.PENDING,
-                    StreamSessionStatus.LIVE,
-                    StreamSessionStatus.INTERRUPTED,
-                    StreamSessionStatus.FINALIZING,
+    rows = (
+        await session.scalars(
+            select(StreamSession).where(
+                StreamSession.status.in_(
+                    (
+                        StreamSessionStatus.PENDING,
+                        StreamSessionStatus.LIVE,
+                        StreamSessionStatus.INTERRUPTED,
+                        StreamSessionStatus.FINALIZING,
+                    )
                 )
             )
         )
-        .limit(1)
-    )
-    return live is not None
+    ).all()
+    latest: datetime | None = None
+    for row in rows:
+        anchor = _as_utc(row.last_media_at or row.started_at or row.created_at)
+        if anchor is not None and (latest is None or anchor > latest):
+            latest = anchor
+    return latest if rows else None
+
+
+async def _asr_needed(session: AsyncSession) -> bool:
+    """True only while an open session has had media or just started.
+
+    A session left in ``live`` with no recent bytes does not count. The idle
+    window is this same 15 minutes, so the spot stops then, not half an hour
+    after we notice.
+    """
+    anchor = await _open_session_anchor(session)
+    if anchor is None:
+        return False
+    return datetime.now(UTC) - anchor < timedelta(seconds=ASR_IDLE_SECONDS)
 
 
 def _ensure_node(session: AsyncSession, settings: Settings, node: IngestNode | None) -> IngestNode:
@@ -981,16 +1008,22 @@ async def _park(
         return
     since = _parse_time(details.get("idle_since"))
     if since is None:
-        details["idle_since"] = now.isoformat()
+        # A session that has already been quiet for the whole window stops now.
+        # A live that just ended starts the 15-minute clock from this moment.
+        anchor = await _open_session_anchor(session)
+        since = anchor if anchor is not None and _idle_due(anchor, now) else now
+        details["idle_since"] = since.isoformat()
         details["start_attempts"] = 0
         details.pop("retry_after", None)
         _reset_load_budget(details)
         details["power"] = "running"
         node.details = details
         _remember(node, running[-1], keeper_id)
-        log.info("asr_spot_idle_started", idle_seconds=ASR_IDLE_SECONDS)
+        if not _idle_due(since, now):
+            log.info("asr_spot_idle_started", idle_seconds=ASR_IDLE_SECONDS)
+            await session.flush()
+            return
         await session.flush()
-        return
     if not _idle_due(since, now):
         return
     outcome = await asyncio.to_thread(_stop, client, [keeper_id])

@@ -33,10 +33,11 @@ _PACKED_SYSTEM_PROMPT = (
     # Keep this short — AFK + facecam rules must fit the 16 KiB gzip cap.
     # Sample xy is (1,1) on purpose: Luna used to echo (1400,480) and crop
     # gameplay into the facecam pane. onbox/_parse_camera rejects (1,1).
-    'SYSTEM_PROMPT="""5m 60s. Motion only;no AFK. Webcam overlay: measure '
-    "exact center xy on 1920x1080 from frames; NEVER echo sample coords. JSON:"
+    'SYSTEM_PROMPT="""5m 60s. Motion only;no AFK. '
+    "0.85+ only with payoff outcome|reveal|punchline|attention. No result: omit. "
+    "Webcam: xy center 1920x1080; NEVER echo sample coords. JSON:"
     '{"camera":{"detected":true,"x":1,"y":1},'
-    '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"title":"t",'
+    '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"payoff":"outcome","title":"t",'
     '"description":"#t","hashtags":["#t"],"category":"c"}]}"""\n'
 )
 _DEFAULT_BEDROCK_MODEL = "global.openai.gpt-6-luna"
@@ -843,7 +844,7 @@ systemctl enable --now mediamtx
         return [primary, *rest]
 
     def _run_instances_with_failover(self, client, kwargs: dict) -> dict:
-        """Try spot, then on-demand, across AZs when one zone has no capacity."""
+        """Spot only, across AZs. No on-demand fallback: a missed spot fails the launch."""
         from botocore.exceptions import ClientError
 
         primary = kwargs["NetworkInterfaces"][0]["SubnetId"]
@@ -856,42 +857,38 @@ systemctl enable --now mediamtx
             "Unsupported",
         }
         last_error: Exception | None = None
-        for spot in (True, False):
-            for subnet_id in subnets:
-                params = {
-                    **kwargs,
-                    "NetworkInterfaces": [
-                        {**kwargs["NetworkInterfaces"][0], "SubnetId": subnet_id}
-                    ],
-                }
-                if spot:
-                    params["InstanceMarketOptions"] = {
-                        "MarketType": "spot",
-                        "SpotOptions": {"InstanceInterruptionBehavior": "terminate"},
-                    }
-                else:
-                    params.pop("InstanceMarketOptions", None)
-                try:
-                    response = client.run_instances(**params)
-                except ClientError as exc:
-                    code = exc.response.get("Error", {}).get("Code", "")
-                    if code not in capacity_codes:
-                        raise
-                    last_error = exc
-                    log.warning(
-                        "ingest_spot_capacity_retry",
-                        subnet_id=subnet_id,
-                        spot=spot,
-                        code=code,
-                    )
-                    continue
-                log.info(
-                    "ingest_instance_launched",
+        for subnet_id in subnets:
+            params = {
+                **kwargs,
+                "NetworkInterfaces": [
+                    {**kwargs["NetworkInterfaces"][0], "SubnetId": subnet_id}
+                ],
+                "InstanceMarketOptions": {
+                    "MarketType": "spot",
+                    "SpotOptions": {"InstanceInterruptionBehavior": "terminate"},
+                },
+            }
+            try:
+                response = client.run_instances(**params)
+            except ClientError as exc:
+                code = exc.response.get("Error", {}).get("Code", "")
+                if code not in capacity_codes:
+                    raise
+                last_error = exc
+                log.warning(
+                    "ingest_spot_capacity_retry",
                     subnet_id=subnet_id,
-                    spot=spot,
-                    instance_id=response["Instances"][0]["InstanceId"],
+                    spot=True,
+                    code=code,
                 )
-                return response
+                continue
+            log.info(
+                "ingest_instance_launched",
+                subnet_id=subnet_id,
+                spot=True,
+                instance_id=response["Instances"][0]["InstanceId"],
+            )
+            return response
         if last_error is not None:
             raise last_error
         raise RuntimeError("No subnet available for the ingest instance")

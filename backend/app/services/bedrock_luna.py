@@ -80,7 +80,12 @@ Règles strictes:
   à l'écran. Rejette AFK (facecam vide), BRB, menus figés, image quasi statique longtemps.
   Une réaction audio seule ne suffit pas si l'écran ne bouge pas. Chat en feu sur un
   live vide / AFK: moments: [] — le chat ne suffit jamais sans action visuelle.
-- Score de viralité entre 0 et 1 (baisse fort si peu de mouvement à l'écran).
+- Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement:
+  l'action se résout (victoire, échec, reveal), on apprend quelque chose, ou le plan
+  arrêterait un scroll. Beaucoup d'action dont le résultat est vide (farm, marche,
+  combat qui ne mène nulle part) n'est PAS un highlight: ne le renvoie pas, et ne
+  le score jamais à 1. payoff = outcome | reveal | punchline | attention.
+  Sans ce payoff, score <= 0.6.
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
   Localise le cadre facecam où qu'il soit (coin, centre-droit…). Si visible,
@@ -94,6 +99,7 @@ Règles strictes:
       "start_ms": 0,
       "end_ms": 60000,
       "score": 0.8,
+      "payoff": "outcome",
       "title": "...",
       "description": "... #tag",
       "hashtags": ["#tag"],
@@ -105,6 +111,26 @@ Règles strictes:
 }
 Si aucun moment viral: {"camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
 """
+
+# A perfect score is only kept when Luna names why the minute is worth posting.
+PAYOFF_OK = frozenset({"outcome", "reveal", "punchline", "attention"})
+PAYOFF_DROP = frozenset({"none", "action", "busy"})
+
+
+def restrain_score(score: float, payoff: Any) -> float | None:
+    """Drop empty action. Cap a 0.85+ score that does not name a payoff.
+
+    ``None`` means the moment must not be saved. Older agents omit ``payoff``;
+    those perfect scores are pulled down to 0.6 so they are not auto-posted.
+    """
+    label = str(payoff or "").strip().lower()
+    if label in PAYOFF_OK:
+        return score
+    if label in PAYOFF_DROP:
+        return None
+    if score >= 0.85:
+        return 0.6
+    return score
 
 
 def _clamp_moment(raw: dict[str, Any]) -> ViralMoment | None:
@@ -148,10 +174,13 @@ def _clamp_moment(raw: dict[str, Any]) -> ViralMoment | None:
     if hashtags and not any(h in desc for h in hashtags):
         desc = (desc + " " + " ".join(hashtags)).strip()
     score = max(0.0, min(1.0, float(raw.get("score") or 0)))
+    restrained = restrain_score(score, raw.get("payoff"))
+    if restrained is None:
+        return None
     return ViralMoment(
         start_ms=max(0, start),
         end_ms=min(300_000, end),
-        score=score,
+        score=restrained,
         title=str(raw.get("title") or "Moment fort")[:200],
         description=desc[:2000],
         hashtags=hashtags,

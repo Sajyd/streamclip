@@ -56,7 +56,9 @@ SERVE_URL = (
     "https://remotionlambda-eunorth1-r576im5dr8.s3.eu-north-1.amazonaws.com"
     "/sites/viral-highlight/index.html"
 )
-FUNCTION_NAME = "remotion-render-4-0-314-mem3009mb-disk10240mb-900sec"
+FUNCTION_NAME = "remotion-render-4-0-314-mem2048mb-disk2048mb-900sec"
+# Highlights below this are kept for review and are not auto-rendered or posted.
+AUTO_RENDER_MIN_SCORE = 0.75
 
 
 @dataclass(frozen=True, slots=True)
@@ -336,17 +338,30 @@ async def queue_auto_renders(
     }
     if not auto.intersection({"youtube", "tiktok", "instagram"}):
         return
-    for highlight_id in highlight_ids:
+    rows = (
+        await session.scalars(
+            select(HighlightCandidate).where(HighlightCandidate.id.in_(highlight_ids))
+        )
+    ).all()
+    for row in rows:
+        if float(row.score) + 1e-9 < AUTO_RENDER_MIN_SCORE:
+            log.info(
+                "auto_render_skipped",
+                reason="score",
+                highlight_id=str(row.id),
+                score=float(row.score),
+            )
+            continue
         await enqueue(
             session,
             "clip.auto_render",
             {
-                "highlight_id": str(highlight_id),
+                "highlight_id": str(row.id),
                 "organization_id": str(organization_id),
             },
             queue="default",
             organization_id=organization_id,
-            idempotency_key=f"auto-render:{highlight_id}",
+            idempotency_key=f"auto-render:{row.id}",
         )
 
 

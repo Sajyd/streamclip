@@ -12,7 +12,13 @@ export REMOTION_AWS_REGION="$REGION"
 
 PUBLIC_DIR="${REMOTION_PUBLIC_DIR:-../frontend/public}"
 
-npx remotion lambda functions deploy --memory=3009 --region="$REGION"
+# 2048 MB RAM is Remotion's default. 2048 MB disk holds a ~200 MB segment
+# plus Chrome. framesPerLambda stays unset so a render uses many short Lambdas.
+npx remotion lambda functions deploy \
+  --memory=2048 \
+  --disk=2048 \
+  --timeout=900 \
+  --region="$REGION"
 npx remotion lambda sites create "$ENTRY" \
   --site-name="$SITE" \
   --region="$REGION" \

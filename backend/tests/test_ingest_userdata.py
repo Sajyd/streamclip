@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import gzip
 
+from botocore.exceptions import ClientError
 from botocore.handlers import base64_encode_user_data
 
 from app.services.ingest_launcher import USER_DATA_GZIP_LIMIT, AwsSpotLauncher
@@ -66,7 +67,10 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "WATCH_PATH=" in script
     assert "NEVER echo sample coords" in script
     assert '"x":1' in script and '"y":1' in script
-    assert "1400" not in script.split("SYSTEM_PROMPT=", 1)[-1].split('"""', 2)[1]
+    start = script.index("SYSTEM_PROMPT")
+    prompt = script[start : script.index("def _log", start)]
+    assert "1400" not in prompt
+    assert "payoff" in prompt
     assert ".live" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
@@ -131,3 +135,34 @@ def test_user_data_fits_long_non_twitch_urls() -> None:
         )
         assert len(blob) <= USER_DATA_GZIP_LIMIT, (platform, len(blob))
         assert len(blob) <= 16384
+
+
+def test_dedicated_launch_stays_on_spot_when_every_zone_is_full() -> None:
+    launcher = AwsSpotLauncher.__new__(AwsSpotLauncher)
+    launcher._candidate_subnets = lambda _client, _primary: ["subnet-a", "subnet-b"]
+
+    class _Full:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def run_instances(self, **kwargs):
+            self.calls.append(kwargs)
+            raise ClientError(
+                {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
+                "RunInstances",
+            )
+
+    client = _Full()
+    try:
+        launcher._run_instances_with_failover(
+            client,
+            {"NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-a"}]},
+        )
+    except ClientError as exc:
+        assert exc.response["Error"]["Code"] == "InsufficientInstanceCapacity"
+    else:
+        raise AssertionError("on-demand fallback launched an instance")
+    assert len(client.calls) == 2
+    assert all(
+        call["InstanceMarketOptions"]["MarketType"] == "spot" for call in client.calls
+    )
