@@ -116,7 +116,7 @@ export function SelectField({
         {label}
       </label>
       <select
-        key={Array.isArray(selected) ? selected.join("\0") : (selected ?? "")}
+        key={typeof selected === "string" || typeof selected === "number" ? selected : ""}
         id={id}
         name={name}
         defaultValue={selected}
