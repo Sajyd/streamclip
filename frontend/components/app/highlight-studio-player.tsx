@@ -1,7 +1,8 @@
 "use client";
 
 import { Player, type PlayerRef } from "@remotion/player";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { prefetch } from "remotion";
 
 import { styleToPlayerProps } from "@/lib/highlight-style";
 import { COMPOSITION, ViralHighlight } from "@/remotion/ViralHighlight";
@@ -24,6 +25,7 @@ export function HighlightStudioPlayer({
   style,
 }: Props) {
   const playerRef = useRef<PlayerRef>(null);
+  const [mediaSrc, setMediaSrc] = useState<string | null>(null);
   const durationInFrames = Math.max(
     1,
     Math.round(
@@ -39,12 +41,35 @@ export function HighlightStudioPlayer({
     return () => document.removeEventListener("visibilitychange", onVis);
   }, []);
 
+  // One download of the segment. The muted videos and the audio tag both play this copy.
+  useEffect(() => {
+    let cancelled = false;
+    setMediaSrc(null);
+    const loaded = prefetch(src, { method: "blob-url", contentType: "video/mp4", logLevel: "warn" });
+    void loaded.waitUntilDone().then(
+      (url) => {
+        if (!cancelled) setMediaSrc(url);
+      },
+      () => {
+        if (!cancelled) setMediaSrc(src);
+      },
+    );
+    return () => {
+      cancelled = true;
+      loaded.free();
+    };
+  }, [src]);
+
+  if (!mediaSrc) {
+    return <div className="aspect-[9/16] w-full bg-ink-950" />;
+  }
+
   return (
     <Player
       ref={playerRef}
       component={ViralHighlight}
       inputProps={{
-        src,
+        src: mediaSrc,
         relativeStartMs: highlight.relative_start_ms,
         relativeEndMs: playableEndMs,
         words: highlight.words,
@@ -63,6 +88,8 @@ export function HighlightStudioPlayer({
       controls
       clickToPlay
       loop
+      // A dedicated <audio> for the clip. The shared tags start on a silent clip.
+      numberOfSharedAudioTags={0}
       acknowledgeRemotionLicense
     />
   );

@@ -4,6 +4,7 @@ import type { CSSProperties, FC } from "react";
 import { useLayoutEffect } from "react";
 import {
   AbsoluteFill,
+  Audio,
   OffthreadVideo,
   Sequence,
   useCurrentFrame,
@@ -415,7 +416,6 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
           }}
         />
       ) : null}
-      {/* One copy stays audible. The blur and the facecam repeat are muted so the track is not stacked. */}
       <Sequence from={0} durationInFrames={durationFrames}>
         {focus ? (
           <AbsoluteFill style={{ overflow: "hidden" }}>
@@ -423,6 +423,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               src={src}
               startFrom={startFrom}
               endAt={endAt}
+              muted
               pauseWhenBuffering
               style={cameraFrame(
                 camera?.detected ? camera : { detected: true, x: 960, y: 540 },
@@ -456,6 +457,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 src={src}
                 startFrom={startFrom}
                 endAt={endAt}
+                muted
                 pauseWhenBuffering
                 style={
                   dual
@@ -492,6 +494,8 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
             ) : null}
           </AbsoluteFill>
         )}
+        {/* Videos stay muted. This tag is the only soundtrack, in the player and in the export. */}
+        <Audio src={src} startFrom={startFrom} endAt={endAt} pauseWhenBuffering />
       </Sequence>
 
       {showWatermark ? <StreamclipWatermark frame={frame} fps={fps} seed={watermarkSeed} /> : null}
