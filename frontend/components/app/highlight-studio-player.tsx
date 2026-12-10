@@ -52,8 +52,7 @@ export function HighlightStudioPlayer({
         title: highlight.title,
         layoutMode: highlight.layout_mode ?? (highlight.camera.detected ? "dual" : "full"),
         showWatermark,
-        // Keep the decorative blur on the rendered file, not in the tab.
-        blurBackdrop: false,
+        blurBackdrop: true,
         ...styleToPlayerProps(style),
       }}
       durationInFrames={durationInFrames}

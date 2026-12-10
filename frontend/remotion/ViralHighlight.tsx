@@ -4,7 +4,6 @@ import type { CSSProperties, FC } from "react";
 import { useLayoutEffect } from "react";
 import {
   AbsoluteFill,
-  Audio,
   OffthreadVideo,
   Sequence,
   useCurrentFrame,
@@ -55,9 +54,8 @@ export type ViralHighlightProps = {
   /** Free accounts only — paid plans render without watermark. */
   showWatermark?: boolean;
   /**
-   * Full-frame blurred copy behind the crop. Exports keep it.
-   * The in-browser player turns it off: that layer decodes the whole frame
-   * again and blurs it at 1080×1920, which is what makes the tab stall.
+   * Full-frame blurred copy behind the crop. The player and the export both
+   * keep it, so a 16:9 source fills the 9:16 frame instead of showing black bars.
    */
   blurBackdrop?: boolean;
   font?: CaptionFont;
@@ -417,6 +415,7 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
           }}
         />
       ) : null}
+      {/* One copy stays audible. The blur and the facecam repeat are muted so the track is not stacked. */}
       <Sequence from={0} durationInFrames={durationFrames}>
         {focus ? (
           <AbsoluteFill style={{ overflow: "hidden" }}>
@@ -424,7 +423,6 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
               src={src}
               startFrom={startFrom}
               endAt={endAt}
-              muted
               pauseWhenBuffering
               style={cameraFrame(
                 camera?.detected ? camera : { detected: true, x: 960, y: 540 },
@@ -458,7 +456,6 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
                 src={src}
                 startFrom={startFrom}
                 endAt={endAt}
-                muted
                 pauseWhenBuffering
                 style={
                   dual
@@ -495,8 +492,6 @@ export const ViralHighlight: FC<ViralHighlightProps> = ({
             ) : null}
           </AbsoluteFill>
         )}
-        {/* OffthreadVideo is frame-accurate but silent — keep one audio track. */}
-        <Audio src={src} startFrom={startFrom} endAt={endAt} pauseWhenBuffering />
       </Sequence>
 
       {showWatermark ? <StreamclipWatermark frame={frame} fps={fps} seed={watermarkSeed} /> : null}
