@@ -259,6 +259,33 @@ def _relaunch_cooled(node: Any, now: datetime) -> bool:
     return now - stamped >= RELAUNCH_COOLDOWN
 
 
+def _node_age(node: Any, now: datetime) -> timedelta | None:
+    launched = _aware(getattr(node, "launched_at", None)) or _aware(
+        getattr(node, "created_at", None)
+    )
+    if launched is None:
+        return None
+    return now - launched
+
+
+def _slot_needs_relaunch(node: Any, stream: Any, now: datetime) -> bool:
+    """Replace a warm spot only after capture has actually stalled.
+
+    RunInstances marks the row READY before cloud-init finishes, and an extra
+    live slot is a new row with no relaunch stamp. A missing session during
+    that boot is not a stall — killing it here loops forever and the channel
+    never publishes.
+    """
+    if node is None or not _relaunch_cooled(node, now):
+        return False
+    if node.status not in (IngestNodeStatus.READY, IngestNodeStatus.DRAINING):
+        return False
+    if stream is not None:
+        return _capture_quiet(stream, now)
+    age = _node_age(node, now)
+    return age is not None and age >= CAPTURE_STALL
+
+
 async def sync_organization_watch(
     session: AsyncSession,
     settings: Settings,
@@ -370,22 +397,17 @@ async def sync_organization_watch(
                 ),
                 None,
             )
-            # A warm box does not fire publish-auth again. If the session was
-            # closed, or Streamlink stopped delivering segments, replace it so
-            # capture and highlights resume for the rest of the broadcast.
-            needs_relaunch = False
+            # A warm box does not fire publish-auth again. If Streamlink
+            # stopped delivering segments, replace it so capture resumes.
+            # A spot that has not published yet is still booting.
             admin_hold = await ingest_service.admin_stop_hold(
                 session, organization_id=organization_id, stream_key_id=key.id
             )
-            if (
+            needs_relaunch = (
                 not relaunch_if_starting
                 and not admin_hold
-                and node is not None
-                and _relaunch_cooled(node, now)
-            ):
-                warm = node.status in (IngestNodeStatus.READY, IngestNodeStatus.DRAINING)
-                quiet = stream is None or _capture_quiet(stream, now)
-                needs_relaunch = warm and quiet
+                and _slot_needs_relaunch(node, stream, now)
+            )
             if needs_relaunch:
                 await ingest_nodes.relaunch_for_watch_source(
                     session, settings, organization_id=organization_id, slot=index

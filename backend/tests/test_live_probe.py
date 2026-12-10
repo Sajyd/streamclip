@@ -1,6 +1,10 @@
 """Platform live probes must not need EC2 or Streamlink."""
 
-from app.services import live_probe
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+from app.models.enums import IngestNodeStatus
+from app.services import live_probe, watch_poll
 
 
 def test_twitch_live_true(monkeypatch) -> None:
@@ -62,3 +66,36 @@ def test_kick_live_true(monkeypatch) -> None:
 
 def test_unknown_platform_returns_none() -> None:
     assert live_probe.is_live(platform="other", channel="x") is None
+
+
+def test_fresh_spot_without_a_session_is_not_relaunched() -> None:
+    now = datetime.now(UTC)
+    node = SimpleNamespace(
+        status=IngestNodeStatus.READY,
+        launched_at=now - timedelta(minutes=2),
+        created_at=now - timedelta(minutes=2),
+        details={},
+    )
+    assert watch_poll._slot_needs_relaunch(node, None, now) is False
+
+
+def test_quiet_spot_with_no_session_is_relaunched_after_the_stall() -> None:
+    now = datetime.now(UTC)
+    node = SimpleNamespace(
+        status=IngestNodeStatus.READY,
+        launched_at=now - timedelta(minutes=20),
+        created_at=now - timedelta(minutes=20),
+        details={},
+    )
+    assert watch_poll._slot_needs_relaunch(node, None, now) is True
+
+
+def test_fresh_relaunch_stamp_blocks_another_replace() -> None:
+    now = datetime.now(UTC)
+    node = SimpleNamespace(
+        status=IngestNodeStatus.READY,
+        launched_at=now - timedelta(minutes=20),
+        created_at=now - timedelta(minutes=20),
+        details={"watch_source_relaunch": (now - timedelta(minutes=2)).isoformat()},
+    )
+    assert watch_poll._slot_needs_relaunch(node, None, now) is False
