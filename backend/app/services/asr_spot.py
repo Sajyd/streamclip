@@ -39,8 +39,9 @@ ASR_IDLE_SECONDS = 15 * 60
 ASR_START_ATTEMPTS = 3
 # A burst of 3 failures pauses briefly, then the next live segment tries again.
 ASR_RETRY_COOLDOWN_SECONDS = 90
-# Next fractional L4 only. A full T4, A10G or L4 is several times the price.
-ASR_FALLBACK_INSTANCE_TYPES = ("g6f.xlarge",)
+# Fractional L4 only. Both are cheaper than a g4dn.xlarge (~$0.56/h in Stockholm):
+# g6f.large ~$0.21/h, g6f.xlarge ~$0.25/h. A configured g4dn/g5/g6 is ignored.
+ASR_INSTANCE_TYPES = ("g6f.large", "g6f.xlarge")
 # Home region first, then the rest of the EU. Stockholm is not the only option.
 ASR_EU_REGIONS = (
     "eu-north-1",
@@ -659,16 +660,10 @@ def _terminate(client, instance_ids: list[str]) -> None:
 
 
 def _instance_types(settings: Settings) -> list[str]:
-    """Configured GPU first, then the smaller types, without duplicates."""
-    primary = (settings.asr_instance_type or "g6f.large").strip() or "g6f.large"
-    ordered = [primary, *ASR_FALLBACK_INSTANCE_TYPES]
-    seen: set[str] = set()
-    types: list[str] = []
-    for name in ordered:
-        if name and name not in seen:
-            seen.add(name)
-            types.append(name)
-    return types
+    """g6f.large, then g6f.xlarge. Anything at or above a g4dn.xlarge is refused."""
+    requested = (settings.asr_instance_type or "").strip()
+    primary = requested if requested in ASR_INSTANCE_TYPES else ASR_INSTANCE_TYPES[0]
+    return [primary, *[name for name in ASR_INSTANCE_TYPES if name != primary]]
 
 
 def _launch(client, settings: Settings) -> str | None:

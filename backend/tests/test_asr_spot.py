@@ -98,6 +98,16 @@ def test_asr_user_data_stays_under_the_ec2_cap() -> None:
     compile(server, "streamclip-asr.py", "exec")
 
 
+def test_a_g4dn_setting_is_ignored() -> None:
+    settings = _Settings()
+    settings.asr_instance_type = "g4dn.xlarge"
+    assert asr_spot._instance_types(settings) == ["g6f.large", "g6f.xlarge"]
+    settings.asr_instance_type = "g5.xlarge"
+    assert "g5.xlarge" not in asr_spot._instance_types(settings)
+    settings.asr_instance_type = "g6.xlarge"
+    assert asr_spot._instance_types(settings) == ["g6f.large", "g6f.xlarge"]
+
+
 def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     asr_spot._AMI_CACHE = None
     client = _Client()
