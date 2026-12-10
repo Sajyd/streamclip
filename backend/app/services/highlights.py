@@ -14,8 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.context import AppContext
 from app.core.errors import NotFoundError, ServiceUnavailableError
 from app.models.analysis import HighlightCandidate
-from app.models.clips import Clip, ClipVersion, StorageAsset
-from app.models.enums import AssetStatus, CandidateStatus, ClipStatus, ClipVersionStatus
+from app.models.clips import Clip
+from app.models.enums import CandidateStatus, ClipStatus
 from app.models.identity import OrganizationSettings
 from app.models.media import StreamSession
 from app.services.auth import Principal
@@ -272,24 +272,6 @@ async def get_highlight(
     return attached[0]
 
 
-async def _ready_clip_video_key(session: AsyncSession, clip_id: uuid.UUID) -> str | None:
-    """Storage key of a finished render, so the preview can show that file's first frame."""
-    clip = await session.get(Clip, clip_id)
-    if clip is None or clip.current_version_id is None or clip.deleted_at is not None:
-        return None
-    version = await session.get(ClipVersion, clip.current_version_id)
-    if (
-        version is None
-        or version.status is not ClipVersionStatus.READY
-        or version.video_asset_id is None
-    ):
-        return None
-    asset = await session.get(StorageAsset, version.video_asset_id)
-    if asset is None or asset.status is not AssetStatus.AVAILABLE:
-        return None
-    return asset.key
-
-
 async def segment_media_url(
     ctx: AppContext, principal: Principal, highlight_id: uuid.UUID
 ) -> str:
@@ -297,14 +279,6 @@ async def segment_media_url(
         raise ServiceUnavailableError("Stockage indisponible.", code="storage_unavailable")
     async with ctx.db.tenant_tx(principal.tenant) as session:
         row = await get_highlight(session, principal.organization_id, highlight_id)
-        clip_key = (
-            await _ready_clip_video_key(session, row.clip_id) if row.clip_id is not None else None
-        )
-    # A finished render is what the visitor exported. Its first frame is the preview.
-    if clip_key is not None:
-        return await ctx.storage.presigned_download_url(
-            clip_key, expires_seconds=600, filename="clip.mp4"
-        )
     if not row.storage_key:
         raise NotFoundError("Extrait vidéo introuvable.", code="segment_not_found")
     return await ctx.storage.presigned_download_url(

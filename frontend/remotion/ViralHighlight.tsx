@@ -163,7 +163,7 @@ const CAM_CROP_W = 480;
 /** Wider crop for podcast / interview single-subject framing. */
 const FOCUS_CROP_W = 720;
 
-function cameraFrame(
+export function cameraFrame(
   camera: CameraFocus,
   scale = 1,
   offsetX = 0,

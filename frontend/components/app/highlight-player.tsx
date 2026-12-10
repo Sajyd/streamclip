@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useRef, useState, type CSSProperties } from "react";
 import { useTranslations } from "next-intl";
 
 import {
@@ -18,6 +18,7 @@ import {
   saveHighlightStyle,
 } from "@/lib/highlight-style";
 import { fetchHighlight } from "@/lib/highlights-poll";
+import { cameraFrame } from "@/remotion/ViralHighlight";
 import type { Highlight, HighlightStyle } from "@/types/api";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
@@ -37,20 +38,94 @@ function isRenderingStatus(status: string | null | undefined): boolean {
   return status === "queued" || status === "rendering";
 }
 
-/** Still frame only, and only while the card is near the viewport. */
+function previewScale(scale: number): number {
+  return Math.max(0.6, Math.min(1.8, scale));
+}
+
+/** Same crop as the export, sized against the pane instead of the 1080×1920 frame. */
+function previewGameplayStyle(style: HighlightStyle): CSSProperties {
+  const scale = previewScale(style.gameplay_scale);
+  const shift = `translate(calc(-50% + ${style.gameplay_offset_x}%), calc(-50% + ${style.gameplay_offset_y}%))`;
+  if (style.gameplay_fit === "width") {
+    return {
+      position: "absolute",
+      left: "50%",
+      top: "50%",
+      width: `${100 * scale}%`,
+      height: "auto",
+      aspectRatio: "16 / 9",
+      transform: shift,
+      maxWidth: "none",
+    };
+  }
+  return {
+    position: "absolute",
+    left: "50%",
+    top: "50%",
+    height: `${100 * scale}%`,
+    width: "auto",
+    aspectRatio: "16 / 9",
+    transform: shift,
+    maxWidth: "none",
+  };
+}
+
+function previewCoverStyle(style: HighlightStyle): CSSProperties {
+  const scale = previewScale(style.gameplay_scale);
+  return {
+    position: "absolute",
+    left: "50%",
+    top: "50%",
+    height: `${100 * scale}%`,
+    width: "auto",
+    aspectRatio: "16 / 9",
+    transform: `translate(calc(-50% + ${style.gameplay_offset_x}%), calc(-50% + ${style.gameplay_offset_y}%))`,
+    maxWidth: "none",
+  };
+}
+
+function StillVideo({
+  src,
+  startMs,
+  style,
+}: {
+  src: string;
+  startMs: number;
+  style: CSSProperties;
+}) {
+  return (
+    <video
+      src={src}
+      muted
+      playsInline
+      preload="auto"
+      style={style}
+      onLoadedData={(event) => {
+        const start = Math.max(0, startMs) / 1000;
+        if (start <= 0.001) return;
+        try {
+          event.currentTarget.currentTime = start;
+        } catch {
+          /* Stay on the first decoded frame. */
+        }
+      }}
+    />
+  );
+}
+
+/** Still of the export layout, only while the card is near the viewport. */
 function GalleryPreview({
-  highlightId,
+  highlight,
+  style,
   mediaAvailable,
   mediaUrlAction,
   soonLabel,
-  startMs,
 }: {
-  highlightId: string;
+  highlight: Highlight;
+  style: HighlightStyle;
   mediaAvailable: boolean;
   mediaUrlAction: (id: string) => Promise<{ url?: string; error?: string }>;
   soonLabel: string;
-  /** Time of the first frame to show. 0 when the file is the rendered clip. */
-  startMs: number;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef(mediaUrlAction);
@@ -72,40 +147,66 @@ function GalleryPreview({
   useEffect(() => {
     if (!near || !mediaAvailable || src) return;
     let cancelled = false;
-    void actionRef.current(highlightId).then((result) => {
+    void actionRef.current(highlight.id).then((result) => {
       if (!cancelled && result.url) setSrc(result.url);
     });
     return () => {
       cancelled = true;
     };
-  }, [near, mediaAvailable, src, highlightId]);
+  }, [near, mediaAvailable, src, highlight.id]);
+
+  const layout = highlight.layout_mode ?? (highlight.camera.detected ? "dual" : "full");
+  const startMs = highlight.relative_start_ms;
+  const camera = {
+    detected: highlight.camera.detected,
+    x: highlight.camera.x,
+    y: highlight.camera.y,
+  };
 
   return (
     <div
       ref={frameRef}
-      className="flex aspect-[9/16] max-h-[560px] items-center justify-center bg-ink-950"
+      className="mx-auto aspect-[9/16] h-[min(560px,75svh)] w-auto overflow-hidden bg-[#010014]"
     >
-      {near && src ? (
-        <video
-          key={src}
-          src={src}
-          muted
-          playsInline
-          preload="auto"
-          className="pointer-events-none size-full object-contain"
-          onLoadedData={(event) => {
-            const video = event.currentTarget;
-            const start = Math.max(0, startMs) / 1000;
-            if (start <= 0.001) return;
-            try {
-              video.currentTime = start;
-            } catch {
-              /* Stay on the first decoded frame. */
-            }
-          }}
-        />
-      ) : (
-        <p className="px-4 text-center text-sm text-ink-400">{mediaAvailable ? "\u00a0" : soonLabel}</p>
+      {near && src && layout === "dual" ? (
+        <div className="flex h-full w-full flex-col gap-[0.4%] p-[0.4%]">
+          <div className="relative min-h-0 flex-[1.15] overflow-hidden rounded-[2%]">
+            <StillVideo src={src} startMs={startMs} style={previewGameplayStyle(style)} />
+          </div>
+          <div className="relative min-h-0 flex-[0.85] overflow-hidden rounded-[2%]">
+            <StillVideo
+              src={src}
+              startMs={startMs}
+              style={cameraFrame(camera, style.camera_scale, style.camera_offset_x, style.camera_offset_y)}
+            />
+          </div>
+        </div>
+      ) : null}
+      {near && src && layout === "focus" ? (
+        <div className="relative h-full w-full overflow-hidden">
+          <StillVideo
+            src={src}
+            startMs={startMs}
+            style={cameraFrame(
+              camera.detected ? camera : { detected: true, x: 960, y: 540 },
+              style.camera_scale,
+              style.camera_offset_x,
+              style.camera_offset_y,
+              false,
+              720,
+            )}
+          />
+        </div>
+      ) : null}
+      {near && src && layout === "full" ? (
+        <div className="relative h-full w-full overflow-hidden">
+          <StillVideo src={src} startMs={startMs} style={previewCoverStyle(style)} />
+        </div>
+      ) : null}
+      {near && src ? null : (
+        <p className="flex h-full items-center justify-center px-4 text-center text-sm text-ink-400">
+          {mediaAvailable ? "\u00a0" : soonLabel}
+        </p>
       )}
     </div>
   );
@@ -260,12 +361,11 @@ export function HighlightPlayer({
 
   const player = galleryMode ? (
     <GalleryPreview
-      key={clipId ?? highlight.id}
-      highlightId={highlight.id}
+      highlight={highlight}
+      style={style}
       mediaAvailable={highlight.media_available}
       mediaUrlAction={mediaUrlAction}
       soonLabel={t("clipSoon")}
-      startMs={clipId ? 0 : highlight.relative_start_ms}
     />
   ) : src ? (
     <HighlightStudioPlayer
