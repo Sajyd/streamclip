@@ -117,17 +117,17 @@ def test_launch_is_a_g6f_spot_and_does_not_fall_back_to_on_demand() -> None:
     assert isinstance(params["UserData"], bytes)
 
 
-def test_launch_falls_back_to_smaller_gpus_when_g6f_has_no_capacity() -> None:
+def test_launch_falls_back_to_the_next_fractional_gpu_when_g6f_large_is_full() -> None:
     asr_spot._AMI_CACHE = None
 
-    class _NoG6f(_Client):
+    class _NoG6fLarge(_Client):
         def run_instances(self, **kwargs):
             if kwargs["InstanceType"] == "g6f.large":
                 raise ClientError(
                     {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
                     "RunInstances",
                 )
-            if kwargs["InstanceType"] != "g4dn.xlarge":
+            if kwargs["InstanceType"] != "g6f.xlarge":
                 raise ClientError(
                     {"Error": {"Code": "Unsupported", "Message": "no"}},
                     "RunInstances",
@@ -135,9 +135,9 @@ def test_launch_falls_back_to_smaller_gpus_when_g6f_has_no_capacity() -> None:
             self.calls.append(kwargs)
             return {"Instances": [{"InstanceId": "i-small"}]}
 
-    client = _NoG6f()
+    client = _NoG6fLarge()
     assert asr_spot._launch(client, _Settings()) == "i-small"
-    assert [call["InstanceType"] for call in client.calls] == ["g4dn.xlarge"]
+    assert [call["InstanceType"] for call in client.calls] == ["g6f.xlarge"]
     spot = client.calls[0]["InstanceMarketOptions"]
     assert spot["MarketType"] == "spot"
     assert "InstanceMarketOptions" in client.calls[0]

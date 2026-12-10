@@ -8,8 +8,8 @@ media does not keep it up. Spot only: persistent request, stop on
 interruption, no on-demand fallback.
 
 Stockholm is tried first, on the ingest VPC, and the analysis spots post audio
-to that private IP. When no EU-north GPU is free, the same spot types are
-tried in the other EU regions (default VPC). Those boxes are reached on their
+to that private IP. When no EU-north GPU is free, the same fractional L4
+is tried in the other EU regions (default VPC). Those boxes are reached on their
 public IP. Port 8081 is open there because the security group cannot see the
 Stockholm ingest group; transcribe still requires the hook secret.
 """
@@ -39,8 +39,8 @@ ASR_IDLE_SECONDS = 15 * 60
 ASR_START_ATTEMPTS = 3
 # A burst of 3 failures pauses briefly, then the next live segment tries again.
 ASR_RETRY_COOLDOWN_SECONDS = 90
-# Smaller, widely stocked GPUs. Used only after g6f.large misses every subnet.
-ASR_FALLBACK_INSTANCE_TYPES = ("g4dn.xlarge", "g4dn.2xlarge", "g5.xlarge", "g6.xlarge")
+# Next fractional L4 only. A full T4, A10G or L4 is several times the price.
+ASR_FALLBACK_INSTANCE_TYPES = ("g6f.xlarge",)
 # Home region first, then the rest of the EU. Stockholm is not the only option.
 ASR_EU_REGIONS = (
     "eu-north-1",
