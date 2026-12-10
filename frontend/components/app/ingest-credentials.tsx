@@ -251,6 +251,66 @@ export function IngestSourceForm({
     }
   }
 
+  async function removeSlot(index: number) {
+    if (maxSlots <= 1 || slotCount <= 1 || saving) return;
+    const nextCount = slotCount - 1;
+    const nextChannels = channels.filter((_, i) => i !== index);
+    const nextPlatforms = platforms.filter((_, i) => i !== index);
+    const nextModes = modes.filter((_, i) => i !== index);
+    const removed = (channels[index] ?? "").trim();
+    setSlotCount(nextCount);
+    setChannels(nextChannels);
+    setPlatforms(nextPlatforms);
+    setModes(nextModes);
+    const nextActive = Math.min(index, nextCount - 1);
+    setActive(nextActive);
+    onActiveSlotChange?.(nextActive);
+    if (removed.length < 2) return;
+
+    const packed = nextChannels
+      .map((value, i) => ({
+        channel: value.trim(),
+        platform: nextPlatforms[i] ?? "twitch",
+        mode: nextModes[i] ?? "watch",
+      }))
+      .filter((item) => item.channel.length >= 2);
+    if (!packed.length) {
+      toast(t("save"), "error");
+      setSlotCount(slotCount);
+      setChannels(channels);
+      setPlatforms(platforms);
+      setModes(modes);
+      setActive(index);
+      onActiveSlotChange?.(index);
+      return;
+    }
+    const data = new FormData();
+    data.set("slot_count", String(packed.length));
+    packed.forEach((item, i) => {
+      data.set(`channel_${i}`, item.channel);
+      data.set(`platform_${i}`, item.platform);
+      data.set(`mode_${i}`, item.mode);
+    });
+    setSaving(true);
+    try {
+      const result = await saveIngestSourceAction(idleState, data);
+      if (result.status === "error") {
+        toast(result.message ?? t("save"), "error");
+        setSlotCount(slotCount);
+        setChannels(channels);
+        setPlatforms(platforms);
+        setModes(modes);
+        setActive(index);
+        onActiveSlotChange?.(index);
+        return;
+      }
+      toast(result.message ?? t("save"), "success");
+    } finally {
+      setSaving(false);
+    }
+    router.refresh();
+  }
+
   function addSlot() {
     if (slotCount >= maxSlots) return;
     setChannels((current) => [...current, ""]);
@@ -289,6 +349,7 @@ export function IngestSourceForm({
           onActiveSlotChange?.(next);
         }}
         onAdd={maxSlots > 1 ? addSlot : undefined}
+        onRemove={maxSlots > 1 ? (slotIndex) => void removeSlot(slotIndex) : undefined}
       />
       <fieldset className="space-y-3 rounded-2xl border border-white/10 p-4">
         <legend className="px-1 text-sm font-medium text-white">

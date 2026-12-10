@@ -103,6 +103,59 @@ export function DashboardLiveUrl({
     onActiveSlotChange?.(next);
   }
 
+  async function removeSlot(index: number) {
+    if (!multi || slots.length <= 1 || saving) return;
+    const removed = slots[index];
+    const nextSlots = slots.filter((_, i) => i !== index);
+    const nextValues = values.filter((_, i) => i !== index);
+    const nextEditing = editing.filter((_, i) => i !== index);
+    const nextActive = Math.min(index, nextSlots.length - 1);
+    setSlots(nextSlots);
+    setValues(nextValues);
+    setEditing(nextEditing);
+    setActive(nextActive);
+    onActiveSlotChange?.(nextActive);
+    if (!slotUrl(removed)) return;
+
+    const kept = nextSlots
+      .map((slot, slotIndex) => ({ slot, value: (nextValues[slotIndex] ?? "").trim() }))
+      .filter((item) => item.value.length >= 2);
+    if (!kept.length) {
+      setSlots(slots);
+      setValues(values);
+      setEditing(editing);
+      setActive(index);
+      onActiveSlotChange?.(index);
+      toast(t("pasteUrlError"), "error");
+      return;
+    }
+
+    const data = new FormData();
+    data.set("slot_count", String(kept.length));
+    kept.forEach((item, slotIndex) => {
+      const parsed = parseLiveInput(item.value, item.slot.platform ?? "twitch");
+      data.set(`mode_${slotIndex}`, item.slot.mode || "watch");
+      data.set(`platform_${slotIndex}`, parsed?.platform ?? item.slot.platform ?? "twitch");
+      data.set(`channel_${slotIndex}`, item.value);
+    });
+    setSaving(true);
+    try {
+      const result = await saveIngestSourceAction(idleState, data);
+      if (result.status === "error") {
+        toast(result.message ?? t("liveNotFound"), "error");
+        setSlots(slots);
+        setValues(values);
+        setEditing(editing);
+        setActive(index);
+        onActiveSlotChange?.(index);
+        return;
+      }
+      void confirmWatch(result.message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function submit() {
     const trimmed = values.map((value) => value.trim());
     for (let index = 0; index < slots.length; index += 1) {
@@ -208,6 +261,7 @@ export function DashboardLiveUrl({
         active={index}
         onSelect={selectSlot}
         onAdd={multi ? addSlot : undefined}
+        onRemove={multi ? (slotIndex) => void removeSlot(slotIndex) : undefined}
       />
 
       <LiveSlotPanel>

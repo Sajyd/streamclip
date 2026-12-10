@@ -51,6 +51,115 @@ RELAUNCH_COOLDOWN = timedelta(minutes=10)
 HOLD_FRESH = timedelta(minutes=15)
 
 
+def _slot_identity(slot: dict[str, str]) -> tuple[str, str, str, str]:
+    return (
+        slot.get("mode") or "",
+        slot.get("platform") or "",
+        (slot.get("channel") or "").strip().lower(),
+        (slot.get("stream_url") or "").strip().lower(),
+    )
+
+
+async def release_dropped_slots(
+    session: AsyncSession,
+    *,
+    organization_id: uuid.UUID,
+    profile: dict[str, Any],
+    previous: list[dict[str, str]],
+    saved: list[dict[str, str]],
+) -> list[ingest_nodes.PublisherKick]:
+    """Stop polling lives the user removed or replaced.
+
+    Kept lives stay in order and move down when a tab is deleted. A replaced
+    URL (the single-live edit) closes the old broadcast so the next sync
+    follows only the new address.
+    """
+    from sqlalchemy import select
+
+    from app.models.enums import StreamEndReason
+    from app.models.media import StreamSession
+    from app.services.ingest import OPEN_SESSION_STATUSES, close_session, session_slot
+
+    prev_ids = [_slot_identity(slot) for slot in previous]
+    next_ids = [_slot_identity(slot) for slot in saved]
+    used: set[int] = set()
+    mapping: list[tuple[int, int]] = []
+    for new_index, ident in enumerate(next_ids):
+        if not any(ident):
+            continue
+        for old_index, old_ident in enumerate(prev_ids):
+            if old_index in used or old_ident != ident:
+                continue
+            used.add(old_index)
+            if old_index != new_index:
+                mapping.append((old_index, new_index))
+            break
+    dropped = [index for index, ident in enumerate(prev_ids) if index not in used and any(ident)]
+    if not dropped and not mapping:
+        return []
+
+    key = await ingest_service.get_active_key(session, organization_id)
+    if key is not None and (dropped or mapping):
+        rows = list(
+            (
+                await session.execute(
+                    select(StreamSession).where(
+                        StreamSession.organization_id == organization_id,
+                        StreamSession.stream_key_id == key.id,
+                        StreamSession.status.in_(tuple(OPEN_SESSION_STATUSES)),
+                    )
+                )
+            ).scalars().all()
+        )
+        moved = {old: new for old, new in mapping}
+        for stream in rows:
+            marked = session_slot(stream)
+            if marked in dropped:
+                await close_session(session, stream, reason=StreamEndReason.USER_STOPPED)
+            elif marked in moved:
+                stream.title = f"slot:{moved[marked]}"
+        await session.flush()
+
+    kicks: list[ingest_nodes.PublisherKick] = []
+    for index in dropped:
+        kicks.extend(
+            await ingest_nodes.schedule_idle_termination(
+                session,
+                organization_id=organization_id,
+                margin=timedelta(seconds=30),
+                slot=index,
+            )
+        )
+
+    if dropped or mapping:
+        nodes = await ingest_nodes.list_active_dedicated_nodes(session, organization_id)
+        moved = {old: new for old, new in mapping}
+        for node in nodes:
+            details = dict(node.details or {})
+            marked = int(details.get("slot") or 0)
+            if marked in dropped:
+                details["slot"] = -(marked + 1)
+                node.details = details
+            elif marked in moved:
+                details["slot"] = moved[marked]
+                node.details = details
+        await session.flush()
+
+    streaks = _offline_streaks(profile)
+    kept = {str(new): streaks[str(old)] for old, new in mapping if str(old) in streaks}
+    for old in used:
+        new = next((n for o, n in mapping if o == old), old)
+        if old == new and str(old) in streaks:
+            kept[str(new)] = streaks[str(old)]
+    profile["watch_offline_streak"] = kept
+    if not _watch_slots({"ingest_slots": saved}):
+        profile["watch_hold_slots"] = []
+        profile["watch_live_slots"] = []
+        profile["watch_last_live"] = False
+        profile["watch_offline_streak"] = {}
+    return kicks
+
+
 def _watch_slots(profile: dict[str, Any] | None) -> list[tuple[int, dict[str, str]]]:
     """Indexed watch slots that have a channel or URL to probe."""
     out: list[tuple[int, dict[str, str]]] = []

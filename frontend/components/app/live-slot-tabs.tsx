@@ -12,6 +12,7 @@ export function LiveSlotTabs({
   active,
   onSelect,
   onAdd,
+  onRemove,
   labels,
 }: {
   count: number;
@@ -19,10 +20,13 @@ export function LiveSlotTabs({
   active: number;
   onSelect: (index: number) => void;
   onAdd?: () => void;
+  /** Drop one tab. Shown only when more than one live is open. */
+  onRemove?: (index: number) => void;
   labels?: string[];
 }) {
   const t = useTranslations("liveUi");
   const canAdd = Boolean(onAdd) && count < maxSlots && maxSlots > 1;
+  const canRemove = Boolean(onRemove) && count > 1;
   if (count <= 1 && !canAdd) return null;
 
   return (
@@ -31,21 +35,39 @@ export function LiveSlotTabs({
         const selected = index === active;
         const label = labels?.[index] || t("liveTab", { n: index + 1 });
         return (
-          <button
-            key={index}
-            type="button"
-            role="tab"
-            aria-selected={selected}
-            onClick={() => onSelect(index)}
-            className={cx(
-              "rounded-xl px-3.5 py-2 text-sm font-medium transition-colors",
-              selected
-                ? "bg-brand-500/25 text-brand-100 ring-1 ring-brand-400/50"
-                : "bg-ink-950/60 text-ink-300 ring-1 ring-white/10 hover:bg-ink-900 hover:text-ink-100",
-            )}
-          >
-            {label}
-          </button>
+          <span key={index} className="inline-flex items-center">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={selected}
+              onClick={() => onSelect(index)}
+              className={cx(
+                "px-3.5 py-2 text-sm font-medium transition-colors",
+                canRemove ? "rounded-l-xl pr-1.5" : "rounded-xl",
+                selected
+                  ? "bg-brand-500/25 text-brand-100 ring-1 ring-brand-400/50"
+                  : "bg-ink-950/60 text-ink-300 ring-1 ring-white/10 hover:bg-ink-900 hover:text-ink-100",
+              )}
+            >
+              {label}
+            </button>
+            {canRemove ? (
+              <button
+                type="button"
+                aria-label={t("removeLive", { n: index + 1 })}
+                title={t("removeLive", { n: index + 1 })}
+                onClick={() => onRemove?.(index)}
+                className={cx(
+                  "rounded-r-xl px-2 py-2 text-sm font-medium transition-colors",
+                  selected
+                    ? "bg-brand-500/25 text-brand-100 ring-1 ring-brand-400/50 hover:text-white"
+                    : "bg-ink-950/60 text-ink-400 ring-1 ring-white/10 hover:bg-ink-900 hover:text-ink-100",
+                )}
+              >
+                ×
+              </button>
+            ) : null}
+          </span>
         );
       })}
       {canAdd ? (

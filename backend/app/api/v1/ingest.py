@@ -465,6 +465,15 @@ async def update_ingest_source(
         ]
         url_changed = previous_watch != next_watch
         profile = previous
+        from app.services.watch_poll import release_dropped_slots
+
+        release_kicks = await release_dropped_slots(
+            session,
+            organization_id=principal.organization_id,
+            profile=profile,
+            previous=read_slots(previous),
+            saved=saved,
+        )
         profile["ingest_slots"] = saved
         # First slot stays on the old keys so a launch that has not been
         # updated still reads a channel.
@@ -489,6 +498,7 @@ async def update_ingest_source(
                 relaunch_if_starting=url_changed,
             )
             kicks = list(result.pop("_kicks", []) or [])
+        kicks = [*release_kicks, *kicks]
     if kicks:
         ingest_nodes.kick_publishers(ctx.settings, kicks)
     return _source_out({"ingest_slots": saved}, max_slots)

@@ -642,6 +642,16 @@ export function OnboardingWizard({
                     }
                   : undefined
               }
+              onRemove={
+                maxSlots > 1
+                  ? (index) => {
+                      if (channels.length <= 1) return;
+                      setChannels((current) => current.filter((_, i) => i !== index));
+                      setPlatforms((current) => current.filter((_, i) => i !== index));
+                      setActiveSlot((current) => Math.min(current, channels.length - 2));
+                    }
+                  : undefined
+              }
             />
             {(() => {
               const index = Math.min(activeSlot, Math.max(0, channels.length - 1));

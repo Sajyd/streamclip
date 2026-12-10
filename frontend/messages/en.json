@@ -573,6 +573,7 @@
     "slotTabsAria": "Lives",
     "liveTab": "Live {n}",
     "addLive": "Add a live ({current}/{max})",
+    "removeLive": "Remove live {n}",
     "defaultStyleTitle": "Default style",
     "defaultStyleDesc": "Applied to new highlights for this live. Each highlight can then be customized on its page.",
     "noHighlightsLiveTitle": "No highlights for this live",
