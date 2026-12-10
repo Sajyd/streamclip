@@ -642,7 +642,6 @@ if [ -n "$SESSION_ID" ]; then
   echo "$SESSION_ID" > "/var/run/streamclip/seg_${{SAFE}}.session"
   if [ "$PREV" != "$SESSION_ID" ]; then
     echo 0 > "/var/run/streamclip/seg_${{SAFE}}.seq"
-    rm -f "/var/lib/streamclip/segments/${{SAFE}}.watch.ts" "/var/run/streamclip/watch_${{SAFE}}.pid.live"
   fi
 fi
 if ! curl -fsS -X POST -H "Content-Type: application/json" \\
@@ -656,7 +655,6 @@ chmod +x /usr/local/bin/on
 cat > /usr/local/bin/off <<'OFFREADY'
 #!/bin/bash
 PATH_NAME="$1"
-SAFE=$(echo "$PATH_NAME" | tr '/:' '__')
 [ -f /etc/streamclip/agent.env ] && . /etc/streamclip/agent.env
 curl -fsS -X POST -H "Content-Type: application/json" \\
   -H "X-Streamclip-Ingest-Secret: $HOOK" \\
@@ -665,11 +663,9 @@ curl -fsS -X POST -H "Content-Type: application/json" \\
 curl -fsS -X POST -H "Content-Type: application/json" \\
   -d "{{\\"path\\":\\"$PATH_NAME\\"}}" \\
   "http://127.0.0.1:8080/stop" || true
-WP="/var/run/streamclip/watch_${{SAFE}}.pid";[ -f "$WP" ]&&kill -TERM "$(cat "$WP" 2>/dev/null)" 2>/dev/null;rm -f "$WP" "$WP.live"
 OFFREADY
 chmod +x /usr/local/bin/off
 cat > /etc/mediamtx/mediamtx.yml <<'YAML'
-logLevel: info
 rtmp: yes
 rtmpAddress: :1935
 hls: yes
@@ -699,7 +695,6 @@ os.chmod("/etc/streamclip/agent.env", 0o600)
 PY
 cat > /etc/systemd/system/streamclip-agent.service <<'UNIT'
 [Unit]
-Description=agent
 After=network.target
 [Service]
 EnvironmentFile=-/etc/streamclip/agent.env
@@ -712,7 +707,6 @@ WantedBy=multi-user.target
 UNIT
 cat > /etc/systemd/system/mediamtx.service <<'UNIT'
 [Unit]
-Description=mtx
 After=network.target
 [Service]
 ExecStart=/usr/local/bin/mediamtx /etc/mediamtx/mediamtx.yml

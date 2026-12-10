@@ -50,6 +50,17 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert blob[:2] == b"\x1f\x8b"
     assert len(blob) <= USER_DATA_GZIP_LIMIT
     assert len(blob) <= 16384
+    # Production shape that overflowed the cap (Twitch login + slot path + VOD).
+    tight = launcher._user_data_gzip(
+        mode="watch",
+        channel="squeezie",
+        watch_path="live/tygCkrp9SQPs/2",
+        stream_url="https://twitch.tv/squeezie",
+        rewind_url="https://www.twitch.tv/videos/2954073605",
+        platform="twitch",
+    )
+    assert len(tight) <= USER_DATA_GZIP_LIMIT
+    assert b"REWIND_URL=" in gzip.decompress(tight)
     params = {"UserData": blob}
     base64_encode_user_data(params)
     encoded = params["UserData"].encode("ascii")
@@ -73,7 +84,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "payoff" in prompt
     assert "Lead 5-15s" in prompt
     assert "peak_ms" in prompt
-    assert ".live" in script
+    assert "publisher_disconnect" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
     # Default Bedrock region/model stay out of agent.env (hardcoded in onbox).
