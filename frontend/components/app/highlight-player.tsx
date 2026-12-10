@@ -43,11 +43,14 @@ function GalleryPreview({
   mediaAvailable,
   mediaUrlAction,
   soonLabel,
+  startMs,
 }: {
   highlightId: string;
   mediaAvailable: boolean;
   mediaUrlAction: (id: string) => Promise<{ url?: string; error?: string }>;
   soonLabel: string;
+  /** Time of the first frame to show. 0 when the file is the rendered clip. */
+  startMs: number;
 }) {
   const frameRef = useRef<HTMLDivElement>(null);
   const actionRef = useRef(mediaUrlAction);
@@ -88,14 +91,16 @@ function GalleryPreview({
           src={src}
           muted
           playsInline
-          preload="metadata"
+          preload="auto"
           className="pointer-events-none size-full object-contain"
-          onLoadedMetadata={(event) => {
+          onLoadedData={(event) => {
             const video = event.currentTarget;
+            const start = Math.max(0, startMs) / 1000;
+            if (start <= 0.001) return;
             try {
-              if (video.duration > 0.2 && video.currentTime < 0.05) video.currentTime = 0.1;
+              video.currentTime = start;
             } catch {
-              /* A rejected seek still leaves the first decoded frame. */
+              /* Stay on the first decoded frame. */
             }
           }}
         />
@@ -255,10 +260,12 @@ export function HighlightPlayer({
 
   const player = galleryMode ? (
     <GalleryPreview
+      key={clipId ?? highlight.id}
       highlightId={highlight.id}
       mediaAvailable={highlight.media_available}
       mediaUrlAction={mediaUrlAction}
       soonLabel={t("clipSoon")}
+      startMs={clipId ? 0 : highlight.relative_start_ms}
     />
   ) : src ? (
     <HighlightStudioPlayer
