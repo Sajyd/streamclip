@@ -116,6 +116,7 @@ export function SelectField({
         {label}
       </label>
       <select
+        key={selected ?? ""}
         id={id}
         name={name}
         defaultValue={selected}

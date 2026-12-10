@@ -63,8 +63,8 @@ export function invalid(
   return { status: "error", message, fields, values };
 }
 
-export function success(message: string): FormState {
-  return { status: "success", message };
+export function success(message: string, values?: Record<string, string>): FormState {
+  return { status: "success", message, values };
 }
 
 export function text(formData: FormData, name: string): string {

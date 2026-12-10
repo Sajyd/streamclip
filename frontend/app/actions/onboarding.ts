@@ -48,7 +48,9 @@ export async function updateHighlightScoreAction(
     return failure(result.error, { highlight_min_score: raw });
   }
   refresh();
-  return success(t("actionsThresholdSaved"));
+  // React resets uncontrolled fields to the previous defaultValue after a
+  // successful action. Hand the saved score back so the select remounts on it.
+  return success(t("actionsThresholdSaved"), { highlight_min_score: raw });
 }
 
 export async function saveOnboardingAction(patch: OnboardingPatch): Promise<FormState & { onboarding?: Onboarding }> {
