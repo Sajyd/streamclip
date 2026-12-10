@@ -35,9 +35,10 @@ _PACKED_SYSTEM_PROMPT = (
     # gameplay into the facecam pane. onbox/_parse_camera rejects (1,1).
     'SYSTEM_PROMPT="""5m 60s. Motion only;no AFK. '
     "0.85+ only with payoff outcome|reveal|punchline|attention. No result: omit. "
-    "Webcam: xy center 1920x1080; NEVER echo sample coords. JSON:"
+    "Lead 5-15s. "
+    "Cam xy 1920x1080, no echo. JSON:"
     '{"camera":{"detected":true,"x":1,"y":1},'
-    '"moments":[{"start_ms":0,"end_ms":60000,"score":0.8,"payoff":"outcome","title":"t",'
+    '"moments":[{"start_ms":0,"end_ms":60000,"peak_ms":8000,"score":0.8,"payoff":"outcome","title":"t",'
     '"description":"#t","hashtags":["#t"],"category":"c"}]}"""\n'
 )
 _DEFAULT_BEDROCK_MODEL = "global.openai.gpt-6-luna"

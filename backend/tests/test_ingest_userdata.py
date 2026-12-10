@@ -65,12 +65,14 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "--hls-live-restart" in script
     assert "rtmp://127.0.0.1:1935/$WATCH_PATH" in script
     assert "WATCH_PATH=" in script
-    assert "NEVER echo sample coords" in script
+    assert "no echo" in script
     assert '"x":1' in script and '"y":1' in script
     start = script.index("SYSTEM_PROMPT")
     prompt = script[start : script.index("def _log", start)]
     assert "1400" not in prompt
     assert "payoff" in prompt
+    assert "Lead 5-15s" in prompt
+    assert "peak_ms" in prompt
     assert ".live" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script

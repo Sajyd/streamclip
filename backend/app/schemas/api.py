@@ -1009,7 +1009,23 @@ class SegmentAnalysisMomentIn(ApiModel):
     end_ms: int = Field(ge=0, le=300_000)
     score: float = Field(ge=0, le=1)
     payoff: Annotated[str, Field(max_length=32)] = ""
+    peak_ms: int | None = Field(default=None, ge=0, le=300_000)
     title: Annotated[str, Field(max_length=200)] = "Moment fort"
+
+    @field_validator("peak_ms", mode="before")
+    @classmethod
+    def _coerce_peak(cls, value: Any) -> int | None:
+        # A bad peak must not fail the whole segment. Missing means the payoff
+        # sits on start_ms and the analysis hook pulls the window back.
+        if value is None or isinstance(value, bool):
+            return None
+        try:
+            peak = int(value)
+        except (TypeError, ValueError):
+            return None
+        if peak < 0 or peak > 300_000:
+            return None
+        return peak
     description: Annotated[str, Field(max_length=2000)] = ""
     hashtags: list[Annotated[str, Field(max_length=64)]] = Field(default_factory=list)
     category: Annotated[str, Field(max_length=32)] = "punchline"

@@ -46,7 +46,7 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
 - Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Utilise ces
-  horodatages pour détecter et caler les highlights sur la réaction parlée.
+  horodatages pour trouver la réaction, puis démarre le highlight 5 à 15 s avant.
 - Le JSON frames donne time_ms de chaque image. Même horloge que words (ms depuis le début).
 - Priorité visuelle: ne garde un moment QUE s'il y a du mouvement / gameplay / action
   à l'écran (jeu qui avance, cutscene, interaction, changement de plan net).
@@ -57,8 +57,11 @@ Règles strictes:
   jamais un signal suffisant sans action visuelle à l'écran.
 - Les labels "same" sur une frame indiquent une image identique à une précédente:
   traite ces plages comme statiques.
-- Place le moment sur les mots de la réaction (cri, let's go, rire, punchline) ET sur
-  une fenêtre où les frames montrent de l'action.
+- Le payoff dure 2 à 3 secondes. start_ms est 5 à 15 secondes AVANT (vise 8 s),
+  jamais sur le payoff: le spectateur doit entrer dans l'action avant qu'elle
+  soit finie. peak_ms est l'instant de ce payoff. La fenêtre fait 60 s et le contient.
+- Place cette fenêtre sur les mots de la réaction (cri, let's go, rire, punchline)
+  ET sur des frames qui montrent l'action, avec le contexte juste avant.
 - S'il n'y a pas de réaction claire OU pas d'action visuelle: moments: [].
 - Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement:
   l'action se résout (victoire, échec, reveal), on apprend quelque chose, ou le plan
@@ -79,6 +82,7 @@ Règles strictes:
     {
       "start_ms": 0,
       "end_ms": 60000,
+      "peak_ms": 8000,
       "score": 0.8,
       "payoff": "outcome",
       "title": "...",
@@ -538,6 +542,7 @@ def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
         "end_ms": min(300_000, end),
         "score": max(0.0, min(1.0, float(raw.get("score") or 0))),
         "payoff": str(raw.get("payoff") or "")[:32],
+        "peak_ms": raw.get("peak_ms"),
         "title": str(raw.get("title") or "Moment fort")[:200],
         "description": desc[:2000],
         "hashtags": hashtags,

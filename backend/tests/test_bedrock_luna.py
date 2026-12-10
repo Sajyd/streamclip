@@ -8,6 +8,7 @@ from app.services.bedrock_luna import (
     _clamp_moment,
     _dedupe_non_overlapping,
     moments_to_json,
+    place_payoff_window,
 )
 
 
@@ -30,6 +31,18 @@ def test_clamp_prefers_sixty_seconds() -> None:
     assert moment.end_ms - moment.start_ms == 60_000
     assert moment.camera.detected is True
     assert moment.camera.x == 1600
+
+
+def test_payoff_is_placed_five_to_fifteen_seconds_in() -> None:
+    # The model started the clip on the 2–3s payoff.
+    start, end = place_payoff_window(40_000, 100_000, None)
+    assert start == 32_000
+    assert end - start == 60_000
+    assert 5_000 <= (40_000 - start) <= 15_000
+    # Already has 8s of setup: leave it.
+    assert place_payoff_window(20_000, 80_000, 28_000) == (20_000, 80_000)
+    # Nothing exists before the segment.
+    assert place_payoff_window(0, 60_000, None) == (0, 60_000)
 
 
 def test_a_perfect_score_without_a_payoff_is_capped() -> None:

@@ -75,6 +75,9 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - Timestamps relatifs à l'extrait (0 = début des 5 minutes), en millisecondes.
 - Inclus les timings mot à mot couvrant le moment.
+- Le payoff dure 2 à 3 secondes. start_ms est 5 à 15 secondes AVANT (vise 8 s),
+  jamais sur le payoff. peak_ms est l'instant de ce payoff. La fenêtre fait 60 s
+  et contient peak_ms, avec assez de contexte pour entrer dans l'action.
 - Pour CHAQUE signal audio/chat fourni, produis un moment qui couvre ce time_ms avec titre + description.
 - Priorité visuelle: garde un moment seulement s'il y a du mouvement / gameplay / action
   à l'écran. Rejette AFK (facecam vide), BRB, menus figés, image quasi statique longtemps.
@@ -98,6 +101,7 @@ Règles strictes:
     {
       "start_ms": 0,
       "end_ms": 60000,
+      "peak_ms": 8000,
       "score": 0.8,
       "payoff": "outcome",
       "title": "...",
@@ -115,6 +119,43 @@ Si aucun moment viral: {"camera": {"detected": false, "x": 960, "y": 200}, "mome
 # A perfect score is only kept when Luna names why the minute is worth posting.
 PAYOFF_OK = frozenset({"outcome", "reveal", "punchline", "attention"})
 PAYOFF_DROP = frozenset({"none", "action", "busy"})
+
+
+# The 2–3s payoff must not be the first frame. Lead-in is 5–15s, 8s when we have to place it.
+LEAD_MIN_MS = 5_000
+LEAD_MAX_MS = 15_000
+LEAD_TARGET_MS = 8_000
+
+
+def place_payoff_window(
+    start: int, end: int, peak: int | None, *, segment_ms: int = 300_000
+) -> tuple[int, int]:
+    """Put the payoff 5–15s after start_ms. A missing peak means it sits on start."""
+    start = max(0, int(start))
+    end = max(start + 1, int(end))
+    if peak is None:
+        peak_at = start
+    else:
+        try:
+            peak_at = int(peak)
+        except (TypeError, ValueError):
+            peak_at = start
+    peak_at = max(0, min(segment_ms, peak_at))
+    lead = peak_at - start
+    if LEAD_MIN_MS <= lead <= LEAD_MAX_MS and end - start == MIN_MOMENT_MS:
+        return start, end
+    desired = LEAD_TARGET_MS if lead < LEAD_MIN_MS else LEAD_MAX_MS
+    new_start = max(0, peak_at - desired)
+    new_end = min(segment_ms, new_start + MIN_MOMENT_MS)
+    if new_end - new_start < MIN_MOMENT_MS:
+        new_start = max(0, new_end - MIN_MOMENT_MS)
+    if peak_at < new_start:
+        new_start = max(0, peak_at - LEAD_MIN_MS)
+        new_end = min(segment_ms, new_start + MIN_MOMENT_MS)
+    if peak_at >= new_end:
+        new_end = min(segment_ms, max(peak_at + 3_000, new_start + MIN_MOMENT_MS))
+        new_start = max(0, new_end - MIN_MOMENT_MS)
+    return new_start, new_end
 
 
 def restrain_score(score: float, payoff: Any) -> float | None:
@@ -148,6 +189,7 @@ def _clamp_moment(raw: dict[str, Any]) -> ViralMoment | None:
         end = start + TARGET_MOMENT_MS
     if MIN_MOMENT_MS <= (end - start) < TARGET_MOMENT_MS:
         end = min(start + TARGET_MOMENT_MS, 300_000)
+    start, end = place_payoff_window(start, end, raw.get("peak_ms"))
     cam_raw = raw.get("camera") or {}
     cam_x = max(0, min(1919, int(cam_raw.get("x") or 960)))
     cam_y = max(0, min(1079, int(cam_raw.get("y") or 200)))
