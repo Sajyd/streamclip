@@ -129,6 +129,7 @@ class Settings(BaseSettings):
     asr_model: str = "Systran/faster-whisper-large-v3-turbo"
     # Shared by every live. Persistent spot: start on the first live, stop
     # after 15 minutes with no media (the model stays on the volume).
+    # Stockholm first; any other EU region when that region has no GPU spot.
     asr_instance_type: str = "g6f.large"
 
     # --- Bedrock multimodal (OpenAI GPT-6 Luna) -----------------------------

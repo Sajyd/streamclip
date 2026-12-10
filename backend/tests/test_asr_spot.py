@@ -143,6 +143,50 @@ def test_launch_falls_back_to_smaller_gpus_when_g6f_has_no_capacity() -> None:
     assert "InstanceMarketOptions" in client.calls[0]
 
 
+def test_launch_tries_another_eu_region_when_stockholm_has_no_gpu(monkeypatch) -> None:
+    asr_spot._AMI_CACHE = None
+
+    class _Full(_Client):
+        def run_instances(self, **kwargs):
+            raise ClientError(
+                {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
+                "RunInstances",
+            )
+
+    class _Ready(_Client):
+        def run_instances(self, **kwargs):
+            self.calls.append(kwargs)
+            return {"Instances": [{"InstanceId": "i-ie"}]}
+
+    ireland = _Ready()
+    monkeypatch.setattr(
+        asr_spot,
+        "_other_region_targets",
+        lambda _settings: [("eu-west-1", ireland, ["subnet-ie"], "sg-ie")],
+    )
+    assert asr_spot._launch(_Full(), _Settings()) == "i-ie"
+    assert ireland.calls[0]["InstanceType"] == "g6f.large"
+    assert ireland.calls[0]["NetworkInterfaces"][0]["SubnetId"] == "subnet-ie"
+    assert ireland.calls[0]["NetworkInterfaces"][0]["Groups"] == ["sg-ie"]
+    assert asr_spot._LAST_REGION == "eu-west-1"
+    spot = ireland.calls[0]["InstanceMarketOptions"]
+    assert spot["MarketType"] == "spot"
+
+
+def test_a_gpu_outside_stockholm_is_reached_on_its_public_ip() -> None:
+    assert asr_spot._reach_host({"PrivateIpAddress": "10.0.0.8"}) == "10.0.0.8"
+    assert (
+        asr_spot._reach_host(
+            {
+                "PrivateIpAddress": "10.1.0.4",
+                "PublicIpAddress": "18.200.1.2",
+                "_asr_region": "eu-west-1",
+            }
+        )
+        == "18.200.1.2"
+    )
+
+
 def test_launch_stops_on_a_hard_error_without_trying_smaller_types() -> None:
     asr_spot._AMI_CACHE = None
 

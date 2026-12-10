@@ -1,4 +1,4 @@
-"""One shared g6f.large faster-whisper spot for every live.
+"""One shared faster-whisper spot for every live.
 
 The instance starts when the first live on the platform opens and keeps
 serving until none remain. Fifteen minutes after the last media it is stopped,
@@ -7,9 +7,11 @@ next live is a start, not a cold install. An open session with no recent
 media does not keep it up. Spot only: persistent request, stop on
 interruption, no on-demand fallback.
 
-Audio is posted from the ingest spots to the private IP. A public IP exists
-only so the box can download the model (the subnets have no NAT). Port 8081
-accepts traffic from the ingest security group, not from the internet.
+Stockholm is tried first, on the ingest VPC, and the analysis spots post audio
+to that private IP. When no EU-north GPU is free, the same spot types are
+tried in the other EU regions (default VPC). Those boxes are reached on their
+public IP. Port 8081 is open there because the security group cannot see the
+Stockholm ingest group; transcribe still requires the hook secret.
 """
 
 from __future__ import annotations
@@ -38,10 +40,22 @@ ASR_START_ATTEMPTS = 3
 # A burst of 3 failures pauses briefly, then the next live segment tries again.
 ASR_RETRY_COOLDOWN_SECONDS = 90
 # Smaller, widely stocked GPUs. Used only after g6f.large misses every subnet.
-ASR_FALLBACK_INSTANCE_TYPES = ("g4dn.xlarge", "g4dn.2xlarge")
-_AMI_CACHE: str | None = None
+ASR_FALLBACK_INSTANCE_TYPES = ("g4dn.xlarge", "g4dn.2xlarge", "g5.xlarge", "g6.xlarge")
+# Home region first, then the rest of the EU. Stockholm is not the only option.
+ASR_EU_REGIONS = (
+    "eu-north-1",
+    "eu-central-1",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-central-2",
+)
+_AMI_CACHE: dict[str, str] | None = None
 _LAST_LAUNCH_ERROR = ""
 _LAST_INSTANCE_TYPE = ""
+_LAST_REGION = ""
 
 
 def _hook(settings: Settings) -> str:
@@ -394,20 +408,43 @@ def user_data_gzip(settings: Settings) -> bytes:
     return packed
 
 
-def _client(settings: Settings):
+def _home_region(settings: Settings) -> str:
+    return (settings.ingest_ec2_region or settings.s3_region or "eu-north-1").strip() or "eu-north-1"
+
+
+def _stored_region(node: IngestNode | None, settings: Settings) -> str:
+    home = _home_region(settings)
+    if node is None:
+        return home
+    details = node.details if isinstance(node.details, dict) else {}
+    stored = str(details.get("region") or node.region or "").strip()
+    return stored or home
+
+
+def _ec2(settings: Settings, region: str):
     from app.aws.session import boto3_session
 
-    return boto3_session(settings).client(
-        "ec2",
-        region_name=settings.ingest_ec2_region or settings.s3_region or "eu-north-1",
-    )
+    return boto3_session(settings).client("ec2", region_name=region)
+
+
+def _client(settings: Settings):
+    return _ec2(settings, _home_region(settings))
+
+
+def _client_region(client) -> str:
+    meta = getattr(client, "meta", None)
+    return (getattr(meta, "region_name", None) or "").strip() or "unknown"
 
 
 def _ami_id(client) -> str:
     """NVIDIA driver AMI when the region has one, otherwise plain Amazon Linux."""
     global _AMI_CACHE
-    if _AMI_CACHE:
-        return _AMI_CACHE
+    if not isinstance(_AMI_CACHE, dict):
+        _AMI_CACHE = {}
+    region = _client_region(client)
+    cached = _AMI_CACHE.get(region)
+    if cached:
+        return cached
     filters = [
         (
             "Deep Learning Base OSS Nvidia Driver GPU AMI (Amazon Linux 2023)*",
@@ -429,8 +466,8 @@ def _ami_id(client) -> str:
         )
         if images:
             images.sort(key=lambda row: row.get("CreationDate") or "", reverse=True)
-            _AMI_CACHE = images[0]["ImageId"]
-            return _AMI_CACHE
+            _AMI_CACHE[region] = images[0]["ImageId"]
+            return _AMI_CACHE[region]
     raise RuntimeError("No x86_64 Amazon Linux AMI for the Whisper spot")
 
 
@@ -461,6 +498,117 @@ def _open_asr_port(client, security_group_id: str) -> None:
             log.warning("asr_spot_ingress_failed", code=code)
 
 
+def _open_asr_port_public(client, security_group_id: str) -> None:
+    """Cross-region spots are not on the ingest VPC. The hook still guards transcribe."""
+    from botocore.exceptions import ClientError
+
+    try:
+        client.authorize_security_group_ingress(
+            GroupId=security_group_id,
+            IpPermissions=[
+                {
+                    "IpProtocol": "tcp",
+                    "FromPort": ASR_PORT,
+                    "ToPort": ASR_PORT,
+                    "IpRanges": [
+                        {
+                            "CidrIp": "0.0.0.0/0",
+                            "Description": "ingest spots outside this region",
+                        }
+                    ],
+                }
+            ],
+        )
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code != "InvalidPermission.Duplicate":
+            log.warning("asr_spot_ingress_failed", code=code)
+
+
+def _public_network(client) -> tuple[list[str], str]:
+    """Default-VPC public subnets and a security group in a region we do not own."""
+    from botocore.exceptions import ClientError
+
+    vpcs = (
+        client.describe_vpcs(Filters=[{"Name": "isDefault", "Values": ["true"]}]).get("Vpcs")
+        or []
+    )
+    if not vpcs:
+        return [], ""
+    vpc_id = vpcs[0]["VpcId"]
+    subnets = (
+        client.describe_subnets(Filters=[{"Name": "vpc-id", "Values": [vpc_id]}]).get("Subnets")
+        or []
+    )
+    ids = [
+        row["SubnetId"]
+        for row in sorted(subnets, key=lambda row: row.get("AvailabilityZone") or "")
+        if row.get("SubnetId")
+    ]
+    name = "streamclip-asr"
+    groups = (
+        client.describe_security_groups(
+            Filters=[
+                {"Name": "vpc-id", "Values": [vpc_id]},
+                {"Name": "group-name", "Values": [name]},
+            ]
+        ).get("SecurityGroups")
+        or []
+    )
+    if groups:
+        sg = groups[0]["GroupId"]
+    else:
+        try:
+            created = client.create_security_group(
+                GroupName=name,
+                Description="Streamclip shared Whisper",
+                VpcId=vpc_id,
+            )
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") != "InvalidGroup.Duplicate":
+                raise
+            groups = (
+                client.describe_security_groups(
+                    Filters=[
+                        {"Name": "vpc-id", "Values": [vpc_id]},
+                        {"Name": "group-name", "Values": [name]},
+                    ]
+                ).get("SecurityGroups")
+                or []
+            )
+            if not groups:
+                return ids, ""
+            sg = groups[0]["GroupId"]
+        else:
+            sg = created["GroupId"]
+    try:
+        client.create_tags(Resources=[sg], Tags=[{"Key": "Name", "Value": name}])
+    except ClientError:
+        pass
+    _open_asr_port_public(client, sg)
+    return ids, sg
+
+
+def _other_region_targets(settings: Settings) -> list[tuple[str, Any, list[str], str]]:
+    """(region, client, subnets, security group) for every EU region except home."""
+    home = _home_region(settings)
+    targets: list[tuple[str, Any, list[str], str]] = []
+    for region in ASR_EU_REGIONS:
+        if region == home:
+            continue
+        try:
+            client = _ec2(settings, region)
+            subnets, sg = _public_network(client)
+        except Exception as exc:  # noqa: BLE001 — one dry region must not skip the rest
+            log.warning("asr_spot_region_skipped", region=region, error=str(exc)[:160])
+            continue
+        if not subnets or not sg:
+            log.warning("asr_spot_region_skipped", region=region, error="no_default_vpc")
+            continue
+        targets.append((region, client, subnets, sg))
+    return targets
+
+
 def _tagged(client) -> list[dict[str, Any]]:
     described = client.describe_instances(
         Filters=[
@@ -477,6 +625,21 @@ def _tagged(client) -> list[dict[str, Any]]:
         found.extend(reservation.get("Instances") or [])
     found.sort(key=lambda row: row.get("LaunchTime") or datetime.min.replace(tzinfo=UTC))
     return found
+
+
+def _terminate_ids(instance_ids: list[str], by_id: dict[str, Any], fallback) -> None:
+    """Stop or terminate may span regions. Group ids by the client that sees them."""
+    groups: dict[int, tuple[Any, list[str]]] = {}
+    for instance_id in instance_ids:
+        if not instance_id:
+            continue
+        client = by_id.get(instance_id, fallback)
+        key = id(client)
+        if key not in groups:
+            groups[key] = (client, [])
+        groups[key][1].append(instance_id)
+    for client, group in groups.values():
+        _terminate(client, group)
 
 
 def _terminate(client, instance_ids: list[str]) -> None:
@@ -509,13 +672,14 @@ def _instance_types(settings: Settings) -> list[str]:
 
 
 def _launch(client, settings: Settings) -> str | None:
-    """Spot only. g6f.large across the subnets, then the smaller GPUs."""
-    global _LAST_LAUNCH_ERROR, _LAST_INSTANCE_TYPE
+    """Spot only. Home region first, then any other EU region that has a GPU."""
+    global _LAST_LAUNCH_ERROR, _LAST_INSTANCE_TYPE, _LAST_REGION
 
     from app.services.ingest_launcher import AwsSpotLauncher
 
     _LAST_LAUNCH_ERROR = ""
     _LAST_INSTANCE_TYPE = ""
+    _LAST_REGION = _home_region(settings)
 
     security_group_id = settings.ingest_ec2_security_group_id or ""
     _open_asr_port(client, security_group_id)
@@ -523,7 +687,6 @@ def _launch(client, settings: Settings) -> str | None:
     launcher = AwsSpotLauncher(settings)
     subnets = launcher._candidate_subnets(client, settings.ingest_ec2_subnet_id or "")
     user_data = user_data_gzip(settings)
-    types = _instance_types(settings)
     capacity = {
         "InsufficientInstanceCapacity",
         "InsufficientFreeAddressesInSubnet",
@@ -531,6 +694,58 @@ def _launch(client, settings: Settings) -> str | None:
         "SpotMaxPriceTooLow",
         "Unsupported",
     }
+    launched = _launch_types(
+        client,
+        subnets=subnets,
+        ami=ami,
+        user_data=user_data,
+        security_group_id=security_group_id,
+        settings=settings,
+        capacity=capacity,
+    )
+    if launched == "fatal":
+        return None
+    if isinstance(launched, str) and launched:
+        return launched
+    for region, foreign, foreign_subnets, foreign_sg in _other_region_targets(settings):
+        log.warning("asr_spot_region_fallback", region=region, error=_LAST_LAUNCH_ERROR)
+        try:
+            foreign_ami = _ami_id(foreign)
+        except Exception as exc:  # noqa: BLE001
+            log.warning("asr_spot_region_skipped", region=region, error=str(exc)[:160])
+            continue
+        launched = _launch_types(
+            foreign,
+            subnets=foreign_subnets,
+            ami=foreign_ami,
+            user_data=user_data,
+            security_group_id=foreign_sg,
+            settings=settings,
+            capacity=capacity,
+        )
+        if launched == "fatal":
+            return None
+        if isinstance(launched, str) and launched:
+            _LAST_REGION = region
+            return launched
+    log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR or "no_subnet")
+    return None
+
+
+def _launch_types(
+    client,
+    *,
+    subnets: list[str],
+    ami: str,
+    user_data: bytes,
+    security_group_id: str,
+    settings: Settings,
+    capacity: set[str],
+) -> str | None:
+    """One region's GPU types. 'fatal' stops the search. None means try the next region."""
+    global _LAST_LAUNCH_ERROR
+
+    types = _instance_types(settings)
     last_error = ""
     for instance_type in types:
         launched = _launch_type(
@@ -544,14 +759,18 @@ def _launch(client, settings: Settings) -> str | None:
             capacity=capacity,
         )
         if launched == "fatal":
-            return None
+            return "fatal"
         if isinstance(launched, str) and launched:
             return launched
         last_error = _LAST_LAUNCH_ERROR or last_error
         if instance_type != types[-1]:
-            log.warning("asr_spot_fallback", instance_type=instance_type, error=last_error)
+            log.warning(
+                "asr_spot_fallback",
+                instance_type=instance_type,
+                region=_client_region(client),
+                error=last_error,
+            )
     _LAST_LAUNCH_ERROR = last_error or "no_subnet"
-    log.error("asr_spot_launch_failed", code=_LAST_LAUNCH_ERROR)
     return None
 
 
@@ -709,6 +928,15 @@ def _private_ip(instance: dict[str, Any]) -> str:
     return (instance.get("PrivateIpAddress") or "").strip()
 
 
+def _reach_host(instance: dict[str, Any] | None) -> str:
+    """Private IP on the ingest VPC. Public IP when the GPU is in another EU region."""
+    if not instance:
+        return ""
+    if str(instance.get("_asr_region") or "").strip():
+        return (instance.get("PublicIpAddress") or "").strip()
+    return _private_ip(instance)
+
+
 def _state(instance: dict[str, Any]) -> str:
     return ((instance.get("State") or {}).get("Name") or "").strip()
 
@@ -855,7 +1083,7 @@ async def _node(session: AsyncSession) -> IngestNode | None:
 
 def _remember(node: IngestNode, instance: dict[str, Any] | None, instance_id: str) -> None:
     now = datetime.now(UTC)
-    host = _private_ip(instance) if instance else ""
+    host = _reach_host(instance)
     state = _state(instance) if instance else "pending"
     if node.instance_id != instance_id or node.launched_at is None:
         node.launched_at = now
@@ -867,6 +1095,10 @@ def _remember(node: IngestNode, instance: dict[str, Any] | None, instance_id: st
     details = dict(node.details) if isinstance(node.details, dict) else {}
     details["spot"] = True
     details["asr_port"] = ASR_PORT
+    foreign = str((instance or {}).get("_asr_region") or "").strip()
+    if foreign:
+        node.region = foreign
+        details["region"] = foreign
     if state:
         details["power"] = state
     details.pop("terminate_after", None)
@@ -972,6 +1204,7 @@ async def _park(
     session: AsyncSession,
     settings: Settings,
     client: Any,
+    by_id: dict[str, Any],
     node: IngestNode | None,
     running: list[dict[str, Any]],
     stopped: list[dict[str, Any]],
@@ -991,7 +1224,7 @@ async def _park(
         if (row.get("InstanceId") or "") not in {"", keeper_id}
     ]
     if extras:
-        await asyncio.to_thread(_terminate, client, extras)
+        await asyncio.to_thread(_terminate_ids, extras, by_id, client)
     details = _details_of(node)
     if not running:
         details["power"] = "stopped"
@@ -1026,7 +1259,7 @@ async def _park(
         await session.flush()
     if not _idle_due(since, now):
         return
-    outcome = await asyncio.to_thread(_stop, client, [keeper_id])
+    outcome = await asyncio.to_thread(_stop, by_id.get(keeper_id, client), [keeper_id])
     if outcome == "failed":
         return
     details.pop("idle_since", None)
@@ -1048,17 +1281,37 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
     node = await _node(session)
     client = _client(settings)
     instances = await asyncio.to_thread(_tagged, client)
-    if node is not None and node.instance_id:
+    by_id: dict[str, Any] = {
+        row.get("InstanceId") or "": client for row in instances if row.get("InstanceId")
+    }
+    stored = _stored_region(node, settings)
+    if stored != _home_region(settings):
+        foreign = _ec2(settings, stored)
+        extra = await asyncio.to_thread(_tagged, foreign)
+        for row in extra:
+            row["_asr_region"] = stored
+            instance_id = row.get("InstanceId") or ""
+            if instance_id and instance_id not in by_id:
+                instances.append(row)
+                by_id[instance_id] = foreign
+        if node is not None and node.instance_id and node.instance_id not in by_id:
+            known = await asyncio.to_thread(_by_id, foreign, node.instance_id)
+            if known is not None:
+                known["_asr_region"] = stored
+                instances.append(known)
+                by_id[node.instance_id] = foreign
+    if node is not None and node.instance_id and node.instance_id not in by_id:
         known = await asyncio.to_thread(_by_id, client, node.instance_id)
         if known is not None and all(
             row.get("InstanceId") != known.get("InstanceId") for row in instances
         ):
             instances.append(known)
+            by_id[node.instance_id] = client
     now = datetime.now(UTC)
     running = [row for row in instances if _state(row) in {"pending", "running", "stopping"}]
     stopped = [row for row in instances if _state(row) == "stopped"]
     if not needed:
-        await _park(session, settings, client, node, running, stopped, now)
+        await _park(session, settings, client, by_id, node, running, stopped, now)
         return
 
     details = _details_of(node)
@@ -1096,7 +1349,7 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
         extras = [row.get("InstanceId") or "" for row in running[:-1]]
         extras += [row.get("InstanceId") or "" for row in stopped]
         if extras:
-            await asyncio.to_thread(_terminate, client, list(dict.fromkeys(extras)))
+            await asyncio.to_thread(_terminate_ids, list(dict.fromkeys(extras)), by_id, client)
         node = _ensure_node(session, settings, node)
         details["start_attempts"] = 0
         details.pop("retry_after", None)
@@ -1124,7 +1377,7 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
         keep = stopped[-1]
         extras = [row.get("InstanceId") or "" for row in stopped[:-1]]
         if extras:
-            await asyncio.to_thread(_terminate, client, extras)
+            await asyncio.to_thread(_terminate_ids, extras, by_id, client)
         node = _ensure_node(session, settings, node)
         keeper_id = keep.get("InstanceId") or ""
         if _retry_blocked(details, now):
@@ -1139,7 +1392,7 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
             await session.flush()
             return
         attempts = _attempts(details)
-        started = await asyncio.to_thread(_start, client, keeper_id)
+        started = await asyncio.to_thread(_start, by_id.get(keeper_id, client), keeper_id)
         if not started:
             details["start_attempts"] = attempts + 1
             details["error"] = "start_failed"
@@ -1178,5 +1431,9 @@ async def _reconcile(session: AsyncSession, settings: Settings) -> None:
     if instance_id:
         if _LAST_INSTANCE_TYPE:
             node.instance_type = _LAST_INSTANCE_TYPE
+        if _LAST_REGION and _LAST_REGION != _home_region(settings):
+            node.region = _LAST_REGION
+            details["region"] = _LAST_REGION
+            node.details = details
         _remember(node, None, instance_id)
     await session.flush()
