@@ -26,7 +26,9 @@ const contentSecurityPolicy = [
   `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ""}`,
   "style-src 'self' 'unsafe-inline'",
   `img-src 'self' blob: data: ${s3Origins}`,
-  `media-src 'self' blob: ${s3Origins}`,
+  // data: is the silent MP3 Remotion mounts on its shared <audio> tags.
+  // Without it those tags are blocked, playback retries, and the clip never starts.
+  `media-src 'self' blob: data: ${s3Origins}`,
   "font-src 'self'",
   // hls.js demuxes MPEG-TS in a blob worker. Without this it falls back to the
   // main thread and a live preview stalls the tab.
