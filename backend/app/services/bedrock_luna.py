@@ -65,6 +65,7 @@ class ViralMoment:
     camera: CameraBox
     category: str = "punchline"
     triggers: tuple[str, ...] = ()
+    taste_delta: float = 0.0
 
 
 SYSTEM_PROMPT = """Tu analyses un extrait de live de 5 minutes (images + transcription).
@@ -75,9 +76,15 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - Timestamps relatifs à l'extrait (0 = début des 5 minutes), en millisecondes.
 - Inclus les timings mot à mot couvrant le moment.
-- Le payoff dure 2 à 3 secondes. start_ms est 5 à 15 secondes AVANT (vise 8 s),
-  jamais sur le payoff. peak_ms est l'instant de ce payoff. La fenêtre fait 60 s
-  et contient peak_ms, avec assez de contexte pour entrer dans l'action.
+- Payoff court (2 à 3 s: punchline, reveal, réaction): start_ms est 5 à 15 s
+  AVANT (vise 8 s), jamais sur le payoff. peak_ms est cet instant. La fenêtre
+  fait 60 s et contient peak_ms.
+- Résultat de match (top 1, écran de victoire, placement, dernière manche — TFT
+  ou autre combat): le payoff est la bannière, mais l'action est le combat qui
+  la produit. start_ms est AVANT le début de ce dernier combat, pour que tout
+  le fight tienne dans les 60 s. peak_ms est la bannière, près de la FIN de la
+  fenêtre, jamais au début. Ne démarre pas sur la victoire ni dans les
+  dernières secondes du fight.
 - Pour CHAQUE signal audio/chat fourni, produis un moment qui couvre ce time_ms avec titre + description.
 - Priorité visuelle: garde un moment seulement s'il y a du mouvement / gameplay / action
   à l'écran. Rejette AFK (facecam vide), BRB, menus figés, image quasi statique longtemps.
@@ -130,7 +137,12 @@ LEAD_TARGET_MS = 8_000
 def place_payoff_window(
     start: int, end: int, peak: int | None, *, segment_ms: int = 300_000
 ) -> tuple[int, int]:
-    """Put the payoff 5–15s after start_ms. A missing peak means it sits on start."""
+    """Place a short payoff 5–15s in. Keep a longer lead when the peak is the result.
+
+    A missing peak means the model started on the payoff. A first-place banner
+    can sit near the end of the minute: do not pull start_ms forward onto the
+    last seconds of the fight that produced it.
+    """
     start = max(0, int(start))
     end = max(start + 1, int(end))
     if peak is None:
@@ -142,6 +154,20 @@ def place_payoff_window(
             peak_at = start
     peak_at = max(0, min(segment_ms, peak_at))
     lead = peak_at - start
+    # Match result: Luna started before the deciding fight. Keep that setup
+    # when the banner already fits in the minute. Otherwise slide the minute
+    # so the banner stays near the end, still with the fight in front of it.
+    if lead > LEAD_MAX_MS and peak_at >= start:
+        if peak_at < start + MIN_MOMENT_MS:
+            new_end = min(segment_ms, start + MIN_MOMENT_MS)
+            if new_end - start < MIN_MOMENT_MS:
+                start = max(0, new_end - MIN_MOMENT_MS)
+            return start, new_end
+        new_end = min(segment_ms, peak_at + 3_000)
+        new_start = max(0, new_end - MIN_MOMENT_MS)
+        if new_end - new_start < MIN_MOMENT_MS:
+            new_start = max(0, new_end - MIN_MOMENT_MS)
+        return new_start, new_end
     if LEAD_MIN_MS <= lead <= LEAD_MAX_MS and end - start == MIN_MOMENT_MS:
         return start, end
     desired = LEAD_TARGET_MS if lead < LEAD_MIN_MS else LEAD_MAX_MS
@@ -265,12 +291,17 @@ class BedrockLuna:
         transcript_words: list[dict[str, Any]],
         frame_paths: list[Path],
         max_frames: int = 60,
+        taste: str = "",
     ) -> list[ViralMoment]:
         """Send frames (about 1/5s -> ~60 for 5 min) + transcript to GPT-6 Luna."""
         sampled = frame_paths[:max_frames]
         # Same clock as the on-box path: word timings and frame times are
         # milliseconds from the start of this 5-minute segment (one frame / 5s).
-        content: list[dict[str, Any]] = [
+        content: list[dict[str, Any]] = []
+        brief = (taste or "").strip()
+        if brief:
+            content.append({"text": brief[:800]})
+        content.append(
             {
                 "text": (
                     "Horloge unique: words.start_ms et frames.time_ms sont en "
@@ -293,7 +324,7 @@ class BedrockLuna:
                     )
                 )
             }
-        ]
+        )
         for index, path in enumerate(sampled):
             data = path.read_bytes()
             content.append({"text": f"frame at {index * 5000} ms"})

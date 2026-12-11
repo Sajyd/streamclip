@@ -83,6 +83,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "1400" not in prompt
     assert "payoff" in prompt
     assert "Lead 5-15s" in prompt
+    assert "start before the last fight" in prompt
     assert "peak_ms" in prompt
     assert "publisher_disconnect" in script
     assert "seg_${SAFE}.pid" in script

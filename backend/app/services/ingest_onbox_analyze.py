@@ -46,7 +46,8 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
 - Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Utilise ces
-  horodatages pour trouver la réaction, puis démarre le highlight 5 à 15 s avant.
+  horodatages pour trouver la réaction. Payoff court: démarre 5 à 15 s avant.
+  Résultat de match: démarre avant le combat qui le produit.
 - Le JSON frames donne time_ms de chaque image. Même horloge que words (ms depuis le début).
 - Priorité visuelle: ne garde un moment QUE s'il y a du mouvement / gameplay / action
   à l'écran (jeu qui avance, cutscene, interaction, changement de plan net).
@@ -57,9 +58,15 @@ Règles strictes:
   jamais un signal suffisant sans action visuelle à l'écran.
 - Les labels "same" sur une frame indiquent une image identique à une précédente:
   traite ces plages comme statiques.
-- Le payoff dure 2 à 3 secondes. start_ms est 5 à 15 secondes AVANT (vise 8 s),
-  jamais sur le payoff: le spectateur doit entrer dans l'action avant qu'elle
-  soit finie. peak_ms est l'instant de ce payoff. La fenêtre fait 60 s et le contient.
+- Payoff court (2 à 3 s: punchline, reveal, réaction): start_ms est 5 à 15 s
+  AVANT (vise 8 s), jamais sur le payoff. peak_ms est cet instant. La fenêtre
+  fait 60 s et le contient.
+- Résultat de match (top 1, écran de victoire, placement, dernière manche — TFT
+  ou autre combat): le payoff est la bannière, mais l'action est le combat qui
+  la produit. start_ms est AVANT le début de ce dernier combat, pour que tout
+  le fight tienne dans les 60 s. peak_ms est la bannière, près de la FIN de la
+  fenêtre, jamais au début. Ne démarre pas sur la victoire ni dans les
+  dernières secondes du fight.
 - Place cette fenêtre sur les mots de la réaction (cri, let's go, rire, punchline)
   ET sur des frames qui montrent l'action, avec le contexte juste avant.
 - S'il n'y a pas de réaction claire OU pas d'action visuelle: moments: [].

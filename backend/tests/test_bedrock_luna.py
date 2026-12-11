@@ -45,6 +45,17 @@ def test_payoff_is_placed_five_to_fifteen_seconds_in() -> None:
     assert place_payoff_window(0, 60_000, None) == (0, 60_000)
 
 
+def test_a_match_result_keeps_the_fight_before_the_banner() -> None:
+    # 1st-place screen at 50s. The minute starts at the fight, not 15s before the banner.
+    assert place_payoff_window(0, 60_000, 50_000) == (0, 60_000)
+    assert place_payoff_window(80_000, 140_000, 132_000) == (80_000, 140_000)
+    # Peak past the returned minute: slide so the result stays near the end.
+    start, end = place_payoff_window(0, 60_000, 90_000)
+    assert end - start == 60_000
+    assert start <= 90_000 < end
+    assert 90_000 - start > 15_000
+
+
 def test_a_perfect_score_without_a_payoff_is_capped() -> None:
     capped = _clamp_moment(
         {
