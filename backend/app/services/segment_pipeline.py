@@ -258,6 +258,11 @@ async def persist_segment_analysis(
                     "segment_sequence": sequence,
                     "storage_key": storage_key,
                     "triggers": list(moment.triggers),
+                    **(
+                        {"taste_delta": moment.taste_delta}
+                        if moment.taste_delta
+                        else {}
+                    ),
                 },
                 verification={
                     "source": "luna",
@@ -392,6 +397,9 @@ async def analyze_local_segment(
             ]
 
         model = settings.bedrock_model or "global.openai.gpt-6-luna"
+        from app.services.highlight_taste import apply_taste, load_taste_samples, taste_brief
+
+        taste_samples = await load_taste_samples(session, stream.organization_id)
         moments: list[ViralMoment] = []
         if frames:
             luna = BedrockLuna(settings)
@@ -400,6 +408,7 @@ async def analyze_local_segment(
                 transcript_text=transcript_text,
                 transcript_words=words,
                 frame_paths=frames,
+                taste=taste_brief(taste_samples),
             )
 
         if existing_storage_key:
@@ -453,6 +462,7 @@ async def analyze_local_segment(
             )
             for raw in enriched
         ]
+        moments = apply_taste(moments, taste_samples)
 
         result = await persist_segment_analysis(
             session,
@@ -486,12 +496,14 @@ async def _run_luna(
     transcript_text: str,
     transcript_words: list[dict[str, Any]],
     frame_paths: list[Path],
+    taste: str = "",
 ) -> list[ViralMoment]:
     return await asyncio.to_thread(
         luna.analyze,
         transcript_text=transcript_text,
         transcript_words=transcript_words,
         frame_paths=frame_paths,
+        taste=taste,
     )
 
 

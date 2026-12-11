@@ -24,7 +24,8 @@ function sameList(a: Highlight[], b: Highlight[]): boolean {
       item.title === b[index]?.title &&
       item.score === b[index]?.score &&
       item.media_available === b[index]?.media_available &&
-      item.clip_status === b[index]?.clip_status,
+      item.clip_status === b[index]?.clip_status &&
+      item.reaction === b[index]?.reaction,
   );
 }
 

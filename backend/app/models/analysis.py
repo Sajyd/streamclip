@@ -38,6 +38,7 @@ from app.models.enums import (
     CandidateStatus,
     EventCategory,
     EventStatus,
+    HighlightReaction,
     JobStatus,
     VisualAssociationStatus,
     WindowStatus,
@@ -212,6 +213,10 @@ class HighlightCandidate(Base, IdMixin, TimestampMixin, TenantMixin):
     score_breakdown: Mapped[dict[str, Any]] = json_column()
     verification: Mapped[dict[str, Any]] = json_column()
     rejection_reason: Mapped[str | None] = mapped_column(String(300))
+    # Like / dislike from this tenant. Future analysis reads it; workers still write the row.
+    reaction: Mapped[HighlightReaction | None] = mapped_column(
+        enum_type(HighlightReaction, "reaction")
+    )
 
 
 class HighlightCandidateEvent(Base, CreatedAtMixin, TenantMixin):

@@ -102,6 +102,7 @@ export type Highlight = {
   triggers?: string[];
   content_category?: string | null;
   layout_mode?: "dual" | "focus" | "full";
+  reaction?: "like" | "dislike" | null;
 };
 
 export type HighlightList = {

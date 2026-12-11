@@ -17,6 +17,7 @@ import {
   saveDefaultHighlightStyle,
   saveHighlightStyle,
 } from "@/lib/highlight-style";
+import { cx } from "@/lib/format";
 import { fetchHighlight } from "@/lib/highlights-poll";
 import { cameraFrame } from "@/remotion/ViralHighlight";
 import type { Highlight, HighlightStyle } from "@/types/api";
@@ -36,6 +37,27 @@ const HighlightStudioPlayer = dynamic(
 
 function isRenderingStatus(status: string | null | undefined): boolean {
   return status === "queued" || status === "rendering";
+}
+
+type Reaction = "like" | "dislike" | null;
+
+function ThumbIcon({ down = false }: { down?: boolean }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      aria-hidden="true"
+      className={cx("h-4 w-4", down && "rotate-180")}
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.8"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    >
+      <path d="M7 11v9" />
+      <path d="M7 11h-2.2A1.8 1.8 0 0 0 3 12.8v5.4A1.8 1.8 0 0 0 4.8 20H7" />
+      <path d="M7 20h8.2a2 2 0 0 0 1.94-1.52l1.7-6.4A1.6 1.6 0 0 0 17.3 10H14V6.4A2.4 2.4 0 0 0 11.6 4h-.2L7 11" />
+    </svg>
+  );
 }
 
 function previewScale(scale: number): number {
@@ -249,6 +271,8 @@ export function HighlightPlayer({
   useActionToast(renderState);
   const [clipStatus, setClipStatus] = useState(highlight.clip_status ?? null);
   const [clipId, setClipId] = useState<string | null>(highlight.clip_id ?? null);
+  const [reaction, setReaction] = useState<Reaction>(highlight.reaction ?? null);
+  const [reactionPending, setReactionPending] = useState(false);
   const previousStatus = useRef(highlight.clip_status ?? null);
   const detailHref = `/highlights/${highlight.id}`;
   // Gallery cards: hard navigation (plain <a>) — Next Link soft-nav is aborted by
@@ -259,6 +283,10 @@ export function HighlightPlayer({
     setClipStatus(highlight.clip_status ?? null);
     setClipId(highlight.clip_id ?? null);
   }, [highlight.id, highlight.clip_id, highlight.clip_status]);
+
+  useEffect(() => {
+    setReaction(highlight.reaction ?? null);
+  }, [highlight.id, highlight.reaction]);
 
   useEffect(() => {
     if (renderState.status === "success") {
@@ -301,6 +329,39 @@ export function HighlightPlayer({
       document.removeEventListener("visibilitychange", onVis);
     };
   }, [clipStatus, highlight.id]);
+
+  async function vote(next: "like" | "dislike") {
+    if (reactionPending) return;
+    const desired: Reaction = reaction === next ? null : next;
+    const previous = reaction;
+    setReaction(desired);
+    setReactionPending(true);
+    try {
+      const res = await fetch(`/api/live/highlights/${highlight.id}/reaction`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reaction: desired }),
+      });
+      if (!res.ok) {
+        setReaction(previous);
+        toast(t("reactionFailed"), "error");
+        return;
+      }
+      const saved = (await res.json()) as { reaction?: Reaction };
+      const value = saved.reaction === "like" || saved.reaction === "dislike" ? saved.reaction : null;
+      setReaction(value);
+      toast(
+        value === "like" ? t("liked") : value === "dislike" ? t("disliked") : t("reactionCleared"),
+        "success",
+      );
+    } catch {
+      setReaction(previous);
+      toast(t("reactionFailed"), "error");
+    } finally {
+      setReactionPending(false);
+    }
+  }
 
   async function loadMedia() {
     setLoading(true);
@@ -405,6 +466,42 @@ export function HighlightPlayer({
                 {highlight.title}
               </a>
             </CardTitle>
+            <div className="mt-2 flex items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={reaction === "like"}
+                aria-label={t("like")}
+                title={t("likeHint")}
+                disabled={reactionPending}
+                onClick={() => void vote("like")}
+                className={cx(
+                  "inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors",
+                  "disabled:cursor-not-allowed disabled:opacity-60",
+                  reaction === "like"
+                    ? "border-brand-400 bg-brand-500/20 text-brand-200"
+                    : "border-white/10 bg-white/[0.03] text-ink-300 hover:border-white/20 hover:text-white",
+                )}
+              >
+                <ThumbIcon />
+              </button>
+              <button
+                type="button"
+                aria-pressed={reaction === "dislike"}
+                aria-label={t("dislike")}
+                title={t("dislikeHint")}
+                disabled={reactionPending}
+                onClick={() => void vote("dislike")}
+                className={cx(
+                  "inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-colors",
+                  "disabled:cursor-not-allowed disabled:opacity-60",
+                  reaction === "dislike"
+                    ? "border-danger-500/60 bg-danger-500/15 text-danger-400"
+                    : "border-white/10 bg-white/[0.03] text-ink-300 hover:border-white/20 hover:text-white",
+                )}
+              >
+                <ThumbIcon down />
+              </button>
+            </div>
           </div>
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
             <Badge tone="brand">{highlight.category}</Badge>

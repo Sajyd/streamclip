@@ -15,6 +15,8 @@ from app.schemas.api import (
     HighlightDefaultStyleOut,
     HighlightList,
     HighlightOut,
+    HighlightReactionOut,
+    HighlightReactionRequest,
     HighlightRenderOut,
     HighlightRenderRequest,
     HighlightStyle,
@@ -52,6 +54,7 @@ def _out(row: highlights_service.HighlightRow, *, include_words: bool = True) ->
         triggers=list(row.triggers),
         content_category=row.content_category,
         layout_mode=row.layout_mode if row.layout_mode in ("dual", "focus", "full") else "full",
+        reaction=row.reaction if row.reaction in ("like", "dislike") else None,
     )
 
 
@@ -143,6 +146,27 @@ async def save_default_highlight_style(
             raise NotFoundError("Réglages introuvables.", code="settings_not_found")
         row.caption_style = body.model_dump(mode="json")
     return HighlightDefaultStyleOut(saved=True, style=body)
+
+
+@router.post("/highlights/{highlight_id}/reaction", response_model=HighlightReactionOut)
+async def set_highlight_reaction(
+    highlight_id: uuid.UUID,
+    body: HighlightReactionRequest,
+    principal: CurrentPrincipal,
+    ctx: Ctx,
+) -> HighlightReactionOut:
+    """Like, dislike, or clear. The next highlight analysis reads this tenant's votes."""
+    from app.services.highlight_taste import set_highlight_reaction as save_reaction
+
+    async with ctx.db.system_tx() as session:
+        reaction = await save_reaction(
+            session,
+            organization_id=principal.organization_id,
+            highlight_id=highlight_id,
+            reaction=body.reaction,
+        )
+    saved = reaction if reaction in ("like", "dislike") else None
+    return HighlightReactionOut(id=highlight_id, reaction=saved)
 
 
 @router.get("/highlights/{highlight_id}", response_model=HighlightOut)

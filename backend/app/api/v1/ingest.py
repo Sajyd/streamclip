@@ -1664,8 +1664,13 @@ async def segment_analysis_persist(
                 moments=0,
                 stream_session_id=stream.id,
             )
+        from app.services.highlight_taste import apply_taste, load_taste_samples
         from app.services.onboarding import highlight_min_score_for
 
+        taste_samples = await load_taste_samples(session, stream.organization_id)
+        before_taste = len(moments)
+        moments = apply_taste(moments, taste_samples)
+        dropped_taste = before_taste - len(moments)
         min_score = await highlight_min_score_for(session, stream.organization_id)
         before = len(moments)
         moments = [item for item in moments if float(item.score) + 1e-6 >= min_score]
@@ -1694,6 +1699,9 @@ async def segment_analysis_persist(
         if storage_key != body.storage_key:
             analysis_log["remapped_from"] = body.storage_key
         analysis_log["highlight_min_score"] = min_score
+        analysis_log["taste_samples"] = len(taste_samples)
+        if dropped_taste:
+            analysis_log["dropped_by_taste"] = dropped_taste
         analysis_log["billed_ms"] = snapshot.consumed_ms - before_consumed
         analysis_log["media_duration_ms"] = media_ms
         if dropped_score:

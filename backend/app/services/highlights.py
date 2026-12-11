@@ -49,6 +49,7 @@ class HighlightRow:
     triggers: tuple[str, ...] = ()
     content_category: str | None = None
     layout_mode: str = "full"
+    reaction: str | None = None
 
 
 @dataclass(frozen=True)
@@ -99,6 +100,7 @@ def _row(
         ),
         content_category=content_category,
         layout_mode=layout_mode_for(content_category, camera_detected=detected),
+        reaction=candidate.reaction.value if candidate.reaction is not None else None,
     )
 
 

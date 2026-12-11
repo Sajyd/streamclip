@@ -271,6 +271,13 @@ class ClipFeedbackAction(StrEnum):
     RATED = "rated"
 
 
+class HighlightReaction(StrEnum):
+    """Creator signal on one highlight. Later analysis reads these for this tenant only."""
+
+    LIKE = "like"
+    DISLIKE = "dislike"
+
+
 class SocialPlatform(StrEnum):
     YOUTUBE = "youtube"
     TIKTOK = "tiktok"

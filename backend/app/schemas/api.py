@@ -298,6 +298,7 @@ class HighlightOut(ApiModel):
     triggers: list[str] = []
     content_category: str | None = None
     layout_mode: Literal["dual", "focus", "full"] = "full"
+    reaction: Literal["like", "dislike"] | None = None
 
 
 class HighlightList(ApiModel):
@@ -324,6 +325,17 @@ class HighlightStyle(ApiModel):
 class HighlightDefaultStyleOut(ApiModel):
     saved: bool = False
     style: HighlightStyle = Field(default_factory=lambda: HighlightStyle())
+
+
+class HighlightReactionRequest(ApiModel):
+    """Null clears a previous like or dislike."""
+
+    reaction: Literal["like", "dislike"] | None = None
+
+
+class HighlightReactionOut(ApiModel):
+    id: uuid.UUID
+    reaction: Literal["like", "dislike"] | None = None
 
 
 class HighlightRenderRequest(ApiModel):
