@@ -76,15 +76,22 @@ Règles strictes:
 - Les moments ne se chevauchent pas.
 - Timestamps relatifs à l'extrait (0 = début des 5 minutes), en millisecondes.
 - Inclus les timings mot à mot couvrant le moment.
-- Payoff court (2 à 3 s: punchline, reveal, réaction): start_ms est 5 à 15 s
-  AVANT (vise 8 s), jamais sur le payoff. peak_ms est cet instant. La fenêtre
-  fait 60 s et contient peak_ms.
+- Choisis le moment le plus viral. Les 60 s montrent l'action qui y mène, le
+  payoff, puis la réaction après. start_ms est avant cette action, jamais sur
+  le payoff. peak_ms est le payoff: il reste dans la fenêtre, avec la réaction
+  encore après. Ne coupe ni l'action qui produit le moment, ni la réaction
+  qui le suit.
 - Résultat de match (top 1, écran de victoire, placement, dernière manche — TFT
   ou autre combat): le payoff est la bannière, mais l'action est le combat qui
   la produit. start_ms est AVANT le début de ce dernier combat, pour que tout
   le fight tienne dans les 60 s. peak_ms est la bannière, près de la FIN de la
   fenêtre, jamais au début. Ne démarre pas sur la victoire ni dans les
   dernières secondes du fight.
+- Un enchaînement (plusieurs KO, ace, team wipe, série, multi-kill) est UN seul
+  moment. start_ms est le PREMIER KO, jamais le dernier ni la bannière de score.
+  peak_ms est le dernier KO ou la bannière ("enchaînement de 5 KO"). Les 60 s
+  contiennent chaque KO de la série qui tient dans la minute, puis la réaction.
+  Ne commence pas le clip sur le 5e KO.
 - Pour CHAQUE signal audio/chat fourni, produis un moment qui couvre ce time_ms avec titre + description.
 - Priorité visuelle: garde un moment seulement s'il y a du mouvement / gameplay / action
   à l'écran. Rejette AFK (facecam vide), BRB, menus figés, image quasi statique longtemps.
@@ -108,7 +115,7 @@ Règles strictes:
     {
       "start_ms": 0,
       "end_ms": 60000,
-      "peak_ms": 8000,
+      "peak_ms": 30000,
       "score": 0.8,
       "payoff": "outcome",
       "title": "...",
@@ -133,15 +140,38 @@ LEAD_MIN_MS = 5_000
 LEAD_MAX_MS = 15_000
 LEAD_TARGET_MS = 8_000
 
+# "Enchaînement de 5 KO" is the banner after the chain. The clip has to open
+# on the first KO, with that banner near the end of the minute.
+_CHAIN_RE = re.compile(
+    r"encha[iî]n\w*.{0,48}\b(?:k\.?o\.?s?|kills?)\b"
+    r"|\b(?:k\.?o\.?s?|kills?)\b.{0,48}encha[iî]n"
+    r"|\b[2-9]\s*k\.?o\.?s?\b"
+    r"|\b(?:deux|trois|quatre|cinq|six|sept|huit)\s+k\.?o"
+    r"|\b(?:double|triple)\s+(?:kill|k\.?o)\b"
+    r"|\b(?:quadra|penta|pentakill|hexakill|quintuple|multi[- ]?kill|team ?wipe|killing spree)\b"
+    r"|\bace\b",
+    re.IGNORECASE,
+)
+
+
+def is_chain_moment(*parts: str) -> bool:
+    """True when the moment is a multi-KO chain, not a single kill."""
+    return _CHAIN_RE.search(" ".join(parts)) is not None
+
 
 def place_payoff_window(
-    start: int, end: int, peak: int | None, *, segment_ms: int = 300_000
+    start: int,
+    end: int,
+    peak: int | None,
+    *,
+    segment_ms: int = 300_000,
+    chain: bool = False,
 ) -> tuple[int, int]:
-    """Place a short payoff 5–15s in. Keep a longer lead when the peak is the result.
+    """Keep the action before the payoff and the reaction after it.
 
-    A missing peak means the model started on the payoff. A first-place banner
-    can sit near the end of the minute: do not pull start_ms forward onto the
-    last seconds of the fight that produced it.
+    A short lead (5–15s) stays put. A longer lead stays too: that is the action
+    the moment comes from. A missing peak means the clip started on the payoff.
+    A KO chain opens on the first kill: the banner sits near the end of the minute.
     """
     start = max(0, int(start))
     end = max(start + 1, int(end))
@@ -153,17 +183,18 @@ def place_payoff_window(
         except (TypeError, ValueError):
             peak_at = start
     peak_at = max(0, min(segment_ms, peak_at))
+    if chain:
+        return _place_chain_window(start, peak_at, segment_ms)
     lead = peak_at - start
-    # Match result: Luna started before the deciding fight. Keep that setup
-    # when the banner already fits in the minute. Otherwise slide the minute
-    # so the banner stays near the end, still with the fight in front of it.
+    # Luna already included the action before the payoff. Keep it, and keep
+    # a tail after the payoff for the reaction when the peak falls outside.
     if lead > LEAD_MAX_MS and peak_at >= start:
         if peak_at < start + MIN_MOMENT_MS:
             new_end = min(segment_ms, start + MIN_MOMENT_MS)
             if new_end - start < MIN_MOMENT_MS:
                 start = max(0, new_end - MIN_MOMENT_MS)
             return start, new_end
-        new_end = min(segment_ms, peak_at + 3_000)
+        new_end = min(segment_ms, peak_at + LEAD_TARGET_MS)
         new_start = max(0, new_end - MIN_MOMENT_MS)
         if new_end - new_start < MIN_MOMENT_MS:
             new_start = max(0, new_end - MIN_MOMENT_MS)
@@ -180,6 +211,29 @@ def place_payoff_window(
         new_end = min(segment_ms, new_start + MIN_MOMENT_MS)
     if peak_at >= new_end:
         new_end = min(segment_ms, max(peak_at + 3_000, new_start + MIN_MOMENT_MS))
+        new_start = max(0, new_end - MIN_MOMENT_MS)
+    return new_start, new_end
+
+
+def _place_chain_window(start: int, peak_at: int, segment_ms: int) -> tuple[int, int]:
+    """Put the last KO near the end so the earlier KOs stay in the minute.
+
+    The model often clips the score banner ("Enchaînement de 5 KO") and the
+    60s then show only the final kill. The banner is the payoff; the minute
+    is every kill that fits before it, plus a short reaction after.
+    """
+    tail_end = min(segment_ms, peak_at + LEAD_TARGET_MS)
+    chain_start = max(0, tail_end - MIN_MOMENT_MS)
+    # Keep an opening the model already placed on the first KO when it is
+    # earlier than this and the last KO still fits in the minute.
+    new_start = min(start, chain_start)
+    new_end = min(segment_ms, new_start + MIN_MOMENT_MS)
+    if peak_at >= new_end:
+        new_end = tail_end
+        new_start = max(0, new_end - MIN_MOMENT_MS)
+    if new_end - new_start < MIN_MOMENT_MS:
+        new_end = min(segment_ms, new_start + MIN_MOMENT_MS)
+    if new_end - new_start < MIN_MOMENT_MS:
         new_start = max(0, new_end - MIN_MOMENT_MS)
     return new_start, new_end
 
@@ -215,7 +269,12 @@ def _clamp_moment(raw: dict[str, Any]) -> ViralMoment | None:
         end = start + TARGET_MOMENT_MS
     if MIN_MOMENT_MS <= (end - start) < TARGET_MOMENT_MS:
         end = min(start + TARGET_MOMENT_MS, 300_000)
-    start, end = place_payoff_window(start, end, raw.get("peak_ms"))
+    start, end = place_payoff_window(
+        start,
+        end,
+        raw.get("peak_ms"),
+        chain=is_chain_moment(str(raw.get("title") or ""), str(raw.get("description") or "")),
+    )
     cam_raw = raw.get("camera") or {}
     cam_x = max(0, min(1919, int(cam_raw.get("x") or 960)))
     cam_y = max(0, min(1079, int(cam_raw.get("y") or 200)))

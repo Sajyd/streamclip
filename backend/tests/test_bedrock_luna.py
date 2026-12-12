@@ -7,6 +7,7 @@ from app.services.bedrock_luna import (
     ViralMoment,
     _clamp_moment,
     _dedupe_non_overlapping,
+    is_chain_moment,
     moments_to_json,
     place_payoff_window,
 )
@@ -45,15 +46,47 @@ def test_payoff_is_placed_five_to_fifteen_seconds_in() -> None:
     assert place_payoff_window(0, 60_000, None) == (0, 60_000)
 
 
-def test_a_match_result_keeps_the_fight_before_the_banner() -> None:
-    # 1st-place screen at 50s. The minute starts at the fight, not 15s before the banner.
-    assert place_payoff_window(0, 60_000, 50_000) == (0, 60_000)
-    assert place_payoff_window(80_000, 140_000, 132_000) == (80_000, 140_000)
-    # Peak past the returned minute: slide so the result stays near the end.
+def test_a_long_action_and_the_reaction_after_stay_in_the_minute() -> None:
+    # Payoff at 40s: the action before it and the reaction after it both fit.
+    assert place_payoff_window(0, 60_000, 40_000) == (0, 60_000)
+    assert place_payoff_window(80_000, 140_000, 120_000) == (80_000, 140_000)
+    # Peak past the returned minute: keep the action in front and a tail after.
     start, end = place_payoff_window(0, 60_000, 90_000)
     assert end - start == 60_000
-    assert start <= 90_000 < end
+    assert start < 90_000 < end
     assert 90_000 - start > 15_000
+    assert end - 90_000 >= 8_000
+
+
+def test_a_ko_chain_opens_on_the_first_kill_not_the_banner() -> None:
+    # Luna clipped the score banner. The 5th KO is all that was in frame.
+    title = "Enchaînement de 5 KO !"
+    description = "Une action spectaculaire qui se termine par un enchaînement de cinq KO."
+    assert is_chain_moment(title, description)
+    assert not is_chain_moment("Beau KO", "Un seul élimination.")
+    start, end = place_payoff_window(
+        180_000, 240_000, 180_000, chain=True
+    )
+    assert end - start == 60_000
+    assert start == 128_000
+    assert start < 180_000 < end
+    assert 180_000 - start > 45_000
+    moment = _clamp_moment(
+        {
+            "start_ms": 180_000,
+            "end_ms": 240_000,
+            "peak_ms": 180_000,
+            "score": 1,
+            "payoff": "outcome",
+            "title": title,
+            "description": description,
+        }
+    )
+    assert moment is not None
+    assert moment.start_ms == 128_000
+    assert moment.end_ms - moment.start_ms == 60_000
+    # The model already opened on the first KO: keep that earlier start.
+    assert place_payoff_window(100_000, 160_000, 155_000, chain=True) == (100_000, 160_000)
 
 
 def test_a_perfect_score_without_a_payoff_is_capped() -> None:

@@ -35,10 +35,12 @@ _PACKED_SYSTEM_PROMPT = (
     # gameplay into the facecam pane. onbox/_parse_camera rejects (1,1).
     'SYSTEM_PROMPT="""5m 60s. Motion only;no AFK. '
     "0.85+ only with payoff outcome|reveal|punchline|attention. No result: omit. "
-    "Lead 5-15s, except a win (1st, TFT): start before the last fight, peak near end. "
+    "Most viral minute: the action before the payoff, then the reaction after. "
+    "Win: start before the last fight. "
+    "KO chain: start_ms is the first KO, peak_ms the last KO or the chain banner. "
     "Cam xy 1920x1080, no echo. JSON:"
     '{"camera":{"detected":true,"x":1,"y":1},'
-    '"moments":[{"start_ms":0,"end_ms":60000,"peak_ms":8000,"score":0.8,"payoff":"outcome","title":"t",'
+    '"moments":[{"start_ms":0,"end_ms":60000,"peak_ms":30000,"score":0.8,"payoff":"outcome","title":"t",'
     '"description":"#t","hashtags":["#t"],"category":"c"}]}"""\n'
 )
 _DEFAULT_BEDROCK_MODEL = "global.openai.gpt-6-luna"

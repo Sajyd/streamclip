@@ -45,9 +45,8 @@ Règles strictes:
 - Chaque moment dure exactement 60 secondes.
 - Les moments ne se chevauchent pas.
 - start_ms et end_ms sont relatifs au début de cet extrait, en millisecondes.
-- Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Utilise ces
-  horodatages pour trouver la réaction. Payoff court: démarre 5 à 15 s avant.
-  Résultat de match: démarre avant le combat qui le produit.
+- Le JSON words (ASR FastWhisper) donne start_ms/end_ms de chaque mot. Cale la
+  réaction après le payoff sur ces horodatages, et l'action d'avant sur les frames.
 - Le JSON frames donne time_ms de chaque image. Même horloge que words (ms depuis le début).
 - Priorité visuelle: ne garde un moment QUE s'il y a du mouvement / gameplay / action
   à l'écran (jeu qui avance, cutscene, interaction, changement de plan net).
@@ -58,17 +57,24 @@ Règles strictes:
   jamais un signal suffisant sans action visuelle à l'écran.
 - Les labels "same" sur une frame indiquent une image identique à une précédente:
   traite ces plages comme statiques.
-- Payoff court (2 à 3 s: punchline, reveal, réaction): start_ms est 5 à 15 s
-  AVANT (vise 8 s), jamais sur le payoff. peak_ms est cet instant. La fenêtre
-  fait 60 s et le contient.
+- Choisis le moment le plus viral. Les 60 s montrent l'action qui y mène, le
+  payoff, puis la réaction après. start_ms est avant cette action, jamais sur
+  le payoff. peak_ms est le payoff: il reste dans la fenêtre, avec la réaction
+  encore après. Ne coupe ni l'action qui produit le moment, ni la réaction
+  qui le suit.
 - Résultat de match (top 1, écran de victoire, placement, dernière manche — TFT
   ou autre combat): le payoff est la bannière, mais l'action est le combat qui
   la produit. start_ms est AVANT le début de ce dernier combat, pour que tout
   le fight tienne dans les 60 s. peak_ms est la bannière, près de la FIN de la
   fenêtre, jamais au début. Ne démarre pas sur la victoire ni dans les
   dernières secondes du fight.
-- Place cette fenêtre sur les mots de la réaction (cri, let's go, rire, punchline)
-  ET sur des frames qui montrent l'action, avec le contexte juste avant.
+- Un enchaînement (plusieurs KO, ace, team wipe, série, multi-kill) est UN seul
+  moment. start_ms est le PREMIER KO, jamais le dernier ni la bannière de score.
+  peak_ms est le dernier KO ou la bannière ("enchaînement de 5 KO"). Les 60 s
+  contiennent chaque KO de la série qui tient dans la minute, puis la réaction.
+  Ne commence pas le clip sur le 5e KO.
+- Place cette fenêtre sur les frames de l'action et sur les mots de la réaction
+  (cri, let's go, rire, suite).
 - S'il n'y a pas de réaction claire OU pas d'action visuelle: moments: [].
 - Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement:
   l'action se résout (victoire, échec, reveal), on apprend quelque chose, ou le plan
@@ -89,7 +95,7 @@ Règles strictes:
     {
       "start_ms": 0,
       "end_ms": 60000,
-      "peak_ms": 8000,
+      "peak_ms": 30000,
       "score": 0.8,
       "payoff": "outcome",
       "title": "...",
