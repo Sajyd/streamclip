@@ -336,14 +336,22 @@ async def open_session_for_publish(
         if marked == slot:
             existing = candidate
             break
-    # A publish on the spot must not attach to a session owned by another box.
+    # A publish must not attach to a session another box is still recording.
+    # A terminated spot does not own the session: reuse it so the same live
+    # keeps its highlights instead of opening a second one that fills the cap.
+    from app.services.ingest_nodes import node_occupies_live_slot
+
     if (
         existing is not None
         and ingest_node_id is not None
         and existing.ingest_node_id is not None
         and existing.ingest_node_id != ingest_node_id
     ):
-        existing = None
+        previous = await session.get(IngestNode, existing.ingest_node_id)
+        if node_occupies_live_slot(previous.status if previous is not None else None):
+            existing = None
+        else:
+            existing.ingest_node_id = ingest_node_id
     if (
         ingest_node_id is not None
         and await admin_stop_hold(
@@ -377,7 +385,20 @@ async def open_session_for_publish(
         await session.flush()
         return existing
 
-    if len(open_rows) >= cap:
+    occupied_slots: set[int] = set()
+    for row in open_rows:
+        if existing is not None and row.id == existing.id:
+            continue
+        marked = _marked_slot(row)
+        if marked is None:
+            marked = 0
+        if row.ingest_node_id is None:
+            occupied_slots.add(marked)
+            continue
+        node = await session.get(IngestNode, row.ingest_node_id)
+        if node_occupies_live_slot(node.status if node is not None else None):
+            occupied_slots.add(marked)
+    if slot not in occupied_slots and len(occupied_slots) >= cap:
         raise ConflictError(
             "Tous les lives de votre offre sont déjà en cours.",
             code="concurrent_stream_limit",
@@ -1036,9 +1057,31 @@ async def close_stale_sessions(
         statement = statement.where(StreamSession.organization_id == organization_id)
     stale = list((await session.execute(statement)).scalars().all())
     held = await _watch_slots_still_on_air(session, stale)
+    # One open row per slot that is still on air. Older rows from dead spots
+    # were each counting as a concurrent live and blocking the next recorder.
+    newest_held: dict[tuple[uuid.UUID, int], StreamSession] = {}
+    for stream in stale:
+        if stream.id not in held:
+            continue
+        key = (stream.organization_id, session_slot(stream))
+        current = newest_held.get(key)
+        stamp = stream.started_at or stream.created_at
+        if current is None or stamp >= (current.started_at or current.created_at):
+            newest_held[key] = stream
+    from app.models.media import IngestNode
+    from app.services.ingest_nodes import node_occupies_live_slot
+
+    for stream in newest_held.values():
+        if stream.ingest_node_id is None:
+            continue
+        node = await session.get(IngestNode, stream.ingest_node_id)
+        if node is None or not node_occupies_live_slot(node.status):
+            stream.ingest_node_id = None
+    await session.flush()
+    keep = {stream.id for stream in newest_held.values()}
     closed: list[StreamSession] = []
     for stream in stale:
-        if stream.id in held:
+        if stream.id in keep:
             # The platform still lists this channel as live. Missing segments
             # are a stuck pull, not the end of the broadcast — the watch poll
             # relaunches capture instead of flipping the dashboard to waiting.

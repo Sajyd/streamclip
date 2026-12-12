@@ -142,6 +142,22 @@ async def list_active_dedicated_nodes(
     return list(rows)
 
 
+# A terminated or lost spot is not using a plan seat. A live row that still
+# points at it must not block the next recorder.
+SLOT_OCCUPYING_NODE_STATUSES = frozenset(
+    {
+        IngestNodeStatus.STARTING,
+        IngestNodeStatus.READY,
+        IngestNodeStatus.DRAINING,
+    }
+)
+
+
+def node_occupies_live_slot(status: IngestNodeStatus | None) -> bool:
+    """True while this spot is actually up and holding one concurrent live."""
+    return status in SLOT_OCCUPYING_NODE_STATUSES
+
+
 async def open_node_ids(session: AsyncSession, organization_id: uuid.UUID) -> set[uuid.UUID]:
     """Spots that already have a live attached — they cannot take another stream."""
     from app.models.enums import StreamSessionStatus
@@ -149,9 +165,10 @@ async def open_node_ids(session: AsyncSession, organization_id: uuid.UUID) -> se
 
     rows = (
         await session.execute(
-            select(StreamSession.ingest_node_id).where(
+            select(StreamSession.ingest_node_id)
+            .join(IngestNode, IngestNode.id == StreamSession.ingest_node_id)
+            .where(
                 StreamSession.organization_id == organization_id,
-                StreamSession.ingest_node_id.is_not(None),
                 StreamSession.status.in_(
                     (
                         StreamSessionStatus.PENDING,
@@ -160,6 +177,7 @@ async def open_node_ids(session: AsyncSession, organization_id: uuid.UUID) -> se
                         StreamSessionStatus.FINALIZING,
                     )
                 ),
+                IngestNode.status.in_(tuple(SLOT_OCCUPYING_NODE_STATUSES)),
             )
         )
     ).scalars()
