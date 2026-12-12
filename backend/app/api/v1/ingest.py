@@ -1489,7 +1489,6 @@ async def segment_analysis_persist(
     from app.services.bedrock_luna import (
         CameraBox,
         ViralMoment,
-        is_chain_moment,
         place_payoff_window,
         restrain_score,
     )
@@ -1527,11 +1526,7 @@ async def segment_analysis_persist(
     for item in body.moments:
         data = item.model_dump()
         start, end = place_payoff_window(
-            data["start_ms"],
-            data["end_ms"],
-            data.get("peak_ms"),
-            segment_ms=media_ms,
-            chain=is_chain_moment(str(data.get("title") or ""), str(data.get("description") or "")),
+            data["start_ms"], data["end_ms"], data.get("peak_ms"), segment_ms=media_ms
         )
         data["start_ms"] = start
         data["end_ms"] = end

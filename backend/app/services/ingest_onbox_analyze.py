@@ -57,22 +57,9 @@ Règles strictes:
   jamais un signal suffisant sans action visuelle à l'écran.
 - Les labels "same" sur une frame indiquent une image identique à une précédente:
   traite ces plages comme statiques.
-- Choisis le moment le plus viral. Les 60 s montrent l'action qui y mène, le
-  payoff, puis la réaction après. start_ms est avant cette action, jamais sur
-  le payoff. peak_ms est le payoff: il reste dans la fenêtre, avec la réaction
-  encore après. Ne coupe ni l'action qui produit le moment, ni la réaction
-  qui le suit.
-- Résultat de match (top 1, écran de victoire, placement, dernière manche — TFT
-  ou autre combat): le payoff est la bannière, mais l'action est le combat qui
-  la produit. start_ms est AVANT le début de ce dernier combat, pour que tout
-  le fight tienne dans les 60 s. peak_ms est la bannière, près de la FIN de la
-  fenêtre, jamais au début. Ne démarre pas sur la victoire ni dans les
-  dernières secondes du fight.
-- Un enchaînement (plusieurs KO, ace, team wipe, série, multi-kill) est UN seul
-  moment. start_ms est le PREMIER KO, jamais le dernier ni la bannière de score.
-  peak_ms est le dernier KO ou la bannière ("enchaînement de 5 KO"). Les 60 s
-  contiennent chaque KO de la série qui tient dans la minute, puis la réaction.
-  Ne commence pas le clip sur le 5e KO.
+- Le moment fort (peak_ms) est au milieu du clip, vers 30 secondes.
+  start_ms est environ 30 s avant, end_ms environ 30 s après. On voit ce qui y
+  mène, le moment, puis la suite. Ne commence pas le clip sur le moment fort.
 - Place cette fenêtre sur les frames de l'action et sur les mots de la réaction
   (cri, let's go, rire, suite).
 - S'il n'y a pas de réaction claire OU pas d'action visuelle: moments: [].
