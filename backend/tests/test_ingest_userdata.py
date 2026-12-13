@@ -82,6 +82,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     prompt = script[start : script.index("def _log", start)]
     assert "1400" not in prompt
     assert "payoff" in prompt
+    assert "asleep" in prompt
     assert "30s" in prompt
     assert "first KO" not in prompt
     assert "last fight" not in prompt

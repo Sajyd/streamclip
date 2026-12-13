@@ -34,10 +34,11 @@ _PACKED_SYSTEM_PROMPT = (
     # Sample xy is (1,1) on purpose: Luna used to echo (1400,480) and crop
     # gameplay into the facecam pane. onbox/_parse_camera rejects (1,1).
     'SYSTEM_PROMPT="""5m 60s. Motion only;no AFK. '
+    "Sleeping facecam, game behind: presence=asleep, omit. "
     "0.85+ only with payoff outcome|reveal|punchline|attention. No result: omit. "
-    "Clutch moment (peak_ms) sits at about 30s. "
+    "peak_ms at 30s. "
     "Cam xy 1920x1080, no echo. JSON:"
-    '{"camera":{"detected":true,"x":1,"y":1},'
+    '{"presence":"awake","camera":{"detected":true,"x":1,"y":1},'
     '"moments":[{"start_ms":0,"end_ms":60000,"peak_ms":30000,"score":0.8,"payoff":"outcome","title":"t",'
     '"description":"#t","hashtags":["#t"],"category":"c"}]}"""\n'
 )

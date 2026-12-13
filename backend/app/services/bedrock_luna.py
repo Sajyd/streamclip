@@ -84,11 +84,15 @@ Règles strictes:
   à l'écran. Rejette AFK (facecam vide), BRB, menus figés, image quasi statique longtemps.
   Une réaction audio seule ne suffit pas si l'écran ne bouge pas. Chat en feu sur un
   live vide / AFK: moments: [] — le chat ne suffit jamais sans action visuelle.
-- Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement:
-  l'action se résout (victoire, échec, reveal), on apprend quelque chose, ou le plan
-  arrêterait un scroll. Beaucoup d'action dont le résultat est vide (farm, marche,
-  combat qui ne mène nulle part) n'est PAS un highlight: ne le renvoie pas, et ne
-  le score jamais à 1. payoff = outcome | reveal | punchline | attention.
+- Regarde la facecam AVANT de scorer le jeu. Streamer endormi (yeux fermés, allongé,
+  immobile, ne réagit pas) pendant qu'un jeu tourne en fond: ce n'est PAS un highlight.
+  presence="asleep" et moments: []. Le gameplay de fond ne compte pas, même une
+  victoire. Ne le score jamais à 1. S'il est éveillé et réagit: presence="awake".
+- Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement
+  ET que le streamer est éveillé et réagit. L'action se résout (victoire, échec, reveal),
+  on apprend quelque chose, ou le plan arrêterait un scroll. Beaucoup d'action dont le
+  résultat est vide (farm, marche, combat qui ne mène nulle part) n'est PAS un highlight:
+  ne le renvoie pas, et ne le score jamais à 1. payoff = outcome | reveal | punchline | attention.
   Sans ce payoff, score <= 0.6.
 - Titre accrocheur + description avec hashtags.
 - TOUJOURS renseigner la webcam streamer au niveau racine (même si moments est vide).
@@ -97,6 +101,7 @@ Règles strictes:
   les frames. Ne copie JAMAIS les coordonnées d'exemple du schéma. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
+  "presence": "awake",
   "camera": {"detected": true, "x": 1, "y": 1},
   "moments": [
     {
@@ -105,6 +110,7 @@ Règles strictes:
       "peak_ms": 30000,
       "score": 0.8,
       "payoff": "outcome",
+      "presence": "awake",
       "title": "...",
       "description": "... #tag",
       "hashtags": ["#tag"],
@@ -114,12 +120,38 @@ Règles strictes:
     }
   ]
 }
-Si aucun moment viral: {"camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
+Si aucun moment viral: {"presence": "awake", "camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
+Streamer endormi: {"presence": "asleep", "camera": {"detected": true, "x": 1, "y": 1}, "moments": []}.
 """
 
 # A perfect score is only kept when Luna names why the minute is worth posting.
 PAYOFF_OK = frozenset({"outcome", "reveal", "punchline", "attention"})
-PAYOFF_DROP = frozenset({"none", "action", "busy"})
+PAYOFF_DROP = frozenset({"none", "action", "busy", "asleep", "sleeping", "afk"})
+# Facecam asleep or gone. A game running behind that is not a highlight.
+ASLEEP_PRESENCE = frozenset(
+    {
+        "asleep",
+        "sleeping",
+        "sleep",
+        "dormant",
+        "unconscious",
+        "dort",
+        "dors",
+        "dormir",
+        "endormi",
+        "endormie",
+        "sommeil",
+        "afk",
+        "away",
+        "absent",
+        "brb",
+    }
+)
+
+
+def streamer_is_asleep(presence: Any) -> bool:
+    """True when Luna says the streamer is asleep, AFK, or out of frame."""
+    return str(presence or "").strip().lower() in ASLEEP_PRESENCE
 
 
 # The highlighted moment sits in the middle of the minute.
@@ -159,12 +191,15 @@ def place_payoff_window(
     return new_start, new_end
 
 
-def restrain_score(score: float, payoff: Any) -> float | None:
-    """Drop empty action. Cap a 0.85+ score that does not name a payoff.
+def restrain_score(score: float, payoff: Any, presence: Any = None) -> float | None:
+    """Drop empty action and a sleeping streamer. Cap a 0.85+ score with no payoff.
 
     ``None`` means the moment must not be saved. Older agents omit ``payoff``;
     those perfect scores are pulled down to 0.6 so they are not auto-posted.
+    A game running behind a sleeping or absent streamer is dropped outright.
     """
+    if streamer_is_asleep(presence) or streamer_is_asleep(payoff):
+        return None
     label = str(payoff or "").strip().lower()
     if label in PAYOFF_OK:
         return score
@@ -217,7 +252,7 @@ def _clamp_moment(raw: dict[str, Any]) -> ViralMoment | None:
     if hashtags and not any(h in desc for h in hashtags):
         desc = (desc + " " + " ".join(hashtags)).strip()
     score = max(0.0, min(1.0, float(raw.get("score") or 0)))
-    restrained = restrain_score(score, raw.get("payoff"))
+    restrained = restrain_score(score, raw.get("payoff"), raw.get("presence"))
     if restrained is None:
         return None
     return ViralMoment(
@@ -339,6 +374,14 @@ class BedrockLuna:
             )
             return []
         raw_items = payload.get("moments") or []
+        if streamer_is_asleep(payload.get("presence")):
+            log.info(
+                "bedrock_luna_streamer_asleep",
+                model=self.model_id,
+                frames=len(sampled),
+                raw_moments=len(raw_items) if isinstance(raw_items, list) else 0,
+            )
+            return []
         moments: list[ViralMoment] = []
         dropped = 0
         seg_raw = payload.get("camera") or {}

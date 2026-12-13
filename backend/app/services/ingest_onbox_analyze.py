@@ -53,6 +53,10 @@ Règles strictes:
 - Rejette: streamer AFK (facecam vide, dos tourné, hors cadre longtemps), écran BRB,
   menu / lobby figé, image quasi identique sur plusieurs frames, contenu statique
   prolongé. Une réaction audio seule ne suffit PAS si l'image ne bouge pas.
+- Regarde la facecam AVANT de scorer le jeu. Streamer endormi (yeux fermés, allongé,
+  immobile, ne réagit pas) pendant qu'un jeu tourne en fond: ce n'est PAS un highlight.
+  presence="asleep" et moments: []. Le gameplay de fond ne compte pas, même une
+  victoire. Ne le score jamais à 1. S'il est éveillé et réagit: presence="awake".
 - Chat en feu / spam / emotes sur un live vide ou AFK: moments: []. Le chat n'est
   jamais un signal suffisant sans action visuelle à l'écran.
 - Les labels "same" sur une frame indiquent une image identique à une précédente:
@@ -63,11 +67,11 @@ Règles strictes:
 - Place cette fenêtre sur les frames de l'action et sur les mots de la réaction
   (cri, let's go, rire, suite).
 - S'il n'y a pas de réaction claire OU pas d'action visuelle: moments: [].
-- Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement:
-  l'action se résout (victoire, échec, reveal), on apprend quelque chose, ou le plan
-  arrêterait un scroll. Beaucoup d'action dont le résultat est vide (farm, marche,
-  combat qui ne mène nulle part) n'est PAS un highlight: ne le renvoie pas, et ne
-  le score jamais à 1. payoff = outcome | reveal | punchline | attention.
+- Score de viralité entre 0 et 1. 0.85 ou plus UNIQUEMENT si la minute a un aboutissement
+  ET que le streamer est éveillé et réagit. L'action se résout (victoire, échec, reveal),
+  on apprend quelque chose, ou le plan arrêterait un scroll. Beaucoup d'action dont le
+  résultat est vide (farm, marche, combat qui ne mène nulle part) n'est PAS un highlight:
+  ne le renvoie pas, et ne le score jamais à 1. payoff = outcome | reveal | punchline | attention.
   Sans ce payoff, score <= 0.6.
 - Titre accrocheur + description avec hashtags.
 - Ne renvoie PAS de words dans les moments (les timings ASR sont déjà fournis).
@@ -77,6 +81,7 @@ Règles strictes:
   les frames. Ne copie JAMAIS les coordonnées d'exemple du schéma. Sinon detected=false.
 - Réponds UNIQUEMENT en JSON valide, schéma:
 {
+  "presence": "awake",
   "camera": {"detected": true, "x": 1, "y": 1},
   "moments": [
     {
@@ -85,6 +90,7 @@ Règles strictes:
       "peak_ms": 30000,
       "score": 0.8,
       "payoff": "outcome",
+      "presence": "awake",
       "title": "...",
       "description": "... #tag",
       "hashtags": ["#tag"],
@@ -93,7 +99,8 @@ Règles strictes:
     }
   ]
 }
-Si aucun moment viral: {"camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
+Si aucun moment viral: {"presence": "awake", "camera": {"detected": false, "x": 960, "y": 200}, "moments": []}.
+Streamer endormi: {"presence": "asleep", "camera": {"detected": true, "x": 1, "y": 1}, "moments": []}.
 """
 
 
@@ -274,8 +281,8 @@ def _asr_get(url: str, hook: str, timeout: int) -> dict[str, Any] | None:
         return None
 
 
-_ASR_ERROR = ""
 # Shared GPU first; short probe when Transcribe can cover the miss.
+_ASR_ERROR = ""
 _SPOT_LOOKUP_ATTEMPTS = 2
 _SPOT_HEALTH_POLLS = 6
 _SPOT_HEALTH_SLEEP_S = 3
@@ -537,6 +544,8 @@ def _clamp_moment(raw: dict[str, Any]) -> dict[str, Any] | None:
     desc = str(raw.get("description") or "").strip()
     if hashtags and not any(h in desc for h in hashtags):
         desc = (desc + " " + " ".join(hashtags)).strip()
+    if str(raw.get("presence") or "").lower() == "asleep":
+        return None
     return {
         "start_ms": max(0, start),
         "end_ms": min(300_000, end),
@@ -760,6 +769,9 @@ def luna_analyze(
     diagnostics["parse_ok"] = True
     diagnostics["raw_moments"] = len(raw_items)
     segment_camera = _parse_camera(payload.get("camera"))
+    if str(payload.get("presence") or "").lower() == "asleep":
+        diagnostics["empty_reason"] = "streamer_asleep"
+        return [], model, diagnostics
     moments: list[dict[str, Any]] = []
     dropped: list[dict[str, Any]] = []
     for item in raw_items:
@@ -877,10 +889,10 @@ def analyze_segment_file(
             transcript_text, words = transcribe(wav, storage_key)
             if not transcript_text and not words:
                 asr_error = _ASR_ERROR or "empty_transcript"
-        probed_ms = probe_duration_ms(video_path)
-        audio_duration_ms = (len(_pcm(wav)) // 2) * 1000 // 16000 if wav else 0
         # A fragmented MP4 often probes as ~0s. Prefer the audio length then,
         # otherwise the quota meter stays put while highlights are still cut.
+        probed_ms = probe_duration_ms(video_path)
+        audio_duration_ms = (len(_pcm(wav)) // 2) * 1000 // 16000 if wav else 0
         duration_ms = _media_duration_ms(probed_ms, audio_duration_ms)
         moments: list[dict[str, Any]] = []
         model = (os.environ.get("BEDROCK_MODEL") or DEFAULT_MODEL).strip()
@@ -893,8 +905,8 @@ def analyze_segment_file(
             "model": model,
             "camera": {"detected": False, "x": 960, "y": 200},
         }
-        # Single Luna pass: frames + FastWhisper word timings (no spike signals).
         if frames or transcript_text.strip():
+            # Single Luna pass: frames + FastWhisper word timings (no spike signals).
             try:
                 moments, model, diagnostics = luna_analyze(
                     transcript_text=transcript_text,

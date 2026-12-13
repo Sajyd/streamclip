@@ -471,6 +471,56 @@ def test_luna_timeline_passes_asr_words_without_spike_signals(tmp_path: Path) ->
     assert timeline["words"] == words
 
 
+def test_sleeping_streamer_with_a_game_behind_is_dropped() -> None:
+    assert (
+        onbox._clamp_moment(
+            {
+                "start_ms": 0,
+                "end_ms": 60_000,
+                "score": 1,
+                "payoff": "outcome",
+                "presence": "asleep",
+                "title": "Victoire écrasante de Kameto",
+                "description": "Le jeu confirme le score",
+            }
+        )
+        is None
+    )
+
+    class _Client:
+        def converse(self, **_kwargs: object) -> dict:
+            body = {
+                "presence": "asleep",
+                "camera": {"detected": True, "x": 400, "y": 900},
+                "moments": [
+                    {
+                        "start_ms": 0,
+                        "end_ms": 60_000,
+                        "peak_ms": 30_000,
+                        "score": 1,
+                        "payoff": "outcome",
+                        "presence": "awake",
+                        "title": "Victoire",
+                        "description": "Le jeu",
+                    }
+                ],
+            }
+            return {
+                "output": {"message": {"content": [{"text": json.dumps(body)}]}},
+                "stopReason": "end_turn",
+                "usage": {},
+            }
+
+    moments, _model, diagnostics = onbox.luna_analyze(
+        transcript_text="",
+        transcript_words=[],
+        frames=[],
+        client=_Client(),
+    )
+    assert moments == []
+    assert diagnostics["empty_reason"] == "streamer_asleep"
+
+
 def test_clamp_moment_drops_luna_invented_words() -> None:
     moment = onbox._clamp_moment(
         {

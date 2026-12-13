@@ -1021,6 +1021,8 @@ class SegmentAnalysisMomentIn(ApiModel):
     end_ms: int = Field(ge=0, le=300_000)
     score: float = Field(ge=0, le=1)
     payoff: Annotated[str, Field(max_length=32)] = ""
+    # awake | asleep. A sleeping streamer is dropped even if the game has a payoff.
+    presence: Annotated[str, Field(max_length=32)] = ""
     peak_ms: int | None = Field(default=None, ge=0, le=300_000)
     title: Annotated[str, Field(max_length=200)] = "Moment fort"
 

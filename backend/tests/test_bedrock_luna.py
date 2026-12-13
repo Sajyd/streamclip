@@ -87,6 +87,47 @@ def test_a_perfect_score_without_a_payoff_is_capped() -> None:
     assert kept.score == 0.95
 
 
+def test_a_sleeping_streamer_is_not_a_highlight() -> None:
+    # Game payoff behind a sleeping facecam used to come back as score 1.
+    dropped = _clamp_moment(
+        {
+            "start_ms": 0,
+            "end_ms": 60_000,
+            "score": 1,
+            "payoff": "outcome",
+            "presence": "asleep",
+            "title": "Victoire écrasante",
+            "description": "Le jeu se termine pendant que le streamer dort",
+        }
+    )
+    assert dropped is None
+    assert (
+        _clamp_moment(
+            {
+                "start_ms": 0,
+                "end_ms": 60_000,
+                "score": 1,
+                "payoff": "asleep",
+                "presence": "awake",
+                "title": "Farm",
+            }
+        )
+        is None
+    )
+    awake = _clamp_moment(
+        {
+            "start_ms": 0,
+            "end_ms": 60_000,
+            "score": 0.9,
+            "payoff": "outcome",
+            "presence": "awake",
+            "title": "Clutch",
+        }
+    )
+    assert awake is not None
+    assert awake.score == 0.9
+
+
 def test_dedupe_keeps_higher_score() -> None:
     cam = CameraBox(False, 960, 200)
     a = ViralMoment(

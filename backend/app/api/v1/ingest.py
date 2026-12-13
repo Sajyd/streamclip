@@ -1558,7 +1558,9 @@ async def segment_analysis_persist(
         triggers = [
             item for item in (raw.get("triggers") or []) if item in ("chat", "audio", "video")
         ]
-        score = restrain_score(float(raw.get("score") or 0), raw.get("payoff"))
+        score = restrain_score(
+            float(raw.get("score") or 0), raw.get("payoff"), raw.get("presence")
+        )
         if score is None:
             continue
         moments.append(
