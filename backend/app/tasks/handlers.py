@@ -263,7 +263,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                 if privacy not in creator.privacy_level_options:
                     privacy = creator.privacy_level_options[0]
                 username = creator.username or username
-            video_url = social_service.clip_pull_url(ctx.settings, storage_key)
+            video_bytes = await ctx.storage.get_object(storage_key)
             tiktok_post = social_upload.TikTokPost(
                 title=title,
                 privacy_level=privacy,
@@ -272,7 +272,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                 allow_stitch=bool(tiktok_options.get("allow_stitch")),
                 brand_organic=bool(tiktok_options.get("brand_organic")),
                 brand_content=bool(tiktok_options.get("brand_content")),
-                video_url=video_url,
+                video_bytes=video_bytes,
                 creator_username=username,
             )
         elif social_upload.platform_needs_bytes(platform):
@@ -353,7 +353,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
 
 @task_handler("social.tiktok_status")
 async def poll_tiktok_publish(ctx: AppContext, task: ClaimedTask) -> None:
-    """Poll Direct Post until TikTok finishes processing the pull."""
+    """Poll Direct Post until TikTok finishes processing the upload."""
     from urllib.parse import quote
 
     from app.models.clips import SocialAccount, SocialPublication

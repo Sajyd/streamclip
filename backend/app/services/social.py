@@ -574,7 +574,7 @@ class TikTokComposer:
 
 
 def clip_pull_url(settings: Settings, storage_key: str) -> str:
-    """Public URL on our domain so TikTok can pull the file (PULL_FROM_URL)."""
+    """Signed URL on our domain. TikTok Direct Post uploads the file itself."""
     exp = int((datetime.now(UTC) + timedelta(hours=6)).timestamp())
     body = base64.urlsafe_b64encode(
         json.dumps({"k": storage_key, "e": exp}, separators=(",", ":")).encode()

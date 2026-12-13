@@ -44,6 +44,12 @@ class UploadResult:
     pending: bool = False
 
 
+# TikTok FILE_UPLOAD: one request up to 64MB; larger files use 10MB chunks and
+# total_chunk_count = floor(size / chunk), so the last PUT absorbs the remainder.
+TIKTOK_MAX_SINGLE = 64 * 1024 * 1024
+TIKTOK_CHUNK = 10 * 1024 * 1024
+
+
 @dataclass(frozen=True)
 class TikTokPost:
     """Choices the user made on the Direct Post form. No field has a silent default."""
@@ -55,7 +61,7 @@ class TikTokPost:
     allow_stitch: bool
     brand_organic: bool
     brand_content: bool
-    video_url: str
+    video_bytes: bytes
     creator_username: str = ""
 
 
@@ -270,7 +276,7 @@ async def upload_clip(
             refreshed_access=token if token != access_token else None,
         )
     if platform is SocialPlatform.TIKTOK:
-        if tiktok is None or not tiktok.video_url:
+        if tiktok is None or not tiktok.video_bytes:
             raise UploadManualRequired(
                 "Publication TikTok refusée : le formulaire de consentement est requis."
             )
@@ -435,11 +441,24 @@ async def _upload_youtube(
     )
 
 
+def tiktok_chunk_plan(video_size: int) -> tuple[int, int]:
+    """Chunk size and count for Direct Post FILE_UPLOAD."""
+    if video_size <= 0:
+        raise UploadManualRequired("Fichier TikTok vide.")
+    if video_size <= TIKTOK_MAX_SINGLE:
+        return video_size, 1
+    count = video_size // TIKTOK_CHUNK
+    if count < 1:
+        return video_size, 1
+    return TIKTOK_CHUNK, count
+
+
 def tiktok_init_payload(post: TikTokPost) -> dict[str, object]:
-    """Direct Post body. Interactions stay off unless the user turned them on."""
+    """Direct Post body. The file is uploaded; TikTok does not pull our domain."""
+    chunk_size, total = tiktok_chunk_plan(len(post.video_bytes))
     return {
         "post_info": {
-            "title": (post.title or "")[:150],
+            "title": (post.title or "")[:2200],
             "privacy_level": post.privacy_level,
             "disable_comment": not post.allow_comment,
             "disable_duet": not post.allow_duet,
@@ -448,10 +467,31 @@ def tiktok_init_payload(post: TikTokPost) -> dict[str, object]:
             "brand_content_toggle": post.brand_content,
         },
         "source_info": {
-            "source": "PULL_FROM_URL",
-            "video_url": post.video_url,
+            "source": "FILE_UPLOAD",
+            "video_size": len(post.video_bytes),
+            "chunk_size": chunk_size,
+            "total_chunk_count": total,
         },
     }
+
+
+_TIKTOK_ERROR_TEXT = {
+    "url_ownership_unverified": "TikTok refuse de récupérer la vidéo depuis ce domaine.",
+    "unaudited_client_can_only_post_to_private_accounts": (
+        "L'application TikTok n'est pas encore auditée : "
+        "seule une publication privée est autorisée."
+    ),
+    "privacy_level_option_mismatch": "TikTok a refusé cette visibilité pour le compte.",
+    "spam_risk_too_many_posts": "TikTok a atteint le plafond de publications pour ce compte.",
+    "spam_risk_user_banned_from_posting": (
+        "TikTok a bloqué les nouvelles publications de ce compte."
+    ),
+    "reached_active_user_cap": "TikTok a atteint le quota quotidien de l'application.",
+    "scope_not_authorized": (
+        "TikTok n'a pas accordé le droit de publication. Reconnectez le compte."
+    ),
+    "access_token_invalid": "Le jeton TikTok a expiré. Reconnectez le compte.",
+}
 
 
 def _tiktok_error_code(body: dict[str, object]) -> tuple[str, str]:
@@ -459,6 +499,22 @@ def _tiktok_error_code(body: dict[str, object]) -> tuple[str, str]:
     if not isinstance(error, dict):
         return "", ""
     return str(error.get("code") or ""), str(error.get("message") or "")
+
+
+def tiktok_failure_message(response: httpx.Response) -> str:
+    """Human-readable TikTok error, including the provider code."""
+    try:
+        body = response.json()
+    except Exception:
+        body = {}
+    code, message = _tiktok_error_code(body if isinstance(body, dict) else {})
+    if code and code != "ok":
+        text = _TIKTOK_ERROR_TEXT.get(code) or message or "TikTok a refusé la publication."
+        return f"{text} ({code})"[:1000]
+    snippet = (response.text or "").strip().replace("\n", " ")[:180]
+    if snippet:
+        return f"TikTok a refusé la publication ({response.status_code}): {snippet}"[:1000]
+    return f"TikTok a refusé la publication ({response.status_code})."
 
 
 async def query_tiktok_creator(access_token: str) -> TikTokCreatorInfo:
@@ -546,8 +602,33 @@ async def fetch_tiktok_status(
     return status, post_id, reason
 
 
+async def _put_tiktok_file(
+    client: httpx.AsyncClient, *, upload_url: str, video: bytes
+) -> None:
+    chunk_size, total = tiktok_chunk_plan(len(video))
+    offset = 0
+    for index in range(total):
+        end = len(video) if index == total - 1 else offset + chunk_size
+        chunk = video[offset:end]
+        last = end - 1
+        response = await client.put(
+            upload_url,
+            content=chunk,
+            headers={
+                "Content-Type": "video/mp4",
+                "Content-Length": str(len(chunk)),
+                "Content-Range": f"bytes {offset}-{last}/{len(video)}",
+            },
+        )
+        # 206 while chunks remain, 201 when the file is complete.
+        expected = {201, 200} if index == total - 1 else {206, 201, 200}
+        if response.status_code not in expected:
+            raise UploadManualRequired(tiktok_failure_message(response))
+        offset = end
+
+
 async def _upload_tiktok(*, access_token: str, post: TikTokPost) -> UploadResult:
-    async with httpx.AsyncClient(timeout=60) as client:
+    async with httpx.AsyncClient(timeout=120) as client:
         init = await client.post(
             TIKTOK_INIT,
             headers={
@@ -556,28 +637,24 @@ async def _upload_tiktok(*, access_token: str, post: TikTokPost) -> UploadResult
             },
             json=tiktok_init_payload(post),
         )
-        if init.status_code in (401, 403):
-            raise UploadManualRequired(
-                f"TikTok a refusé l'init ({init.status_code}). Reconnectez le compte."
-            )
         if init.status_code >= 400:
-            raise UploadManualRequired(
-                f"Publication TikTok indisponible ({init.status_code}). "
-                "Téléchargez le clip ou finalisez la revue TikTok de l'app."
-            )
+            raise UploadManualRequired(tiktok_failure_message(init))
         payload = init.json()
         code, message = _tiktok_error_code(payload if isinstance(payload, dict) else {})
         if code and code != "ok":
-            raise UploadManualRequired(message or f"TikTok a refusé la publication ({code}).")
+            text = _TIKTOK_ERROR_TEXT.get(code) or message or "TikTok a refusé la publication."
+            raise UploadManualRequired(f"{text} ({code})"[:1000])
         data = (payload.get("data") or {}) if isinstance(payload, dict) else {}
         publish_id = str(data.get("publish_id") or "")
-        if not publish_id:
-            raise UploadManualRequired("TikTok n'a pas fourni d'identifiant de publication.")
+        upload_url = str(data.get("upload_url") or "")
+        if not publish_id or not upload_url:
+            raise UploadManualRequired("TikTok n'a pas fourni d'URL d'envoi.")
+        await _put_tiktok_file(client, upload_url=upload_url, video=post.video_bytes)
         try:
             status, post_id, reason = await fetch_tiktok_status(access_token, publish_id)
         except UploadTransientError:
-            # Do not retry the init: TikTok already accepted the pull.
-            status, post_id, reason = "PROCESSING_DOWNLOAD", None, None
+            # Do not retry the init: TikTok already accepted the file.
+            status, post_id, reason = "PROCESSING_UPLOAD", None, None
     if status == "FAILED":
         raise UploadManualRequired(reason or "TikTok a refusé la publication.")
     if status == "SEND_TO_USER_INBOX":
@@ -699,5 +776,5 @@ async def _sleep(seconds: float) -> None:
 
 
 def platform_needs_bytes(platform: SocialPlatform) -> bool:
-    # TikTok pulls the file from our domain (PULL_FROM_URL). YouTube still needs bytes.
-    return platform is SocialPlatform.YOUTUBE
+    # TikTok and YouTube send the file. Instagram receives a public URL.
+    return platform in (SocialPlatform.YOUTUBE, SocialPlatform.TIKTOK)

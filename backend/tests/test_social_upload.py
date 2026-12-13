@@ -135,6 +135,7 @@ async def test_youtube_metadata_400_is_not_retried(monkeypatch: pytest.MonkeyPat
 
 
 def test_tiktok_direct_post_uses_explicit_choices() -> None:
+    video = b"x" * 1000
     post = social_upload.TikTokPost(
         title="Hello",
         privacy_level="SELF_ONLY",
@@ -143,12 +144,14 @@ def test_tiktok_direct_post_uses_explicit_choices() -> None:
         allow_stitch=False,
         brand_organic=False,
         brand_content=False,
-        video_url="https://streamclip.fr/api/v1/social/pull/token",
+        video_bytes=video,
     )
     body = social_upload.tiktok_init_payload(post)
     assert body["source_info"] == {
-        "source": "PULL_FROM_URL",
-        "video_url": post.video_url,
+        "source": "FILE_UPLOAD",
+        "video_size": 1000,
+        "chunk_size": 1000,
+        "total_chunk_count": 1,
     }
     info = body["post_info"]
     assert info["privacy_level"] == "SELF_ONLY"
@@ -168,7 +171,7 @@ def test_tiktok_direct_post_uses_explicit_choices() -> None:
             allow_stitch=True,
             brand_organic=False,
             brand_content=True,
-            video_url=post.video_url,
+            video_bytes=video,
         )
     )["post_info"]
     assert opted_in["disable_comment"] is False
@@ -177,7 +180,132 @@ def test_tiktok_direct_post_uses_explicit_choices() -> None:
     assert opted_in["brand_content_toggle"] is True
 
 
+def test_tiktok_chunk_plan_splits_above_64mb() -> None:
+    one_chunk, count = social_upload.tiktok_chunk_plan(64 * 1024 * 1024)
+    assert (one_chunk, count) == (64 * 1024 * 1024, 1)
+    big = 64 * 1024 * 1024 + 1
+    chunk, parts = social_upload.tiktok_chunk_plan(big)
+    assert chunk == 10 * 1024 * 1024
+    assert parts == big // chunk
+    assert parts >= 2
+
+
 def test_caption_helpers() -> None:
     assert social_upload.platform_needs_bytes(SocialPlatform.YOUTUBE) is True
+    assert social_upload.platform_needs_bytes(SocialPlatform.TIKTOK) is True
     assert social_upload.platform_needs_bytes(SocialPlatform.INSTAGRAM) is False
     assert "Clip" in social_upload._caption("Clip", "body")
+
+
+@pytest.mark.asyncio
+async def test_tiktok_file_upload_sends_the_mp4(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[tuple[str, str, bytes]] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, str(request.url), request.content))
+        if request.method == "POST" and request.url.path.endswith("/video/init/"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "publish_id": "pub-1",
+                        "upload_url": "https://open-upload.tiktokapis.com/video/?upload_id=1",
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
+        if request.method == "PUT":
+            return httpx.Response(201)
+        if request.url.path.endswith("/status/fetch/"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "status": "PUBLISH_COMPLETE",
+                        "publicaly_available_post_id": ["99"],
+                    }
+                },
+            )
+        return httpx.Response(400, text="unexpected")
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):  # type: ignore[no-untyped-def]
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(social_upload.httpx, "AsyncClient", fake_client)
+    video = b"mp4-bytes"
+    result = await social_upload.upload_clip(
+        _settings(),  # type: ignore[arg-type]
+        platform=SocialPlatform.TIKTOK,
+        access_token="token",
+        refresh_token=None,
+        external_account_id="tt-1",
+        title="Live",
+        description="",
+        tiktok=social_upload.TikTokPost(
+            title="Live",
+            privacy_level="PUBLIC_TO_EVERYONE",
+            allow_comment=False,
+            allow_duet=False,
+            allow_stitch=False,
+            brand_organic=False,
+            brand_content=False,
+            video_bytes=video,
+            creator_username="sahquel",
+        ),
+    )
+    assert result.external_post_id == "pub-1"
+    assert result.pending is False
+    assert "/@sahquel/video/99" in result.external_url
+    init = json.loads(seen[0][2])
+    assert init["source_info"]["source"] == "FILE_UPLOAD"
+    assert init["post_info"]["privacy_level"] == "PUBLIC_TO_EVERYONE"
+    put = next(item for item in seen if item[0] == "PUT")
+    assert put[2] == video
+    assert "upload_id=1" in put[1]
+
+
+@pytest.mark.asyncio
+async def test_tiktok_init_403_keeps_the_provider_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={
+                "error": {
+                    "code": "unaudited_client_can_only_post_to_private_accounts",
+                    "message": "Please review our integration guidelines.",
+                }
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):  # type: ignore[no-untyped-def]
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(social_upload.httpx, "AsyncClient", fake_client)
+    with pytest.raises(social_upload.UploadManualRequired, match="unaudited_client"):
+        await social_upload.upload_clip(
+            _settings(),  # type: ignore[arg-type]
+            platform=SocialPlatform.TIKTOK,
+            access_token="token",
+            refresh_token=None,
+            external_account_id="tt-1",
+            title="Live",
+            description="",
+            tiktok=social_upload.TikTokPost(
+                title="Live",
+                privacy_level="PUBLIC_TO_EVERYONE",
+                allow_comment=False,
+                allow_duet=False,
+                allow_stitch=False,
+                brand_organic=False,
+                brand_content=False,
+                video_bytes=b"mp4",
+            ),
+        )
