@@ -176,6 +176,12 @@ export function IngestSourceForm({
   const [active, setActive] = useState(() =>
     Math.min(Math.max(0, activeSlot), Math.max(0, slotCount - 1)),
   );
+  const [seenSlot, setSeenSlot] = useState(activeSlot);
+  if (activeSlot !== seenSlot) {
+    setSeenSlot(activeSlot);
+    const next = Math.min(Math.max(0, activeSlot), Math.max(0, slotCount - 1));
+    if (next !== active) setActive(next);
+  }
 
   const problems = source.slots.flatMap((slot, index) => {
     const prefix = maxSlots > 1 ? tl("slotProblemPrefix", { n: index + 1 }) : "";

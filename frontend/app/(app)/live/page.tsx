@@ -5,7 +5,8 @@ import { Suspense } from "react";
 import { LiveStudio } from "@/components/app/live-studio";
 import { ButtonLink } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/primitives";
-import { getHighlights, getIngestSource, getLivePlayback, requireSession } from "@/lib/dal";
+import { getHighlights, getIngestSessions, getIngestSource, getLivePlayback, requireSession } from "@/lib/dal";
+import { preferredSession } from "@/lib/live-poll";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("live");
@@ -21,22 +22,28 @@ async function LiveContent() {
     return <p className="text-sm text-ink-300">{t("unavailable")}</p>;
   }
   const canManage = me.organization.role === "owner" || me.organization.role === "admin";
-  const playback = await getLivePlayback(token, PATH);
-  const [highlightsPage, source] = await Promise.all([
-    getHighlights(token, PATH, {
-      ...(playback.session_id ? { stream_session_id: playback.session_id } : {}),
-      sort: "date",
-      order: "desc",
-      limit: 50,
-      summary: true,
-    }),
+  const [playback, sessions, source] = await Promise.all([
+    getLivePlayback(token, PATH),
+    getIngestSessions(token, PATH),
     canManage ? getIngestSource(token, PATH) : Promise.resolve(null),
   ]);
+  const initialSession = preferredSession(sessions, playback.session_id);
+  const highlightsPage = initialSession
+    ? await getHighlights(token, PATH, {
+        stream_session_id: initialSession.id,
+        sort: "date",
+        order: "desc",
+        limit: 50,
+        summary: true,
+      })
+    : { items: [] };
 
   return (
     <LiveStudio
       source={source}
       playback={playback}
+      sessions={sessions}
+      initialSessionId={initialSession?.id ?? null}
       highlights={highlightsPage.items}
       timeZone={me.user.timezone}
     />

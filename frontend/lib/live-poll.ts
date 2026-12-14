@@ -10,6 +10,32 @@ export function sessionSlot(title: string | null | undefined): number {
   return 0;
 }
 
+/** Newest first. `slot` null keeps every broadcast (single-live accounts). */
+export function sessionsForSlot(
+  sessions: StreamSession[],
+  slot: number | null,
+): StreamSession[] {
+  const scoped =
+    slot == null ? sessions : sessions.filter((session) => sessionSlot(session.title) === slot);
+  return [...scoped].sort((a, b) => {
+    const aTime = Date.parse(a.started_at ?? a.created_at) || 0;
+    const bTime = Date.parse(b.started_at ?? b.created_at) || 0;
+    return bTime - aTime;
+  });
+}
+
+/** On-air session, otherwise the newest broadcast. */
+export function preferredSession(
+  sessions: StreamSession[],
+  playbackSessionId?: string | null,
+): StreamSession | null {
+  if (playbackSessionId) {
+    const match = sessions.find((session) => session.id === playbackSessionId);
+    if (match) return match;
+  }
+  return sessions.find((session) => session.status === "live") ?? sessions[0] ?? null;
+}
+
 function offline(message: string): LivePlayback {
   return {
     status: "offline",

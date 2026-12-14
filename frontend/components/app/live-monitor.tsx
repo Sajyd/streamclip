@@ -24,6 +24,11 @@ type Props = {
   className?: string;
   /** Scope preview to one simultaneous live (plan multi-slot). */
   slot?: number | null;
+  /** Highlights and the gallery link stay on this broadcast. */
+  highlightSessionId?: string | null;
+  /** While true, an on-air session replaces highlightSessionId. */
+  followLive?: boolean;
+  onLiveSession?: (sessionId: string | null) => void;
 };
 
 export function LiveMonitor({
@@ -36,13 +41,20 @@ export function LiveMonitor({
   showList = true,
   className,
   slot = null,
+  highlightSessionId = null,
+  followLive = false,
+  onLiveSession,
 }: Props) {
   const t = useTranslations("liveUi");
   const [playback, setPlayback] = useState(initialPlayback);
   const [highlights, setHighlights] = useState(initialHighlights);
+  const [displaySessionId, setDisplaySessionId] = useState<string | null>(highlightSessionId);
   const [toast, setToast] = useState<Toast | null>(null);
   const knownIds = useRef(new Set(initialHighlights.map((h) => h.id)));
-  const primed = useRef(false);
+  const primed = useRef(true);
+  const hydrated = useRef(false);
+  const seenScope = useRef<string | null | undefined>(undefined);
+  const displayRef = useRef<string | null>(highlightSessionId);
 
   useEffect(() => {
     if (typeof slot === "number" && sessionSlot(initialPlayback.title) !== slot) {
@@ -60,12 +72,28 @@ export function LiveMonitor({
   }, [initialPlayback, slot]);
 
   useEffect(() => {
+    if (hydrated.current) return;
+    hydrated.current = true;
     setHighlights(initialHighlights);
-    if (!primed.current) {
-      knownIds.current = new Set(initialHighlights.map((h) => h.id));
-      primed.current = true;
-    }
+    knownIds.current = new Set(initialHighlights.map((h) => h.id));
+    primed.current = true;
   }, [initialHighlights]);
+
+  useEffect(() => {
+    if (seenScope.current === undefined) {
+      seenScope.current = highlightSessionId;
+      setDisplaySessionId(highlightSessionId);
+      return;
+    }
+    if (seenScope.current === highlightSessionId) return;
+    seenScope.current = highlightSessionId;
+    if (displayRef.current === highlightSessionId) return;
+    displayRef.current = highlightSessionId;
+    setDisplaySessionId(highlightSessionId);
+    knownIds.current = new Set();
+    primed.current = false;
+    setHighlights([]);
+  }, [highlightSessionId]);
 
   useEffect(() => {
     let cancelled = false;
@@ -81,7 +109,16 @@ export function LiveMonitor({
           playbackSnapshot(prev) === playbackSnapshot(next) ? prev : next,
         );
         if (!pollHighlights || playerOnly) return;
-        const list = await fetchLiveHighlights(next.session_id, controller.signal);
+        const onAir =
+          Boolean(next.session_id) &&
+          (slot == null || sessionSlot(next.title) === slot);
+        const scopeId = followLive && onAir ? next.session_id : highlightSessionId;
+        displayRef.current = scopeId;
+        setDisplaySessionId(scopeId);
+        if (followLive && onAir && next.session_id) {
+          onLiveSession?.(next.session_id);
+        }
+        const list = scopeId ? await fetchLiveHighlights(scopeId, controller.signal) : [];
         if (cancelled) return;
         setHighlights((prev) => {
           if (
@@ -97,6 +134,11 @@ export function LiveMonitor({
           }
           return list;
         });
+        if (!primed.current) {
+          for (const item of list) knownIds.current.add(item.id);
+          primed.current = true;
+          return;
+        }
         for (const item of list) {
           if (knownIds.current.has(item.id)) continue;
           knownIds.current.add(item.id);
@@ -124,7 +166,7 @@ export function LiveMonitor({
       window.clearInterval(timer);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [pollHighlights, playerOnly, slot]);
+  }, [pollHighlights, playerOnly, slot, highlightSessionId, followLive, onLiveSession]);
 
   // Prefer media playlist; master (index) also works once rewritten by the proxy.
   const src =
@@ -135,9 +177,9 @@ export function LiveMonitor({
       ? `${hlsBase}/index.m3u8`
       : null;
 
-  const sessionHighlights = playback.session_id
-    ? highlights.filter((h) => h.stream_session_id === playback.session_id)
-    : highlights;
+  const sessionHighlights = displaySessionId
+    ? highlights.filter((h) => h.stream_session_id === displaySessionId)
+    : [];
 
   const friendlyMessage =
     playback.status === "live"
@@ -192,10 +234,10 @@ export function LiveMonitor({
           <CardDescription>{t("previewDesc")}</CardDescription>
         </div>
         <LivePlayer src={src} status={playback.status} message={friendlyMessage} />
-        {playback.session_id ? (
+        {displaySessionId ? (
           <p className="text-xs text-ink-500">
             <a
-              href={`/live/${playback.session_id}`}
+              href={`/live/${displaySessionId}`}
               className="text-brand-300 hover:text-brand-200"
             >
               {t("openLivePage")}
@@ -220,7 +262,7 @@ export function LiveMonitor({
           </div>
           {sessionHighlights.length === 0 ? (
             <p className="mt-4 text-sm text-ink-400">
-              {t("momentsEmpty")}
+              {displaySessionId ? t("momentsEmptyForLive") : t("momentsEmpty")}
             </p>
           ) : (
             <ul className="mt-4 max-h-80 space-y-2 overflow-y-auto">
@@ -244,7 +286,10 @@ export function LiveMonitor({
             </ul>
           )}
           <p className="mt-4 text-xs text-ink-500">
-            <a href="/highlights" className="text-brand-300 hover:text-brand-200">
+            <a
+              href={displaySessionId ? `/highlights?live=${displaySessionId}` : "/highlights"}
+              className="text-brand-300 hover:text-brand-200"
+            >
               {t("openGallery")}
             </a>
           </p>

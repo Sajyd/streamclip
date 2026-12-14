@@ -532,6 +532,11 @@
   "liveUi": {
     "liveSettingsTitle": "Live settings",
     "liveSettingsDesc": "Paste the full live URL (e.g. https://www.twitch.tv/…) — the platform is detected automatically. We pull video from the URL; RTMP remains optional.",
+    "showingLiveLabel": "Displayed live",
+    "noLiveYet": "No broadcast for this live yet",
+    "liveNow": "Live now",
+    "settingsMatchLive": "Settings shown for {live}.",
+    "momentsEmptyForLive": "No moments for this live.",
     "liveSettingsMulti": " Add up to {max} lives with + — each has its own instance.",
     "statusLive": "Your live is in progress.",
     "statusReconnecting": "Reconnecting stream…",
