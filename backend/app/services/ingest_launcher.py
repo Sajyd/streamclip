@@ -369,32 +369,17 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             rewind_url=rewind_url,
             platform=platform,
         )
-        agent = self._packed_agent_source(compact=watch_ready)
-        onbox = self._packed_onbox_source()
-        # Skip rewind catch-up shell when unused — recovers gzip room for STREAM_URL.
+        # Agent + analyzer are fetched at boot (see boot_bundle_gzip). Embedding
+        # them here sits on the wrong side of EC2's 16 KiB gzip user-data cap,
+        # and RunInstances then fails before any highlight can be cut.
         want_rewind = bool(self._safe_http_url(rewind_url)) and watch_ready
         bootstrap = _strip_shell_comments(
             self._bootstrap_script(region, with_rewind=want_rewind)
         )
-        chunks = {
-            "agent.env": env_text,
-            "agent": agent,
-            "onbox": onbox,
-            "bootstrap": bootstrap,
-        }
-        markers = {
-            "agent.env": "E",
-            "agent": "A",
-            "onbox": "O",
-        }
-        for label, body in chunks.items():
-            marker = markers.get(label)
-            if marker and f"\n{marker}\n" in f"\n{body}\n":
-                raise RuntimeError(f"{label} contains the user-data end marker")
-            if not body.endswith("\n"):
-                chunks[label] = body + "\n"
-        # Only embed the Streamlink puller when this spot is a watch launch —
-        # otherwise the gzip payload exceeds the 16 KiB EC2 user-data cap.
+        if not env_text.endswith("\n"):
+            env_text += "\n"
+        if "\nE\n" in f"\n{env_text}\n":
+            raise RuntimeError("agent.env contains the user-data end marker")
         watch_boot = ""
         if watch_ready:
             # Retry Streamlink→local RTMP until the platform is live. Publish
@@ -422,18 +407,33 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "mkdir -p /etc/mediamtx /var/lib/streamclip/segments /var/run/streamclip"
             " /usr/local/bin /etc/streamclip\n"
             "cat > /etc/streamclip/agent.env <<'E'\n"
-            + chunks["agent.env"]
+            + env_text
             + "E\n"
             "chmod 600 /etc/streamclip/agent.env\n"
-            "cat > /usr/local/bin/a.py <<'A'\n"
-            + chunks["agent"]
-            + "A\n"
-            "cat > /usr/local/bin/onbox.py <<'O'\n"
-            + chunks["onbox"]
-            + "O\n"
+            ". /etc/streamclip/agent.env\n"
+            "C=0\n"
+            'if [ "$MODE" = watch ]; then C=1; fi\n'
+            "OK=0\n"
+            "for _i in 1 2 3 4 5 6 7 8 9 10; do\n"
+            '  if curl -fsSL --max-time 40 -H "X-Streamclip-Ingest-Secret: $HOOK" \\\n'
+            '      "${EVENT_URL%/event}/boot-code?compact=$C" -o /tmp/bc.gz; then\n'
+            "    OK=1\n"
+            "    break\n"
+            "  fi\n"
+            "  sleep 4\n"
+            "done\n"
+            '[ "$OK" = 1 ]\n'
+            "rm -f /usr/local/bin/a.py /usr/local/bin/onbox.py\n"
+            "gzip -dc /tmp/bc.gz | awk '"
+            'BEGIN{f=""} /^A$/{f="/usr/local/bin/a.py"; next} '
+            '/^O$/{f="/usr/local/bin/onbox.py"; next} f{print > f}'
+            "'\n"
+            "rm -f /tmp/bc.gz\n"
+            "test -s /usr/local/bin/a.py\n"
+            "test -s /usr/local/bin/onbox.py\n"
             "chmod 700 /usr/local/bin/a.py"
             " /usr/local/bin/onbox.py\n"
-            + chunks["bootstrap"]
+            + bootstrap
             + "dnf install -y awscli python3 python3-pip || true\n"
             "python3 -m pip install --ignore-installed 'boto3>=1.34' || true\n"
             + "command -v ffmpeg>/dev/null||{ F=$(mktemp -d);"
@@ -446,6 +446,25 @@ def _render_html(title: str, payload: dict, *, page: str) -> bytes:
             "systemctl enable --now streamclip-agent || true\n"
             + watch_boot
         )
+
+    def boot_bundle_gzip(self, *, compact: bool) -> bytes:
+        """Agent and on-box analyzer, fetched by the spot after launch.
+
+        EC2 rejects user-data once the gzip exceeds 16 KiB. These sources are
+        the part that overflowed, so they travel over HTTPS instead.
+        """
+        agent = self._packed_agent_source(compact=compact)
+        onbox = self._packed_onbox_source()
+        parts = {"agent": agent, "onbox": onbox}
+        for label, marker in (("agent", "A"), ("onbox", "O")):
+            body = parts[label]
+            if not body.endswith("\n"):
+                body += "\n"
+                parts[label] = body
+            if f"\n{marker}\n" in f"\n{body}\n":
+                raise RuntimeError(f"{label} contains the boot-code marker")
+        raw = ("A\n" + parts["agent"] + "O\n" + parts["onbox"]).encode()
+        return gzip.compress(raw, compresslevel=9, mtime=0)
 
     def _user_data_gzip(
         self,

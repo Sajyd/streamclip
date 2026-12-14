@@ -11,6 +11,23 @@ from botocore.handlers import base64_encode_user_data
 from app.services.ingest_launcher import USER_DATA_GZIP_LIMIT, AwsSpotLauncher
 
 
+def _split_boot_bundle(text: str) -> tuple[str, str]:
+    """Same A/O line markers the spot's awk uses."""
+    agent: list[str] = []
+    onbox: list[str] = []
+    dest: list[str] | None = None
+    for line in text.splitlines(keepends=True):
+        if line == "A\n":
+            dest = agent
+            continue
+        if line == "O\n":
+            dest = onbox
+            continue
+        if dest is not None:
+            dest.append(line)
+    return "".join(agent), "".join(onbox)
+
+
 class _Secret:
     def __init__(self, value: str) -> None:
         self._value = value
@@ -50,6 +67,8 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert blob[:2] == b"\x1f\x8b"
     assert len(blob) <= USER_DATA_GZIP_LIMIT
     assert len(blob) <= 16384
+    # Headroom: the embedded agent used to land a few bytes over this cap.
+    assert len(blob) <= 12000
     # Production shape that overflowed the cap (Twitch login + slot path + VOD).
     tight = launcher._user_data_gzip(
         mode="watch",
@@ -60,6 +79,7 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
         platform="twitch",
     )
     assert len(tight) <= USER_DATA_GZIP_LIMIT
+    assert len(tight) <= 12000
     assert b"REWIND_URL=" in gzip.decompress(tight)
     params = {"UserData": blob}
     base64_encode_user_data(params)
@@ -76,10 +96,14 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "--hls-live-restart" in script
     assert "rtmp://127.0.0.1:1935/$WATCH_PATH" in script
     assert "WATCH_PATH=" in script
-    assert "no echo" in script
-    assert '"x":1' in script and '"y":1' in script
-    start = script.index("SYSTEM_PROMPT")
-    prompt = script[start : script.index("def _log", start)]
+    assert "boot-code?compact=" in script
+    assert "SYSTEM_PROMPT" not in script
+    bundle = gzip.decompress(launcher.boot_bundle_gzip(compact=True)).decode()
+    agent_src, onbox_src = _split_boot_bundle(bundle)
+    assert "no echo" in onbox_src
+    assert '"x":1' in onbox_src and '"y":1' in onbox_src
+    start = onbox_src.index("SYSTEM_PROMPT")
+    prompt = onbox_src[start : onbox_src.index("def _log", start)]
     assert "1400" not in prompt
     assert "payoff" in prompt
     assert "asleep" in prompt
@@ -87,6 +111,8 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "first KO" not in prompt
     assert "last fight" not in prompt
     assert "peak_ms" in prompt
+    compile(agent_src, "a.py", "exec")
+    compile(onbox_src, "onbox.py", "exec")
     assert "publisher_disconnect" in script
     assert "seg_${SAFE}.pid" in script
     assert "AWS_DEFAULT_REGION=eu-north-1" in script
@@ -107,6 +133,40 @@ def test_user_data_is_gzipped_and_never_uploaded() -> None:
     assert "_transcribe_spot" in onbox
     assert "start_transcription_job" in onbox
     assert "def _supervise_loops" in agent
+
+
+def test_user_data_fits_the_live_vercel_watch_shape() -> None:
+    """The shape that failed RunInstances: long API host, random hook, VOD url."""
+    launcher = AwsSpotLauncher.__new__(AwsSpotLauncher)
+
+    class _Settings:
+        s3_bucket = "stream-clip"
+        s3_region = "eu-north-1"
+        ingest_ec2_region = "eu-north-1"
+        ingest_api_auth_url = "https://streamclip-phi.vercel.app/api/v1/ingest/hooks/auth"
+        ingest_api_event_url = "https://streamclip-phi.vercel.app/api/v1/ingest/hooks/event"
+        ingest_hook_secret = _Secret("k7Qx9Lm2pV8nR4wT6yU1aB3cD5eF0gH" * 2)
+        asr_provider = "whisper"
+        asr_api_key = _Secret("")
+        asr_base_url = ""
+        asr_model = "Systran/faster-whisper-large-v3-turbo"
+        bedrock_region = "eu-north-1"
+        bedrock_model = "global.openai.gpt-6-luna"
+
+    launcher._settings = _Settings()
+    for channel in ("xqc", "gotaga", "kamet0", "squeezie"):
+        blob = launcher._user_data_gzip(
+            mode="watch",
+            channel=channel,
+            watch_path=f"live/tygCkrp9SQPs/{channel}",
+            stream_url=f"https://twitch.tv/{channel}",
+            rewind_url="https://www.twitch.tv/videos/2957421219",
+            platform="twitch",
+        )
+        assert len(blob) <= 12000, (channel, len(blob))
+        script = gzip.decompress(blob).decode()
+        assert "REWIND_URL=" in script
+        assert "boot-code?compact=" in script
 
 
 def test_user_data_fits_long_non_twitch_urls() -> None:

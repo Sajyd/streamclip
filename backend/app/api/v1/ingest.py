@@ -1354,6 +1354,20 @@ async def mediamtx_event(
     )
 
 
+@router.get("/ingest/hooks/boot-code")
+def ingest_boot_code(request: Request, ctx: Ctx, compact: int = 0) -> Response:
+    """Agent sources for a spot boot. Kept off EC2 user-data (16 KiB gzip cap)."""
+    _require_hook_secret(request, ctx)
+    from app.services.ingest_launcher import AwsSpotLauncher
+
+    blob = AwsSpotLauncher(ctx.settings).boot_bundle_gzip(compact=bool(compact))
+    return Response(
+        content=blob,
+        media_type="application/gzip",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.get("/ingest/hooks/asr", response_model=AsrSpotOut)
 async def asr_spot_hook(request: Request, ctx: Ctx) -> AsrSpotOut:
     """Start the shared Whisper spot if a live needs it, then return its URL.
