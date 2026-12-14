@@ -27,6 +27,10 @@ log = structlog.get_logger(__name__)
 # base64-encodes it; the encoded form must also stay under 25600 bytes.
 USER_DATA_GZIP_LIMIT = 16384
 
+# Spot pools are per type. When t4g.medium is gone in every AZ, try another
+# Graviton shape (same arm64 AMI) before giving up on the live.
+_SPOT_TYPE_FALLBACKS = ("t4g.large", "m7g.large", "c6g.large")
+
 # Packed into user-data (full prompt stays in ingest_onbox_analyze.py for editing).
 # Keep this tiny — every byte counts against EC2's 16 KiB gzip user-data cap.
 _PACKED_SYSTEM_PROMPT = (
@@ -209,14 +213,24 @@ class AwsSpotLauncher:
     def __init__(self, settings: Settings) -> None:
         self._settings = settings
 
-    def _client(self):  # noqa: ANN202
+    def _client(self, *, max_attempts: int | None = None):  # noqa: ANN202
         from app.aws.session import boto3_session
 
+        extra: dict = {}
+        if max_attempts is not None:
+            from botocore.config import Config
+
+            # Capacity misses are handled by trying the next AZ / type.
+            # The default retry mode burns the 60s function budget first.
+            extra["config"] = Config(
+                retries={"max_attempts": max_attempts, "mode": "standard"}
+            )
         return boto3_session(self._settings).client(
             "ec2",
             region_name=self._settings.ingest_ec2_region
             or self._settings.s3_region
             or "eu-north-1",
+            **extra,
         )
 
     @staticmethod
@@ -758,7 +772,7 @@ systemctl enable --now mediamtx
             raise RuntimeError("Ingest EC2 launcher is not configured")
 
         def _run() -> LaunchResult:
-            client = self._client()
+            client = self._client(max_attempts=1)
             # Pass gzip bytes. botocore base64-encodes UserData itself
             # (handlers.base64_encode_user_data). Encoding here as well makes
             # the API value exceed the 25600-byte encoded limit. Decoded gzip
@@ -858,12 +872,21 @@ systemctl enable --now mediamtx
         ]
         return [primary, *rest]
 
+    @staticmethod
+    def _spot_instance_types(primary: str) -> list[str]:
+        types = [primary or "t4g.medium"]
+        for name in _SPOT_TYPE_FALLBACKS:
+            if name not in types:
+                types.append(name)
+        return types
+
     def _run_instances_with_failover(self, client, kwargs: dict) -> dict:
-        """Spot only, across AZs. No on-demand fallback: a missed spot fails the launch."""
+        """Spot only, across AZs and Graviton types. No on-demand fallback."""
         from botocore.exceptions import ClientError
 
         primary = kwargs["NetworkInterfaces"][0]["SubnetId"]
         subnets = self._candidate_subnets(client, primary)
+        types = self._spot_instance_types(str(kwargs.get("InstanceType") or "t4g.medium"))
         capacity_codes = {
             "InsufficientInstanceCapacity",
             "InsufficientFreeAddressesInSubnet",
@@ -872,38 +895,42 @@ systemctl enable --now mediamtx
             "Unsupported",
         }
         last_error: Exception | None = None
-        for subnet_id in subnets:
-            params = {
-                **kwargs,
-                "NetworkInterfaces": [
-                    {**kwargs["NetworkInterfaces"][0], "SubnetId": subnet_id}
-                ],
-                "InstanceMarketOptions": {
-                    "MarketType": "spot",
-                    "SpotOptions": {"InstanceInterruptionBehavior": "terminate"},
-                },
-            }
-            try:
-                response = client.run_instances(**params)
-            except ClientError as exc:
-                code = exc.response.get("Error", {}).get("Code", "")
-                if code not in capacity_codes:
-                    raise
-                last_error = exc
-                log.warning(
-                    "ingest_spot_capacity_retry",
+        for instance_type in types:
+            for subnet_id in subnets:
+                params = {
+                    **kwargs,
+                    "InstanceType": instance_type,
+                    "NetworkInterfaces": [
+                        {**kwargs["NetworkInterfaces"][0], "SubnetId": subnet_id}
+                    ],
+                    "InstanceMarketOptions": {
+                        "MarketType": "spot",
+                        "SpotOptions": {"InstanceInterruptionBehavior": "terminate"},
+                    },
+                }
+                try:
+                    response = client.run_instances(**params)
+                except ClientError as exc:
+                    code = exc.response.get("Error", {}).get("Code", "")
+                    if code not in capacity_codes:
+                        raise
+                    last_error = exc
+                    log.warning(
+                        "ingest_spot_capacity_retry",
+                        subnet_id=subnet_id,
+                        instance_type=instance_type,
+                        spot=True,
+                        code=code,
+                    )
+                    continue
+                log.info(
+                    "ingest_instance_launched",
                     subnet_id=subnet_id,
+                    instance_type=instance_type,
                     spot=True,
-                    code=code,
+                    instance_id=response["Instances"][0]["InstanceId"],
                 )
-                continue
-            log.info(
-                "ingest_instance_launched",
-                subnet_id=subnet_id,
-                spot=True,
-                instance_id=response["Instances"][0]["InstanceId"],
-            )
-            return response
+                return response
         if last_error is not None:
             raise last_error
         raise RuntimeError("No subnet available for the ingest instance")

@@ -238,7 +238,44 @@ def test_dedicated_launch_stays_on_spot_when_every_zone_is_full() -> None:
         assert exc.response["Error"]["Code"] == "InsufficientInstanceCapacity"
     else:
         raise AssertionError("on-demand fallback launched an instance")
-    assert len(client.calls) == 2
+    assert len(client.calls) == 2 * len(launcher._spot_instance_types("t4g.medium"))
+    assert all(
+        call["InstanceMarketOptions"]["MarketType"] == "spot" for call in client.calls
+    )
+    assert {call["InstanceType"] for call in client.calls} >= {
+        "t4g.medium",
+        "t4g.large",
+        "m7g.large",
+    }
+
+
+def test_spot_uses_another_graviton_type_when_medium_is_full() -> None:
+    launcher = AwsSpotLauncher.__new__(AwsSpotLauncher)
+    launcher._candidate_subnets = lambda _client, _primary: ["subnet-a"]
+
+    class _MediumFull:
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+
+        def run_instances(self, **kwargs):
+            self.calls.append(kwargs)
+            if kwargs["InstanceType"] == "t4g.medium":
+                raise ClientError(
+                    {"Error": {"Code": "InsufficientInstanceCapacity", "Message": "full"}},
+                    "RunInstances",
+                )
+            return {"Instances": [{"InstanceId": "i-fallback"}]}
+
+    client = _MediumFull()
+    response = launcher._run_instances_with_failover(
+        client,
+        {
+            "InstanceType": "t4g.medium",
+            "NetworkInterfaces": [{"DeviceIndex": 0, "SubnetId": "subnet-a"}],
+        },
+    )
+    assert response["Instances"][0]["InstanceId"] == "i-fallback"
+    assert client.calls[-1]["InstanceType"] == "t4g.large"
     assert all(
         call["InstanceMarketOptions"]["MarketType"] == "spot" for call in client.calls
     )
