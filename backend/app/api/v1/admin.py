@@ -8,6 +8,9 @@ from fastapi import APIRouter, Query, Response, status
 from app.api.deps import Admin, Ctx, Meta, Staff
 from app.core.errors import NotFoundError
 from app.schemas.api import (
+    AdminAccountCostList,
+    AdminAccountCostOut,
+    AdminAccountCostSummary,
     AdminAnalyticsOut,
     AdminClipList,
     AdminClipOut,
@@ -26,6 +29,7 @@ from app.schemas.api import (
     Message,
     SuspendRequest,
 )
+from app.services import account_costs
 from app.services import admin as admin_service
 from app.services import playback as playback_service
 
@@ -74,6 +78,32 @@ async def suspend_user(
 async def reactivate_user(user_id: uuid.UUID, admin: Admin, ctx: Ctx, meta: Meta) -> None:
     await admin_service.set_user_suspended(
         ctx, admin, user_id, suspended=False, reason=None, meta=meta
+    )
+
+
+@router.get("/costs", response_model=AdminAccountCostList)
+async def list_account_costs(
+    _staff: Staff,
+    ctx: Ctx,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    cursor: uuid.UUID | None = None,
+    search: Annotated[str | None, Query(max_length=100)] = None,
+) -> AdminAccountCostList:
+    """Per-account infrastructure cost over 30 days, next to actual MRR."""
+    payload = await account_costs.list_account_costs(
+        ctx, limit=limit, cursor=cursor, search=search
+    )
+    return AdminAccountCostList(
+        range_start=payload["range_start"],
+        range_end=payload["range_end"],
+        currency=payload["currency"],
+        pricing_version=payload["pricing_version"],
+        usd_per_eur=payload["usd_per_eur"],
+        vat_rate_percent=payload["vat_rate_percent"],
+        is_estimate=payload["is_estimate"],
+        summary=AdminAccountCostSummary(**payload["summary"]),
+        items=[AdminAccountCostOut(**item) for item in payload["items"]],
+        next_cursor=payload["next_cursor"],
     )
 
 

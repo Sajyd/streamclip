@@ -658,6 +658,58 @@ class AdminSubscriptionList(ApiModel):
     summary: AdminSubscriptionSummary
 
 
+class AdminCostCategoryOut(ApiModel):
+    category: str
+    cost_eur_cents: int
+    cost_usd_cents: int
+
+
+class AdminAccountCostOut(ApiModel):
+    organization_id: uuid.UUID
+    organization_name: str
+    owner_email: str | None
+    plan_code: str | None
+    plan_name: str | None
+    mrr_cents: int
+    mrr_ex_vat_cents: int
+    cost_eur_cents: int
+    cost_usd_cents: int
+    margin_eur_cents: int
+    # cost / ex-VAT MRR in basis points (10_000 = cost equals revenue). Null when MRR is 0.
+    cost_to_mrr_bps: int | None
+    currency: str
+    categories: list[AdminCostCategoryOut]
+
+
+class AdminAccountCostSummary(ApiModel):
+    mrr_cents: int
+    mrr_ex_vat_cents: int
+    attributed_cost_eur_cents: int
+    attributed_cost_usd_cents: int
+    unallocated_cost_eur_cents: int
+    unallocated_cost_usd_cents: int
+    total_cost_eur_cents: int
+    total_cost_usd_cents: int
+    margin_eur_cents: int
+    paying_subscribers: int
+    accounts: int
+    accounts_over_mrr: int
+    unallocated: list[AdminCostCategoryOut]
+
+
+class AdminAccountCostList(ApiModel):
+    range_start: datetime
+    range_end: datetime
+    currency: str
+    pricing_version: str
+    usd_per_eur: str
+    vat_rate_percent: float
+    is_estimate: bool
+    summary: AdminAccountCostSummary
+    items: list[AdminAccountCostOut]
+    next_cursor: uuid.UUID | None
+
+
 class AdminLiveOut(ApiModel):
     id: uuid.UUID
     organization_id: uuid.UUID

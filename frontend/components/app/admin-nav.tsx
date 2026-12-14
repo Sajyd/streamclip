@@ -13,6 +13,7 @@ export function AdminNav() {
     { href: "/admin", label: t("navOverview"), exact: true },
     { href: "/admin/users", label: t("navUsers") },
     { href: "/admin/subscriptions", label: t("navSubscriptions") },
+    { href: "/admin/costs", label: t("navCosts") },
     { href: "/admin/lives", label: t("navLives") },
     { href: "/admin/clips", label: t("navClips") },
     { href: "/admin/exports", label: t("navExports") },

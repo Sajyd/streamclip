@@ -376,6 +376,57 @@ export type AdminSubscriptionList = {
   summary: AdminSubscriptionSummary;
 };
 
+export type AdminCostCategory = {
+  category: string;
+  cost_eur_cents: number;
+  cost_usd_cents: number;
+};
+
+export type AdminAccountCost = {
+  organization_id: string;
+  organization_name: string;
+  owner_email: string | null;
+  plan_code: string | null;
+  plan_name: string | null;
+  mrr_cents: number;
+  mrr_ex_vat_cents: number;
+  cost_eur_cents: number;
+  cost_usd_cents: number;
+  margin_eur_cents: number;
+  cost_to_mrr_bps: number | null;
+  currency: string;
+  categories: AdminCostCategory[];
+};
+
+export type AdminAccountCostSummary = {
+  mrr_cents: number;
+  mrr_ex_vat_cents: number;
+  attributed_cost_eur_cents: number;
+  attributed_cost_usd_cents: number;
+  unallocated_cost_eur_cents: number;
+  unallocated_cost_usd_cents: number;
+  total_cost_eur_cents: number;
+  total_cost_usd_cents: number;
+  margin_eur_cents: number;
+  paying_subscribers: number;
+  accounts: number;
+  accounts_over_mrr: number;
+  unallocated: AdminCostCategory[];
+};
+
+export type AdminAccountCostList = {
+  range_start: string;
+  range_end: string;
+  currency: string;
+  pricing_version: string;
+  usd_per_eur: string;
+  vat_rate_percent: number;
+  is_estimate: boolean;
+  summary: AdminAccountCostSummary;
+  items: AdminAccountCost[];
+  next_cursor: string | null;
+};
+
 export type AdminLive = {
   id: string;
   organization_id: string;
