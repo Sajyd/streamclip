@@ -13,11 +13,14 @@ export function DashboardLives({
   source,
   sessions,
   playback,
+  autoPublish,
   children,
 }: {
   source: IngestSource | null;
   sessions: StreamSession[];
   playback: LivePlayback;
+  /** Connected publish targets for the active live. Null hides the control. */
+  autoPublish?: { available: boolean; connected: string[] } | null;
   /** Grid siblings rendered next to the live player (quota, notifications…). */
   children?: ReactNode;
 }) {
@@ -35,6 +38,7 @@ export function DashboardLives({
             source={source}
             activeSlot={activeSlot}
             onActiveSlotChange={setActiveSlot}
+            autoPublish={autoPublish}
           />
         ) : null}
         {watchEnabled ? <WatchStarter enabled /> : null}

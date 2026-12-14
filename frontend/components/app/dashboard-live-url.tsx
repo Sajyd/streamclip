@@ -4,7 +4,7 @@ import { useTranslations } from "next-intl";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 
-import { saveIngestSourceAction } from "@/app/actions/ingest";
+import { saveIngestSourceAction, saveSlotAutoPublishAction } from "@/app/actions/ingest";
 import { LiveSlotPanel, LiveSlotTabs } from "@/components/app/live-slot-tabs";
 import { buttonClasses } from "@/components/ui/button";
 import { toast } from "@/components/ui/toast";
@@ -34,6 +34,12 @@ function externalHref(url: string): string | null {
   return null;
 }
 
+const PUBLISH_TARGETS = [
+  { id: "youtube", label: "YouTube" },
+  { id: "tiktok", label: "TikTok" },
+  { id: "instagram", label: "Instagram" },
+] as const;
+
 function emptySlot(): IngestSource["slots"][number] {
   return {
     mode: "watch",
@@ -42,6 +48,7 @@ function emptySlot(): IngestSource["slots"][number] {
     stream_url: "",
     channel_error: "",
     chat_error: "",
+    auto_publish: [],
   };
 }
 
@@ -50,10 +57,12 @@ export function DashboardLiveUrl({
   source,
   activeSlot = 0,
   onActiveSlotChange,
+  autoPublish = null,
 }: {
   source: IngestSource;
   activeSlot?: number;
   onActiveSlotChange?: (index: number) => void;
+  autoPublish?: { available: boolean; connected: string[] } | null;
 }) {
   const router = useRouter();
   const t = useTranslations("live");
@@ -78,7 +87,7 @@ export function DashboardLiveUrl({
     setEditing(next.map((slot) => !slotUrl(slot)));
     setActive((current) => Math.min(current, Math.max(0, next.length - 1)));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reset when server slots change
-  }, [source.slots.map((slot) => `${slot.mode}:${slot.platform}:${slotUrl(slot)}`).join("\0"), source.max_slots]);
+  }, [source.slots.map((slot) => `${slot.mode}:${slot.platform}:${slotUrl(slot)}:${(slot.auto_publish ?? []).join(",")}`).join("\0"), source.max_slots]);
 
   useEffect(() => {
     onActiveSlotChange?.(active);
@@ -200,6 +209,7 @@ export function DashboardLiveUrl({
       stream_url: trimmed[slotIndex]!,
       channel_error: "",
       chat_error: "",
+      auto_publish: slots[slotIndex]?.auto_publish ?? [],
     }));
 
     setSaving(true);
@@ -292,6 +302,21 @@ export function DashboardLiveUrl({
                 </span>
               )}
             </div>
+            {autoPublish ? (
+              <LiveAutoPublish
+                slotIndex={index}
+                selected={slot.auto_publish ?? []}
+                available={autoPublish.available}
+                connected={autoPublish.connected}
+                onSaved={(platforms) => {
+                  setSlots((current) =>
+                    current.map((item, slotIndex) =>
+                      slotIndex === index ? { ...item, auto_publish: platforms } : item,
+                    ),
+                  );
+                }}
+              />
+            ) : null}
             <button
               type="button"
               className={buttonClasses({ variant: "secondary", size: "sm" })}
@@ -332,6 +357,21 @@ export function DashboardLiveUrl({
                   "focus:border-brand-400 focus:outline-none",
                 )}
               />
+              {autoPublish ? (
+                <LiveAutoPublish
+                  slotIndex={index}
+                  selected={slot.auto_publish ?? []}
+                  available={autoPublish.available}
+                  connected={autoPublish.connected}
+                  onSaved={(platforms) => {
+                    setSlots((current) =>
+                      current.map((item, slotIndex) =>
+                        slotIndex === index ? { ...item, auto_publish: platforms } : item,
+                      ),
+                    );
+                  }}
+                />
+              ) : null}
               <div className="flex shrink-0 gap-2">
                 {savedUrl ? (
                   <button
@@ -362,6 +402,146 @@ export function DashboardLiveUrl({
           </form>
         )}
       </LiveSlotPanel>
+    </div>
+  );
+}
+
+function LiveAutoPublish({
+  slotIndex,
+  selected,
+  available,
+  connected,
+  onSaved,
+}: {
+  slotIndex: number;
+  selected: string[];
+  available: boolean;
+  connected: string[];
+  onSaved: (platforms: string[]) => void;
+}) {
+  const t = useTranslations("live");
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [open, setOpen] = useState(false);
+  const [picked, setPicked] = useState(selected);
+  const [saving, setSaving] = useState(false);
+  const selectedKey = selected.join(",");
+  useEffect(() => {
+    setPicked(selectedKey ? selectedKey.split(",") : []);
+  }, [selectedKey]);
+  useEffect(() => {
+    if (!open) return;
+    function onPointer(event: MouseEvent) {
+      if (!rootRef.current?.contains(event.target as Node)) setOpen(false);
+    }
+    function onKey(event: KeyboardEvent) {
+      if (event.key === "Escape") setOpen(false);
+    }
+    document.addEventListener("mousedown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+
+  const summary = picked.length
+    ? PUBLISH_TARGETS.filter((item) => picked.includes(item.id))
+        .map((item) => item.label)
+        .join(", ")
+    : t("autoPublishOff");
+
+  async function toggle(id: string) {
+    if (!connected.includes(id) || saving) return;
+    const next = picked.includes(id) ? picked.filter((item) => item !== id) : [...picked, id];
+    const previous = picked;
+    setPicked(next);
+    setSaving(true);
+    try {
+      const result = await saveSlotAutoPublishAction(slotIndex, next);
+      if (result.status === "error") {
+        setPicked(previous);
+        toast(result.message ?? t("liveNotFound"), "error");
+        return;
+      }
+      onSaved(next);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <div ref={rootRef} className="relative shrink-0">
+      <button
+        type="button"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={saving}
+        onClick={() => setOpen((current) => !current)}
+        className={buttonClasses({ variant: "secondary", size: "sm", className: "max-w-56" })}
+      >
+        <span className="truncate">
+          {t("autoPublishMenu")}
+          <span className="text-ink-300"> · {summary}</span>
+        </span>
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label={t("autoPublishMenu")}
+          className="absolute left-0 z-30 mt-2 w-64 rounded-xl border border-white/10 bg-ink-950 p-1.5 shadow-xl sm:left-auto sm:right-0"
+        >
+          {!available ? (
+            <div className="space-y-2 px-2.5 py-2 text-sm text-ink-300">
+              <p>{t("autoPublishPaid")}</p>
+              <a href="/billing" className="inline-block text-brand-300 hover:text-brand-200">
+                {t("autoPublishPlans")}
+              </a>
+            </div>
+          ) : (
+            PUBLISH_TARGETS.map((item) => {
+              const linked = connected.includes(item.id);
+              const checked = picked.includes(item.id);
+              if (!linked) {
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-sm text-ink-400"
+                  >
+                    <span>{item.label}</span>
+                    <a href="/settings" className="text-brand-300 hover:text-brand-200">
+                      {t("autoPublishConnect")}
+                    </a>
+                  </div>
+                );
+              }
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={checked}
+                  disabled={saving}
+                  onClick={() => void toggle(item.id)}
+                  className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-sm text-white hover:bg-white/5"
+                >
+                  <span
+                    className={cx(
+                      "flex size-4 shrink-0 items-center justify-center rounded border text-[10px]",
+                      checked
+                        ? "border-brand-400 bg-brand-500 text-white"
+                        : "border-white/25 text-transparent",
+                    )}
+                    aria-hidden
+                  >
+                    ✓
+                  </span>
+                  {item.label}
+                </button>
+              );
+            })
+          )}
+        </div>
+      ) : null}
     </div>
   );
 }

@@ -316,34 +316,30 @@ async def queue_auto_renders(
 
     if await watermark_required(session, organization_id):
         return
-    from app.models.clips import SocialAccount
-    from app.models.enums import SocialAccountStatus, SocialPlatform
-    from app.services.social import _enable_tiktok_auto
+    from app.models.media import StreamSession
+    from app.services.ingest import session_slot
+    from app.services.ingest_slots import effective_platforms
 
-    tiktok = (
-        await session.execute(
-            select(SocialAccount).where(
-                SocialAccount.organization_id == organization_id,
-                SocialAccount.platform == SocialPlatform.TIKTOK,
-                SocialAccount.status == SocialAccountStatus.CONNECTED,
-            )
-        )
-    ).scalars().first()
-    if tiktok is not None:
-        await _enable_tiktok_auto(session, organization_id)
     settings_row = await session.get(OrganizationSettings, organization_id)
-    auto = {
-        str(item)
-        for item in ((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
-    }
-    if not auto.intersection({"youtube", "tiktok", "instagram"}):
-        return
+    profile = (settings_row.preference_profile if settings_row else None) or {}
     rows = (
         await session.scalars(
             select(HighlightCandidate).where(HighlightCandidate.id.in_(highlight_ids))
         )
     ).all()
+    session_ids = [row.stream_session_id for row in rows if row.stream_session_id]
+    streams: dict[uuid.UUID, StreamSession] = {}
+    if session_ids:
+        found = await session.scalars(
+            select(StreamSession).where(StreamSession.id.in_(session_ids))
+        )
+        streams = {item.id: item for item in found}
     for row in rows:
+        stream = streams.get(row.stream_session_id)
+        slot_index = session_slot(stream) if stream is not None else 0
+        platforms = set(effective_platforms(profile, slot_index))
+        if not platforms.intersection({"youtube", "tiktok", "instagram"}):
+            continue
         if float(row.score) + 1e-9 < AUTO_RENDER_MIN_SCORE:
             log.info(
                 "auto_render_skipped",

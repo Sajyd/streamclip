@@ -6,14 +6,12 @@ import { useTranslations } from "next-intl";
 import {
   connectSocialAction,
   disconnectSocialAction,
-  updateAutoPublishAction,
   type SocialFormState,
 } from "@/app/actions/social";
-import { ButtonLink, buttonClasses } from "@/components/ui/button";
+import { buttonClasses } from "@/components/ui/button";
 import { Badge, Notice } from "@/components/ui/primitives";
 import { useActionToast } from "@/components/ui/toast";
 import { idleState } from "@/lib/form-state";
-import { cx } from "@/lib/format";
 import type { SocialAccountList } from "@/types/api";
 
 const PLATFORMS = [
@@ -32,24 +30,17 @@ export function SocialConnections({
   canManage: boolean;
 }) {
   const t = useTranslations("social");
-  const tc = useTranslations("common");
   const [accounts, setAccounts] = useState(initial.items);
-  const [auto, setAuto] = useState(
-    () => new Set(initial.items.filter((a) => a.auto_publish).map((a) => a.platform)),
-  );
   const [connectState, connectAction, connecting] = useActionState(connectSocialAction, INITIAL);
-  const [autoState, autoAction, savingAuto] = useActionState(updateAutoPublishAction, INITIAL);
   const [disconnectState, disconnectAction, disconnecting] = useActionState(
     disconnectSocialAction,
     INITIAL,
   );
   useActionToast(connectState);
-  useActionToast(autoState);
   useActionToast(disconnectState);
 
   useEffect(() => {
     setAccounts(initial.items);
-    setAuto(new Set(initial.items.filter((a) => a.auto_publish).map((a) => a.platform)));
   }, [initial]);
 
   useEffect(() => {
@@ -60,10 +51,6 @@ export function SocialConnections({
 
   return (
     <div className="space-y-5">
-      <Notice tone="neutral" title={t("autoPublishTitle")}>
-        {t("autoPublishBody")}
-      </Notice>
-
       {!initial.oauth_available ? (
         <Notice tone="warn" title={t("oauthUnavailableTitle")}>
           {t("oauthUnavailableBody")}
@@ -125,58 +112,6 @@ export function SocialConnections({
           );
         })}
       </div>
-
-      {canManage && initial.oauth_available && initial.auto_publish_available ? (
-        <form action={autoAction} className="space-y-3 rounded-2xl border border-white/10 p-4">
-          <p className="text-sm font-medium text-white">{t("autoPublishOn")}</p>
-          <div className="flex flex-wrap gap-3">
-            {PLATFORMS.map((platform) => {
-              const checked = auto.has(platform.id);
-              return (
-                <label
-                  key={platform.id}
-                  className={cx(
-                    "flex cursor-pointer items-center gap-2 rounded-xl border px-3 py-2 text-sm",
-                    checked ? "border-brand-400/50 bg-brand-500/10" : "border-white/10",
-                  )}
-                >
-                  <input
-                    type="checkbox"
-                    name="platforms"
-                    value={platform.id}
-                    checked={checked}
-                    onChange={() => {
-                      setAuto((current) => {
-                        const next = new Set(current);
-                        if (next.has(platform.id)) next.delete(platform.id);
-                        else next.add(platform.id);
-                        return next;
-                      });
-                    }}
-                  />
-                  {platform.label}
-                </label>
-              );
-            })}
-          </div>
-          <button
-            type="submit"
-            disabled={savingAuto}
-            className={buttonClasses({ variant: "secondary" })}
-          >
-            {savingAuto ? t("saving") : tc("save")}
-          </button>
-        </form>
-      ) : null}
-
-      {canManage && initial.oauth_available && !initial.auto_publish_available ? (
-        <Notice tone="neutral" title={t("autoPublishPaidTitle")}>
-          <p>{t("autoPublishPaidBody")}</p>
-          <ButtonLink href="/billing" variant="secondary" size="sm" className="mt-3">
-            {t("autoPublishPaidCta")}
-          </ButtonLink>
-        </Notice>
-      ) : null}
     </div>
   );
 }

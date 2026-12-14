@@ -255,14 +255,14 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
             username = str(tiktok_options.get("creator_username") or "")
             if tiktok_options.get("auto"):
                 creator = await social_upload.query_tiktok_creator(token)
-                if not creator.can_post or not creator.privacy_level_options:
-                    raise social_upload.UploadManualRequired(
-                        creator.block_reason
-                        or "TikTok n'autorise pas la publication automatique pour ce compte."
+                if creator.privacy_level_options and privacy not in creator.privacy_level_options:
+                    privacy = (
+                        "SELF_ONLY"
+                        if "SELF_ONLY" in creator.privacy_level_options
+                        else creator.privacy_level_options[0]
                     )
-                if privacy not in creator.privacy_level_options:
-                    privacy = creator.privacy_level_options[0]
-                username = creator.username or username
+                if creator.username:
+                    username = creator.username
             video_bytes = await ctx.storage.get_object(storage_key)
             tiktok_post = social_upload.TikTokPost(
                 title=title,
@@ -275,7 +275,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                 video_bytes=video_bytes,
                 creator_username=username,
             )
-        elif social_upload.platform_needs_bytes(platform):
+        elif platform.value == "instagram" or social_upload.platform_needs_bytes(platform):
             video_bytes = await ctx.storage.get_object(storage_key)
         else:
             video_url = await ctx.storage.presigned_download_url(storage_key, expires_seconds=3600)
@@ -320,6 +320,15 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
             return
         pub.external_post_id = result.external_post_id[:128]
         pub.external_url = result.external_url[:500]
+        if result.inbox:
+            pub.status = PublicationStatus.MANUAL_REQUIRED
+            pub.last_error = (
+                "TikTok a reçu la vidéo dans votre boîte de réception. "
+                "Ouvrez TikTok pour terminer la publication : l'application "
+                "ne peut pas encore publier directement sur un compte public."
+            )[:1000]
+            await session.flush()
+            return
         pub.last_error = None
         if result.pending:
             pub.status = PublicationStatus.PROCESSING

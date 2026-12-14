@@ -321,9 +321,11 @@
     "liveDetected": "Live détecté — démarrage du suivi.",
     "urlSavedNoLive": "URL enregistrée. Pas de live pour l'instant — détection automatique active.",
     "liveSaved": "Live enregistré.",
-    "autoPublishOn": "Publier automatiquement ce live sur",
-    "autoPublishNeedConnect": "Connectez YouTube, TikTok ou Instagram dans Paramètres pour publier ce live.",
-    "autoPublishPaid": "La publication automatique est incluse dans les forfaits payants."
+    "autoPublishMenu": "Publication auto",
+    "autoPublishOff": "Désactivée",
+    "autoPublishConnect": "Connecter",
+    "autoPublishPaid": "La publication automatique est incluse dans les forfaits payants.",
+    "autoPublishPlans": "Voir les forfaits"
   },
   "highlights": {
     "metaTitle": "Highlights",
@@ -468,7 +470,7 @@
     "streamKeyTitle": "Clé de diffusion",
     "streamKeyDesc": "Le serveur est l'adresse IP de ce live. La clé secrète n'est affichée qu'une fois.",
     "socialTitle": "Réseaux sociaux",
-    "socialDesc": "Connectez YouTube, TikTok et Instagram pour publier automatiquement vos clips.",
+    "socialDesc": "Connectez YouTube, TikTok et Instagram. La publication auto se choisit sur chaque live.",
     "sessionsTitle": "Appareils connectés",
     "sessionsDesc": "Les sessions ouvertes sur votre compte.",
     "thisDevice": "Cet appareil",
@@ -737,13 +739,6 @@
     "tiktokChooseClip": "Clip"
   },
   "social": {
-    "autoPublishTitle": "Publication automatique",
-    "autoPublishBody": "Connectez YouTube, TikTok et Instagram via leurs connexions officielles. Sur un forfait payant, chaque live choisit où part un clip prêt — sans le filigrane du forfait gratuit.",
-    "autoPublishPerLive": "La publication automatique se choisit sur chaque live, depuis le tableau de bord.",
-    "autoPublishPerLiveCta": "Ouvrir le tableau de bord",
-    "autoPublishPaidTitle": "La publication auto est réservée aux forfaits payants",
-    "autoPublishPaidBody": "Les clips du forfait gratuit portent le filigrane STREAMCLIP, ils ne partent donc pas tout seuls. Un forfait payant retire le filigrane et débloque la publication automatique.",
-    "autoPublishPaidCta": "Voir les forfaits",
     "oauthUnavailableTitle": "Connexion sociale indisponible",
     "oauthUnavailableBody": "La publication automatique n'est pas activée sur cette plateforme.",
     "connected": "Connecté",
@@ -753,7 +748,6 @@
     "disconnect": "Déconnecter",
     "redirecting": "Redirection…",
     "connect": "Connecter",
-    "autoPublishOn": "Publier automatiquement sur",
     "saving": "Enregistrement…"
   },
   "ingest": {

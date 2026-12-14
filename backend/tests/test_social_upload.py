@@ -309,3 +309,68 @@ async def test_tiktok_init_403_keeps_the_provider_code(monkeypatch: pytest.Monke
                 video_bytes=b"mp4",
             ),
         )
+
+
+@pytest.mark.asyncio
+async def test_tiktok_unaudited_public_account_uses_inbox(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        if request.url.path.endswith("/video/init/") and "inbox" not in request.url.path:
+            return httpx.Response(
+                403,
+                json={
+                    "error": {
+                        "code": "unaudited_client_can_only_post_to_private_accounts",
+                        "message": "private only",
+                    }
+                },
+            )
+        if request.url.path.endswith("/inbox/video/init/"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "publish_id": "inbox-1",
+                        "upload_url": "https://open-upload.tiktokapis.com/video/?upload_id=2",
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
+        if request.method == "PUT":
+            return httpx.Response(201)
+        return httpx.Response(400, text="unexpected")
+
+    transport = httpx.MockTransport(handler)
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):  # type: ignore[no-untyped-def]
+        kwargs["transport"] = transport
+        return real_client(*args, **kwargs)
+
+    monkeypatch.setattr(social_upload.httpx, "AsyncClient", fake_client)
+    result = await social_upload.upload_clip(
+        _settings(),  # type: ignore[arg-type]
+        platform=SocialPlatform.TIKTOK,
+        access_token="token",
+        refresh_token=None,
+        external_account_id="tt-1",
+        title="Live",
+        description="",
+        tiktok=social_upload.TikTokPost(
+            title="Live",
+            privacy_level="SELF_ONLY",
+            allow_comment=False,
+            allow_duet=False,
+            allow_stitch=False,
+            brand_organic=False,
+            brand_content=False,
+            video_bytes=b"mp4",
+        ),
+    )
+    assert result.inbox is True
+    assert result.external_post_id == "inbox-1"
+    assert any("/inbox/video/init/" in url for url in urls)

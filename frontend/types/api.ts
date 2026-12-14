@@ -576,6 +576,8 @@ export type IngestSlot = {
   stream_url: string;
   channel_error: string;
   chat_error: string;
+  /** Platforms that receive a ready clip from this live. */
+  auto_publish?: string[];
 };
 
 export type IngestSource = {

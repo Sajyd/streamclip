@@ -60,6 +60,26 @@ export async function saveIngestSourceAction(
   return success(`${saved}.`);
 }
 
+/** Arm or clear auto-publish for one live. Does not re-probe the stream URL. */
+export async function saveSlotAutoPublishAction(
+  index: number,
+  platforms: string[],
+): Promise<FormState> {
+  const result = await authorized((token) =>
+    api<IngestSource>(`/ingest/slots/${index}/auto-publish`, {
+      method: "PUT",
+      token,
+      body: { platforms },
+    }),
+  );
+  if (!result.ok) {
+    return failure(result.error);
+  }
+  refresh();
+  const t = await getTranslations("actions");
+  return success(t("autoPublishSaved"));
+}
+
 export async function issueIngestKeyAction(
   _previous: IssueKeyState,
   formData: FormData,

@@ -50,6 +50,7 @@ from app.schemas.api import (
     SegmentAnalysisHookOut,
     SegmentAnalysisHookRequest,
     SegmentGateOut,
+    SlotAutoPublishIn,
     StreamKeyIssueRequest,
     StreamKeyOut,
     StreamSessionList,
@@ -349,13 +350,14 @@ def _plan_max_slots(plan_streams: int) -> int:
 
 
 def _source_out(profile: dict, max_slots: int) -> IngestSourceOut:
-    from app.services.ingest_slots import pad_slots, read_slots
+    from app.services.ingest_slots import pad_slots, parse_auto_publish, read_slots
     from app.services.stream_source import DEFAULT_PLATFORM, PLATFORMS, slot_stream_url
 
     configured = read_slots(profile)
     # Show configured lives only (at least one empty row). Plan ceiling is max_slots.
     count = max(1, min(max_slots, len(configured) or 1))
     rows = pad_slots(configured, count)
+    fallback = parse_auto_publish(profile.get("auto_publish_platforms"))
     return IngestSourceOut(
         slot_count=count,
         max_slots=max_slots,
@@ -371,6 +373,9 @@ def _source_out(profile: dict, max_slots: int) -> IngestSourceOut:
                 stream_url=row.get("stream_url") or slot_stream_url(row),
                 channel_error=row["channel_error"],
                 chat_error=row["chat_error"],
+                auto_publish=parse_auto_publish(row["auto_publish"])
+                if "auto_publish" in row
+                else fallback,
             )
             for row in rows
         ],
@@ -416,6 +421,9 @@ async def update_ingest_source(
                 f"Cette offre autorise entre 1 et {max_slots} live(s).",
                 code="slot_count",
             )
+        from app.services.ingest_slots import carry_auto_publish, format_auto_publish, read_slots
+
+        previous_slots = read_slots(dict(row.preference_profile or {}))
         saved: list[dict[str, str]] = []
         for index, slot in enumerate(incoming):
             label = f"Live {index + 1}"
@@ -438,7 +446,23 @@ async def update_ingest_source(
                 channel_error, chat_error = twitch_channel.probe(normalized["channel"])
                 if channel_error:
                     raise AppError(f"{label} : {channel_error}", code="channel_not_found")
-            saved.append({**normalized, "chat_error": chat_error})
+            entry = {**normalized, "chat_error": chat_error}
+            if slot.auto_publish is not None:
+                entry["auto_publish"] = format_auto_publish(slot.auto_publish)
+            else:
+                # Same number of lives: the tab kept its place, even if the URL changed.
+                # A removed live shifts the rest, so match the channel instead.
+                same_count = len(incoming) == len(previous_slots)
+                carried = (
+                    previous_slots[index].get("auto_publish")
+                    if same_count
+                    and index < len(previous_slots)
+                    and "auto_publish" in previous_slots[index]
+                    else carry_auto_publish(previous_slots, index, normalized)
+                )
+                if carried is not None:
+                    entry["auto_publish"] = str(carried)
+            saved.append(entry)
         # Streamlink watch boots against live/{public_id}; ensure a key exists.
         watch_slots = [item for item in saved if item["mode"] == "watch"]
         if watch_slots:
@@ -453,8 +477,6 @@ async def update_ingest_source(
                     label="Streamlink",
                 )
         previous = dict(row.preference_profile or {})
-        from app.services.ingest_slots import read_slots
-
         previous_watch = [
             (s.get("platform"), s.get("channel"), s.get("stream_url"), s.get("mode"))
             for s in read_slots(previous)
@@ -502,6 +524,56 @@ async def update_ingest_source(
     if kicks:
         ingest_nodes.kick_publishers(ctx.settings, kicks)
     return _source_out({"ingest_slots": saved}, max_slots)
+
+
+@router.put("/ingest/slots/{index}/auto-publish", response_model=IngestSourceOut)
+async def update_slot_auto_publish(
+    index: int, body: SlotAutoPublishIn, principal: CurrentPrincipal, ctx: Ctx
+) -> IngestSourceOut:
+    """Arm YouTube, TikTok, or Instagram for one live only."""
+    from app.services import entitlements
+    from app.services.ingest_slots import format_auto_publish, read_slots
+
+    if not principal.can_manage_organization:
+        raise PermissionDeniedError(
+            "Seul un administrateur de l'espace peut choisir la publication du live.",
+            code="insufficient_role",
+        )
+    if index < 0:
+        raise AppError("Live introuvable.", code="slot_index", status_code=400)
+    async with ctx.db.system_tx() as session:
+        row = await session.get(OrganizationSettings, principal.organization_id)
+        if row is None:
+            raise NotFoundError("Organisation introuvable.", code="organization_not_found")
+        if body.platforms:
+            from app.services.entitlements import watermark_required
+
+            if await watermark_required(session, principal.organization_id):
+                raise AppError(
+                    "La publication automatique est réservée aux forfaits payants, "
+                    "dont les clips n'ont pas de filigrane.",
+                    code="auto_publish_paid_only",
+                    status_code=403,
+                )
+        ent = await entitlements.get_entitlement(session, principal.organization_id)
+        max_slots = _plan_max_slots(ent.plan.max_concurrent_streams)
+        profile = dict(row.preference_profile or {})
+        slots = read_slots(profile)
+        if index >= len(slots):
+            raise AppError("Live introuvable.", code="slot_index", status_code=400)
+        raw = profile.get("ingest_slots")
+        stored: list[dict[str, Any]] = []
+        if isinstance(raw, list):
+            stored = [dict(item) for item in raw if isinstance(item, dict)]
+        if index >= len(stored):
+            stored = [dict(item) for item in slots]
+        current = dict(stored[index])
+        current["auto_publish"] = format_auto_publish(body.platforms)
+        stored[index] = current
+        profile["ingest_slots"] = stored
+        row.preference_profile = profile
+        await session.flush()
+    return _source_out(profile, max_slots)
 
 
 @router.post("/ingest/watch-sync", response_model=WatchSyncOut)

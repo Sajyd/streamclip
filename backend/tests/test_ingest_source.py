@@ -29,6 +29,7 @@ async def test_ingest_source_defaults_to_one_watch_slot(client: httpx.AsyncClien
                 "stream_url": "",
                 "channel_error": "",
                 "chat_error": "",
+                "auto_publish": [],
             }
         ],
     }
@@ -169,3 +170,44 @@ async def _two_slots(client: httpx.AsyncClient) -> None:
     )
     assert refused.status_code == 400
     assert error_code(refused) == "slot_count"
+
+
+async def test_auto_publish_is_per_live(client: httpx.AsyncClient, monkeypatch) -> None:
+    from app.services import entitlements
+
+    async def _paid(_session, _organization_id):  # type: ignore[no-untyped-def]
+        return False
+
+    monkeypatch.setattr(entitlements, "watermark_required", _paid)
+    account = await register(client)
+    saved = await client.put(
+        f"{API}/ingest/source",
+        headers=account.headers,
+        json={"slots": [{"mode": "watch", "platform": "kick", "channel": "nickmercs"}]},
+    )
+    assert saved.status_code == 200, saved.text
+
+    armed = await client.put(
+        f"{API}/ingest/slots/0/auto-publish",
+        headers=account.headers,
+        json={"platforms": ["youtube", "instagram"]},
+    )
+    assert armed.status_code == 200, armed.text
+    assert armed.json()["slots"][0]["auto_publish"] == ["youtube", "instagram"]
+
+    # Saving the URL again must not clear the live's choice.
+    again = await client.put(
+        f"{API}/ingest/source",
+        headers=account.headers,
+        json={"slots": [{"mode": "watch", "platform": "kick", "channel": "https://kick.com/nickmercs"}]},
+    )
+    assert again.status_code == 200, again.text
+    assert again.json()["slots"][0]["auto_publish"] == ["youtube", "instagram"]
+
+    cleared = await client.put(
+        f"{API}/ingest/slots/0/auto-publish",
+        headers=account.headers,
+        json={"platforms": []},
+    )
+    assert cleared.status_code == 200, cleared.text
+    assert cleared.json()["slots"][0]["auto_publish"] == []

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
 
@@ -19,6 +19,7 @@ YOUTUBE_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
 TIKTOK_TOKEN = "https://open.tiktokapis.com/v2/oauth/token/"
 TIKTOK_INIT = "https://open.tiktokapis.com/v2/post/publish/video/init/"
+TIKTOK_INBOX = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TIKTOK_CREATOR = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
 TIKTOK_STATUS = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
 TIKTOK_PRIVACY_LEVELS = (
@@ -27,8 +28,9 @@ TIKTOK_PRIVACY_LEVELS = (
     "FOLLOWER_OF_CREATOR",
     "SELF_ONLY",
 )
-META_TOKEN = "https://graph.facebook.com/v21.0/oauth/access_token"
-META_GRAPH = "https://graph.facebook.com/v21.0"
+META_GRAPH_VERSION = "v27.0"
+META_TOKEN = f"https://graph.facebook.com/{META_GRAPH_VERSION}/oauth/access_token"
+META_GRAPH = f"https://graph.facebook.com/{META_GRAPH_VERSION}"
 
 
 @dataclass(frozen=True)
@@ -42,6 +44,9 @@ class UploadResult:
     display_name: str | None = None
     # TikTok Direct Post stays in processing until status/fetch says PUBLISH_COMPLETE.
     pending: bool = False
+    # Unaudited TikTok apps cannot direct-post to a public account. The file
+    # is delivered to the creator inbox instead, and the user finishes in TikTok.
+    inbox: bool = False
 
 
 # TikTok FILE_UPLOAD: one request up to 64MB; larger files use 10MB chunks and
@@ -281,12 +286,13 @@ async def upload_clip(
                 "Publication TikTok refusée : le formulaire de consentement est requis."
             )
         return await _upload_tiktok(access_token=access_token, post=tiktok)
-    if not video_url:
-        raise UploadTransientError("URL publique manquante pour Instagram.")
+    if not video_bytes and not video_url:
+        raise UploadTransientError("Fichier clip manquant pour Instagram.")
     return await _upload_instagram(
         access_token=access_token,
         ig_user_id=external_account_id,
         caption=_caption(title, description),
+        video_bytes=video_bytes,
         video_url=video_url,
     )
 
@@ -451,6 +457,19 @@ def tiktok_chunk_plan(video_size: int) -> tuple[int, int]:
     if count < 1:
         return video_size, 1
     return TIKTOK_CHUNK, count
+
+
+def tiktok_inbox_payload(video_size: int) -> dict[str, object]:
+    """Inbox upload. Works for an unaudited app posting to a public account."""
+    chunk_size, total = tiktok_chunk_plan(video_size)
+    return {
+        "source_info": {
+            "source": "FILE_UPLOAD",
+            "video_size": video_size,
+            "chunk_size": chunk_size,
+            "total_chunk_count": total,
+        }
+    }
 
 
 def tiktok_init_payload(post: TikTokPost) -> dict[str, object]:
@@ -627,29 +646,80 @@ async def _put_tiktok_file(
         offset = end
 
 
+def _tiktok_rejected(code: str, message: str) -> str:
+    text = _TIKTOK_ERROR_TEXT.get(code) or message or "TikTok a refusé la publication."
+    return f"{text} ({code})"[:1000] if code else text[:1000]
+
+
+async def _tiktok_init(
+    client: httpx.AsyncClient, url: str, access_token: str, body: dict[str, object]
+) -> tuple[str, dict[str, object]]:
+    response = await client.post(
+        url,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+        },
+        json=body,
+    )
+    try:
+        payload = response.json()
+    except Exception:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    code, _message = _tiktok_error_code(payload)
+    if response.status_code >= 400 or (code and code != "ok"):
+        if not code:
+            raise UploadManualRequired(tiktok_failure_message(response))
+        return code, payload
+    return "ok", payload
+
+
 async def _upload_tiktok(*, access_token: str, post: TikTokPost) -> UploadResult:
+    """Direct Post, then a private retry, then the inbox when the app is unaudited.
+
+    TikTok blocks /video/init/ for an unaudited client whose account is public,
+    even when privacy_level is SELF_ONLY. The inbox endpoint still accepts the file.
+    """
+    inbox = False
     async with httpx.AsyncClient(timeout=120) as client:
-        init = await client.post(
-            TIKTOK_INIT,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json; charset=UTF-8",
-            },
-            json=tiktok_init_payload(post),
+        code, payload = await _tiktok_init(
+            client, TIKTOK_INIT, access_token, tiktok_init_payload(post)
         )
-        if init.status_code >= 400:
-            raise UploadManualRequired(tiktok_failure_message(init))
-        payload = init.json()
-        code, message = _tiktok_error_code(payload if isinstance(payload, dict) else {})
-        if code and code != "ok":
-            text = _TIKTOK_ERROR_TEXT.get(code) or message or "TikTok a refusé la publication."
-            raise UploadManualRequired(f"{text} ({code})"[:1000])
-        data = (payload.get("data") or {}) if isinstance(payload, dict) else {}
+        if (
+            code == "unaudited_client_can_only_post_to_private_accounts"
+            and post.privacy_level != "SELF_ONLY"
+        ):
+            post = replace(post, privacy_level="SELF_ONLY")
+            code, payload = await _tiktok_init(
+                client, TIKTOK_INIT, access_token, tiktok_init_payload(post)
+            )
+        if code == "unaudited_client_can_only_post_to_private_accounts":
+            inbox = True
+            log.info("tiktok_direct_post_unaudited", fallback="inbox")
+            code, payload = await _tiktok_init(
+                client, TIKTOK_INBOX, access_token, tiktok_inbox_payload(len(post.video_bytes))
+            )
+        if code != "ok":
+            message = ""
+            error = payload.get("error")
+            if isinstance(error, dict):
+                message = str(error.get("message") or "")
+            raise UploadManualRequired(_tiktok_rejected(code, message))
+        raw_data = payload.get("data")
+        data = raw_data if isinstance(raw_data, dict) else {}
         publish_id = str(data.get("publish_id") or "")
         upload_url = str(data.get("upload_url") or "")
         if not publish_id or not upload_url:
             raise UploadManualRequired("TikTok n'a pas fourni d'URL d'envoi.")
         await _put_tiktok_file(client, upload_url=upload_url, video=post.video_bytes)
+        if inbox:
+            return UploadResult(
+                external_post_id=publish_id,
+                external_url="https://www.tiktok.com/",
+                inbox=True,
+            )
         try:
             status, post_id, reason = await fetch_tiktok_status(access_token, publish_id)
         except UploadTransientError:
@@ -658,9 +728,10 @@ async def _upload_tiktok(*, access_token: str, post: TikTokPost) -> UploadResult
     if status == "FAILED":
         raise UploadManualRequired(reason or "TikTok a refusé la publication.")
     if status == "SEND_TO_USER_INBOX":
-        raise UploadManualRequired(
-            "TikTok a déposé la vidéo dans la boîte de réception. "
-            "Ouvrez TikTok pour terminer la publication."
+        return UploadResult(
+            external_post_id=publish_id,
+            external_url="https://www.tiktok.com/",
+            inbox=True,
         )
     username = post.creator_username.strip().lstrip("@")
     url = (
@@ -675,47 +746,99 @@ async def _upload_tiktok(*, access_token: str, post: TikTokPost) -> UploadResult
     )
 
 
+def _meta_error_text(response: httpx.Response) -> str:
+    try:
+        body = response.json()
+    except Exception:
+        return (response.text or "")[:240]
+    err = body.get("error") if isinstance(body, dict) else None
+    if not isinstance(err, dict):
+        return (response.text or "")[:240]
+    message = str(err.get("message") or "")
+    code = err.get("code")
+    detail = f"{message} ({code})" if code else message
+    return detail[:300] or (response.text or "")[:240]
+
+
 async def _upload_instagram(
     *,
     access_token: str,
     ig_user_id: str,
     caption: str,
-    video_url: str,
+    video_bytes: bytes | None = None,
+    video_url: str | None = None,
 ) -> UploadResult:
-    async with httpx.AsyncClient(timeout=120) as client:
-        create = await client.post(
-            f"{META_GRAPH}/{ig_user_id}/media",
-            data={
-                "media_type": "REELS",
-                "video_url": video_url,
-                "caption": caption[:2200],
-                "share_to_feed": "true",
-                "access_token": access_token,
-            },
-        )
+    """Publish a Reel. Bytes use Meta's resumable upload so Instagram does not fetch S3."""
+    async with httpx.AsyncClient(timeout=180) as client:
+        form: dict[str, str] = {
+            "media_type": "REELS",
+            "caption": caption[:2200],
+            "share_to_feed": "true",
+            "access_token": access_token,
+        }
+        if video_bytes:
+            form["upload_type"] = "resumable"
+        elif video_url:
+            form["video_url"] = video_url
+        else:
+            raise UploadTransientError("Fichier clip manquant pour Instagram.")
+        create = await client.post(f"{META_GRAPH}/{ig_user_id}/media", data=form)
         if create.status_code in (401, 403):
             raise UploadManualRequired(
-                f"Instagram a refusé la création ({create.status_code}). Reconnectez le compte."
+                f"Instagram a refusé la création ({create.status_code}). "
+                f"{_meta_error_text(create)} Reconnectez le compte.".strip()[:1000]
             )
         if create.status_code >= 400:
             raise UploadManualRequired(
                 f"Publication Instagram indisponible ({create.status_code}). "
-                "Vérifiez que le compte est un compte pro lié à une Page."
+                f"{_meta_error_text(create)} "
+                "Vérifiez que le compte est un compte professionnel lié à une Page.".strip()[:1000]
             )
-        creation_id = str(create.json().get("id") or "")
+        created = create.json()
+        creation_id = str(created.get("id") or "")
         if not creation_id:
             raise UploadTransientError("Instagram n'a pas renvoyé de container id.")
+        if video_bytes:
+            uri = str(
+                created.get("uri")
+                or f"https://rupload.facebook.com/ig-api-upload/{META_GRAPH_VERSION}/{creation_id}"
+            )
+            uploaded = await client.post(
+                uri,
+                content=video_bytes,
+                headers={
+                    "Authorization": f"OAuth {access_token}",
+                    "offset": "0",
+                    "file_size": str(len(video_bytes)),
+                    "Content-Type": "application/octet-stream",
+                },
+            )
+            ok = False
+            try:
+                ok = bool(uploaded.json().get("success"))
+            except Exception:
+                ok = False
+            if uploaded.status_code >= 400 or not ok:
+                raise UploadManualRequired(
+                    f"Envoi Instagram échoué ({uploaded.status_code}). "
+                    f"{_meta_error_text(uploaded)}".strip()[:1000]
+                )
         # Poll container until finished (Meta asks callers to wait before publish).
         for _ in range(20):
             status = await client.get(
                 f"{META_GRAPH}/{creation_id}",
                 params={"fields": "status_code", "access_token": access_token},
             )
-            code = str((status.json() if status.status_code < 400 else {}).get("status_code") or "")
+            body = status.json() if status.status_code < 400 else {}
+            code = str(body.get("status_code") or "")
             if code == "FINISHED":
                 break
             if code in {"ERROR", "EXPIRED"}:
-                raise UploadTransientError(f"Container Instagram en erreur ({code}).")
+                raise UploadManualRequired(
+                    f"Container Instagram en erreur ({code}). {_meta_error_text(status)}".strip()[
+                        :1000
+                    ]
+                )
             await _sleep(3)
         else:
             raise UploadTransientError("Container Instagram toujours en traitement.")
@@ -724,13 +847,21 @@ async def _upload_instagram(
             data={"creation_id": creation_id, "access_token": access_token},
         )
         if publish.status_code >= 400:
-            raise UploadTransientError(
-                f"Publication Instagram échouée ({publish.status_code}): {publish.text[:200]}"
+            raise UploadManualRequired(
+                f"Publication Instagram échouée ({publish.status_code}). "
+                f"{_meta_error_text(publish)}".strip()[:1000]
             )
         media_id = str(publish.json().get("id") or creation_id)
+        permalink = await client.get(
+            f"{META_GRAPH}/{media_id}",
+            params={"fields": "permalink", "access_token": access_token},
+        )
+        link = ""
+        if permalink.status_code < 400:
+            link = str(permalink.json().get("permalink") or "")
     return UploadResult(
         external_post_id=media_id,
-        external_url=f"https://www.instagram.com/reel/{quote(media_id)}/",
+        external_url=link or f"https://www.instagram.com/reel/{quote(media_id)}/",
     )
 
 

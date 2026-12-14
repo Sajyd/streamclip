@@ -20,6 +20,7 @@ import {
   getIngestSource,
   getLivePlayback,
   getNotifications,
+  getSocialAccounts,
   requireSession,
 } from "@/lib/dal";
 
@@ -36,7 +37,7 @@ async function Dashboard() {
   const { token, me } = await requireSession(PATH);
   const { user, organization, capabilities } = me;
   const canManage = organization.role === "owner" || organization.role === "admin";
-  const [overview, notifications, ingestSessions, highlightsPage, playback, ingestSource] =
+  const [overview, notifications, ingestSessions, highlightsPage, playback, ingestSource, social] =
     await Promise.all([
       getBillingOverview(token, PATH),
       getNotifications(token, PATH),
@@ -57,6 +58,9 @@ async function Dashboard() {
           }),
       capabilities.ingest_keys && canManage
         ? getIngestSource(token, PATH)
+        : Promise.resolve(null),
+      capabilities.social_oauth && canManage
+        ? getSocialAccounts(token, PATH)
         : Promise.resolve(null),
     ]);
   const highlights = highlightsPage.items;
@@ -108,6 +112,16 @@ async function Dashboard() {
           source={ingestSource}
           sessions={ingestSessions}
           playback={playback}
+          autoPublish={
+            social
+              ? {
+                  available: Boolean(social.auto_publish_available),
+                  connected: social.items
+                    .filter((account) => account.status === "connected")
+                    .map((account) => account.platform),
+                }
+              : null
+          }
         >
           <LiveQuota overview={overview} timeZone={timeZone} />
           <LiveNotifications notifications={notifications} timeZone={timeZone} />

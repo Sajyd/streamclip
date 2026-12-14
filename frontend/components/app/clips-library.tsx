@@ -65,8 +65,8 @@ function statusLabel(status: string, t: (key: string) => string): string {
 
 function publicationTone(status: string): "ok" | "brand" | "danger" | "warn" {
   if (status === "published") return "ok";
-  if (status === "failed" || status === "manual_required" || status === "canceled") return "danger";
-  if (status === "scheduled") return "warn";
+  if (status === "manual_required" || status === "scheduled") return "warn";
+  if (status === "failed" || status === "canceled") return "danger";
   return "brand";
 }
 
@@ -80,9 +80,11 @@ function PublicationPills({ items }: { items: ClipPublication[] }) {
         const text =
           item.status === "published"
             ? t("publishedOn", { platform: label })
-            : item.status === "failed" || item.status === "manual_required"
-              ? t("publishFailed", { platform: label })
-              : t("publishingOn", { platform: label });
+            : item.status === "manual_required"
+              ? t("publishNeedsYou", { platform: label })
+              : item.status === "failed"
+                ? t("publishFailed", { platform: label })
+                : t("publishingOn", { platform: label });
         const pill = <Badge tone={publicationTone(item.status)}>{text}</Badge>;
         return item.external_url && item.status === "published" ? (
           <a key={item.platform} href={item.external_url} target="_blank" rel="noreferrer">

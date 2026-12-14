@@ -912,12 +912,20 @@ class IngestSlotOut(ApiModel):
     stream_url: str = ""
     channel_error: str = ""
     chat_error: str = ""
+    # Platforms that receive a ready clip from this live. Empty means off.
+    auto_publish: list[Literal["youtube", "tiktok", "instagram"]] = []
 
 
 class IngestSlotIn(ApiModel):
     mode: Literal["rtmp", "watch"] = "watch"
     platform: Literal["twitch", "youtube", "kick", "tiktok"] = "twitch"
     channel: Annotated[str, Field(max_length=256)] = ""
+    # Omitted when a URL save should keep the live's current choice.
+    auto_publish: list[Literal["youtube", "tiktok", "instagram"]] | None = None
+
+
+class SlotAutoPublishIn(ApiModel):
+    platforms: list[Literal["youtube", "tiktok", "instagram"]] = []
 
 
 class IngestSourceOut(ApiModel):

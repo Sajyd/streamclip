@@ -320,7 +320,12 @@
     "liveNotFound": "Live not found.",
     "liveDetected": "Live detected — starting tracking.",
     "urlSavedNoLive": "URL saved. No live right now — automatic detection is on.",
-    "liveSaved": "Live saved."
+    "liveSaved": "Live saved.",
+    "autoPublishMenu": "Auto-publish",
+    "autoPublishOff": "Off",
+    "autoPublishConnect": "Connect",
+    "autoPublishPaid": "Auto-publish is included on paid plans.",
+    "autoPublishPlans": "See plans"
   },
   "highlights": {
     "metaTitle": "Highlights",
@@ -465,7 +470,7 @@
     "streamKeyTitle": "Stream key",
     "streamKeyDesc": "The server is this live's IP address. The secret key is shown only once.",
     "socialTitle": "Social networks",
-    "socialDesc": "Connect YouTube, TikTok, and Instagram to auto-publish your clips.",
+    "socialDesc": "Connect YouTube, TikTok, and Instagram. Auto-publish is chosen on each live.",
     "sessionsTitle": "Connected devices",
     "sessionsDesc": "Sessions open on your account.",
     "thisDevice": "This device",
@@ -693,6 +698,7 @@
     "publishedOn": "Published on {platform}",
     "publishingOn": "Publishing on {platform}…",
     "publishFailed": "{platform} failed",
+    "publishNeedsYou": "Finish on {platform}",
     "connectToPublish": "Download it, or connect a network in Settings to publish.",
     "tiktokPost": "Post to TikTok",
     "tiktokClose": "Close TikTok form",
@@ -733,11 +739,6 @@
     "tiktokChooseClip": "Clip"
   },
   "social": {
-    "autoPublishTitle": "Automatic publishing",
-    "autoPublishBody": "Connect YouTube, TikTok, and Instagram via official sign-in. On a paid plan, auto-publish sends a ready clip — without the free-plan watermark — to YouTube and Instagram. TikTok always waits for the publish form.",
-    "autoPublishPaidTitle": "Auto-publish is a paid feature",
-    "autoPublishPaidBody": "Free clips include the STREAMCLIP watermark, so they are not posted automatically. A paid plan removes the watermark and unlocks auto-publish.",
-    "autoPublishPaidCta": "See plans",
     "oauthUnavailableTitle": "Social sign-in unavailable",
     "oauthUnavailableBody": "Automatic publishing is not enabled on this deployment.",
     "connected": "Connected",
@@ -747,7 +748,6 @@
     "disconnect": "Disconnect",
     "redirecting": "Redirecting…",
     "connect": "Connect",
-    "autoPublishOn": "Automatically publish to",
     "saving": "Saving…"
   },
   "ingest": {

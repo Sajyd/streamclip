@@ -39,10 +39,12 @@ YOUTUBE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
 YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
 TIKTOK_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
-META_AUTH = "https://www.facebook.com/v21.0/dialog/oauth"
+META_AUTH = "https://www.facebook.com/v27.0/dialog/oauth"
+# Facebook Login permissions required to publish a Reel. ads_* is included
+# because a Page role granted through Business Manager needs it.
 META_SCOPES = (
-    "instagram_basic,instagram_content_publish,instagram_manage_comments,"
-    "instagram_manage_messages,ads_management,ads_read,pages_show_list"
+    "instagram_basic,instagram_content_publish,pages_show_list,"
+    "pages_read_engagement,ads_management,ads_read"
 )
 
 
@@ -232,11 +234,6 @@ async def list_accounts(
             .order_by(SocialAccount.created_at.desc())
         )
     ).scalars().all()
-    if any(
-        row.platform is SocialPlatform.TIKTOK and row.status is SocialAccountStatus.CONNECTED
-        for row in rows
-    ):
-        await _enable_tiktok_auto(session, organization_id)
     settings_row = await session.get(OrganizationSettings, organization_id)
     auto = set(((settings_row.preference_profile if settings_row else None) or {}).get("auto_publish_platforms") or [])
     return [
@@ -327,28 +324,7 @@ async def upsert_account(
     existing.connected_by_user_id = user_id
     existing.last_error = None
     await session.flush()
-    if platform is SocialPlatform.TIKTOK:
-        await _enable_tiktok_auto(session, organization_id)
     return existing
-
-
-async def _enable_tiktok_auto(session: AsyncSession, organization_id: uuid.UUID) -> None:
-    """Turn TikTok auto-publish on unless the org explicitly switched it off.
-
-    The review recording needs the platform armed without an extra settings step.
-    """
-    row = await session.get(OrganizationSettings, organization_id)
-    if row is None:
-        return
-    profile = dict(row.preference_profile or {})
-    if profile.get("tiktok_auto_declined"):
-        return
-    current = [str(item) for item in (profile.get("auto_publish_platforms") or [])]
-    if SocialPlatform.TIKTOK.value in current:
-        return
-    profile["auto_publish_platforms"] = [*current, SocialPlatform.TIKTOK.value]
-    row.preference_profile = profile
-    await session.flush()
 
 
 def _google_error_reason(response: httpx.Response) -> str:
@@ -864,24 +840,29 @@ async def maybe_queue_auto_publish(
     organization_id: uuid.UUID,
     clip_id: uuid.UUID,
 ) -> list[SocialPublication]:
-    """Queue auto-publish targets when prefs are set; never raises for empty prefs.
+    """Queue the platforms armed on this clip's live. Never raises for an empty choice.
 
-    Every checked platform is included. TikTok is sent as a public post with
-    interactions and commercial disclosure left off; the worker narrows the
-    privacy level to one the account is allowed to use.
+    TikTok is sent as a public post with interactions and commercial disclosure
+    left off. An unaudited app falls back to a private post, then the inbox.
     Free plans are excluded: their clips carry the watermark.
     """
     from app.services.entitlements import watermark_required
 
     if await watermark_required(session, organization_id):
         return []
+    from app.models.media import StreamSession
+    from app.services.ingest import session_slot
+    from app.services.ingest_slots import effective_platforms
+
+    clip = await session.get(Clip, clip_id)
+    slot_index = 0
+    if clip is not None and clip.stream_session_id is not None:
+        stream = await session.get(StreamSession, clip.stream_session_id)
+        if stream is not None:
+            slot_index = session_slot(stream)
     settings_row = await session.get(OrganizationSettings, organization_id)
-    allowed = {item.value for item in SocialPlatform}
-    auto = [
-        p
-        for p in ((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
-        if p in allowed
-    ]
+    profile = (settings_row.preference_profile if settings_row else None) or {}
+    auto = effective_platforms(profile, slot_index)
     if not auto:
         return []
     tiktok_options = None

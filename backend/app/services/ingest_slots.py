@@ -20,6 +20,7 @@ from app.services.stream_source import (
 )
 
 SLOT_CAP = 5
+PUBLISH_PLATFORMS = ("youtube", "tiktok", "instagram")
 
 # Re-export for callers that imported these from here.
 __all__ = [
@@ -39,6 +40,53 @@ def clean_channel(raw: str) -> str:
     return clean_handle(raw).lower()
 
 
+def parse_auto_publish(raw: object) -> list[str]:
+    """Platforms chosen for one live. Unknown names are dropped."""
+    parts = [str(item) for item in raw] if isinstance(raw, list) else str(raw or "").split(",")
+    chosen: list[str] = []
+    for part in parts:
+        item = part.strip()
+        if item in PUBLISH_PLATFORMS and item not in chosen:
+            chosen.append(item)
+    return chosen
+
+
+def format_auto_publish(raw: object) -> str:
+    return ",".join(parse_auto_publish(raw))
+
+
+def effective_platforms(profile: dict[str, Any] | None, slot_index: int) -> list[str]:
+    """Platforms armed for this live. A slot choice wins; otherwise the org default."""
+    data = profile or {}
+    slots = read_slots(data)
+    if 0 <= slot_index < len(slots) and "auto_publish" in slots[slot_index]:
+        return parse_auto_publish(slots[slot_index].get("auto_publish"))
+    return parse_auto_publish(data.get("auto_publish_platforms"))
+
+
+def carry_auto_publish(
+    previous: list[dict[str, str]], index: int, normalized: dict[str, str]
+) -> str | None:
+    """Keep a live's publish choice when its URL is saved again."""
+
+    def ident(slot: dict[str, str]) -> tuple[str, str, str]:
+        return (slot.get("mode", ""), slot.get("platform", ""), slot.get("channel", ""))
+
+    target = ident(normalized)
+    matches = [slot for slot in previous if ident(slot) == target and "auto_publish" in slot]
+    if len(matches) == 1:
+        return str(matches[0]["auto_publish"])
+    if (
+        0 <= index < len(previous)
+        and ident(previous[index]) == target
+        and "auto_publish" in previous[index]
+    ):
+        return str(previous[index]["auto_publish"])
+    if matches:
+        return str(matches[0]["auto_publish"])
+    return None
+
+
 def read_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
     """Saved slots, or the older single channel if that is all we have."""
     data = profile or {}
@@ -48,36 +96,33 @@ def read_slots(profile: dict[str, Any] | None) -> list[dict[str, str]]:
         for item in raw[:SLOT_CAP]:
             if not isinstance(item, dict):
                 continue
-            mode = item.get("mode") if item.get("mode") in ("rtmp", "watch") else "watch"
-            platform = (
-                item.get("platform")
-                if item.get("platform") in PLATFORMS
-                else DEFAULT_PLATFORM
-            )
+            raw_mode = item.get("mode")
+            mode = raw_mode if raw_mode in ("rtmp", "watch") else "watch"
+            raw_platform = item.get("platform")
+            platform = raw_platform if raw_platform in PLATFORMS else DEFAULT_PLATFORM
             channel = str(item.get("channel") or "")
             stream_url = str(item.get("stream_url") or "") or slot_stream_url(
                 {"platform": platform, "channel": channel}
             )
-            slots.append(
-                {
-                    "mode": mode,
-                    "platform": platform,
-                    "channel": channel,
-                    "stream_url": stream_url,
-                    "channel_error": str(item.get("channel_error") or ""),
-                    "chat_error": str(item.get("chat_error") or ""),
-                }
-            )
+            saved: dict[str, str] = {
+                "mode": str(mode),
+                "platform": str(platform),
+                "channel": channel,
+                "stream_url": stream_url,
+                "channel_error": str(item.get("channel_error") or ""),
+                "chat_error": str(item.get("chat_error") or ""),
+            }
+            if "auto_publish" in item:
+                saved["auto_publish"] = format_auto_publish(item.get("auto_publish"))
+            slots.append(saved)
     if slots:
         return slots
     legacy = str(data.get("twitch_channel") or "")
     if legacy or data.get("ingest_mode") in ("rtmp", "watch"):
-        mode = data.get("ingest_mode") if data.get("ingest_mode") in ("rtmp", "watch") else "watch"
-        platform = (
-            data.get("ingest_platform")
-            if data.get("ingest_platform") in PLATFORMS
-            else DEFAULT_PLATFORM
-        )
+        raw_mode = data.get("ingest_mode")
+        mode = str(raw_mode) if raw_mode in ("rtmp", "watch") else "watch"
+        raw_platform = data.get("ingest_platform")
+        platform = str(raw_platform) if raw_platform in PLATFORMS else DEFAULT_PLATFORM
         return [
             {
                 "mode": mode,
