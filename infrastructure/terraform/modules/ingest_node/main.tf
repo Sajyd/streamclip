@@ -514,6 +514,11 @@ resource "aws_instance" "ingest" {
   associate_public_ip_address = true
   user_data                   = local.userdata
   user_data_replace_on_change = true
+  # T instances launch unlimited by default. Standard throttles after the
+  # credit balance instead of billing surplus CPU, which can exceed a larger spot.
+  credit_specification {
+    cpu_credits = "standard"
+  }
 
   dynamic "instance_market_options" {
     for_each = var.use_spot ? [1] : []

@@ -880,6 +880,17 @@ systemctl enable --now mediamtx
                 types.append(name)
         return types
 
+    @staticmethod
+    def _cpu_credits(instance_type: str) -> dict[str, str] | None:
+        """T instances default to unlimited, which can cost more than a larger spot.
+
+        Standard spends banked credits and then throttles instead of billing surplus.
+        """
+        family = (instance_type or "").split(".", 1)[0]
+        if family in {"t2", "t3", "t3a", "t4g"}:
+            return {"CpuCredits": "standard"}
+        return None
+
     def _run_instances_with_failover(self, client, kwargs: dict) -> dict:
         """Spot only, across AZs and Graviton types. No on-demand fallback."""
         from botocore.exceptions import ClientError
@@ -908,6 +919,11 @@ systemctl enable --now mediamtx
                         "SpotOptions": {"InstanceInterruptionBehavior": "terminate"},
                     },
                 }
+                credits = self._cpu_credits(instance_type)
+                if credits is not None:
+                    params["CreditSpecification"] = credits
+                else:
+                    params.pop("CreditSpecification", None)
                 try:
                     response = client.run_instances(**params)
                 except ClientError as exc:

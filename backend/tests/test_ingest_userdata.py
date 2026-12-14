@@ -247,6 +247,12 @@ def test_dedicated_launch_stays_on_spot_when_every_zone_is_full() -> None:
         "t4g.large",
         "m7g.large",
     }
+    for call in client.calls:
+        family = call["InstanceType"].split(".", 1)[0]
+        if family in {"t2", "t3", "t3a", "t4g"}:
+            assert call["CreditSpecification"] == {"CpuCredits": "standard"}
+        else:
+            assert "CreditSpecification" not in call
 
 
 def test_spot_uses_another_graviton_type_when_medium_is_full() -> None:
@@ -276,6 +282,7 @@ def test_spot_uses_another_graviton_type_when_medium_is_full() -> None:
     )
     assert response["Instances"][0]["InstanceId"] == "i-fallback"
     assert client.calls[-1]["InstanceType"] == "t4g.large"
+    assert client.calls[-1]["CreditSpecification"] == {"CpuCredits": "standard"}
     assert all(
         call["InstanceMarketOptions"]["MarketType"] == "spot" for call in client.calls
     )
