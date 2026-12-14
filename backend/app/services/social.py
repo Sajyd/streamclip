@@ -40,12 +40,9 @@ YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
 YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
 TIKTOK_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
 META_AUTH = "https://www.facebook.com/v27.0/dialog/oauth"
-# Facebook Login permissions required to publish a Reel. ads_* is included
-# because a Page role granted through Business Manager needs it.
-META_SCOPES = (
-    "instagram_basic,instagram_content_publish,pages_show_list,"
-    "pages_read_engagement,ads_management,ads_read"
-)
+# Facebook Login rejects pages_show_list, pages_read_engagement,
+# ads_management, and ads_read for this app. Instagram publish uses these two.
+META_SCOPES = "instagram_basic,instagram_content_publish"
 
 
 @dataclass(frozen=True)
