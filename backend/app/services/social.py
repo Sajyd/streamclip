@@ -39,10 +39,9 @@ YOUTUBE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
 YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
 YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
 TIKTOK_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
-META_AUTH = "https://www.facebook.com/v27.0/dialog/oauth"
-# Facebook Login rejects pages_show_list, pages_read_engagement,
-# ads_management, and ads_read for this app. Instagram publish uses these two.
-META_SCOPES = "instagram_basic,instagram_content_publish"
+INSTAGRAM_AUTH = "https://www.instagram.com/oauth/authorize"
+# Instagram API with Instagram Login. Facebook Login is hidden on this dialog.
+INSTAGRAM_SCOPES = "instagram_business_basic,instagram_business_content_publish"
 
 
 @dataclass(frozen=True)
@@ -208,13 +207,14 @@ def build_authorize_url(settings: Settings, platform: SocialPlatform, state: str
             )
         )
     return (
-        f"{META_AUTH}?"
+        f"{INSTAGRAM_AUTH}?"
         + urlencode(
             {
                 "client_id": client_id,
                 "redirect_uri": cb,
                 "response_type": "code",
-                "scope": META_SCOPES,
+                "scope": INSTAGRAM_SCOPES,
+                "enable_fb_login": "false",
                 "state": state,
             }
         )
@@ -450,10 +450,10 @@ async def complete_oauth(
             )
             scopes = ["user.info.basic", "video.publish", "video.upload"]
         else:
-            exchanged = await social_upload.exchange_meta_code(
+            exchanged = await social_upload.exchange_instagram_code(
                 settings, code=code, redirect_uri=cb
             )
-            scopes = META_SCOPES.split(",")
+            scopes = INSTAGRAM_SCOPES.split(",")
     except social_upload.UploadManualRequired as exc:
         raise AppError(exc.message, code="oauth_exchange_failed", status_code=400) from exc
 

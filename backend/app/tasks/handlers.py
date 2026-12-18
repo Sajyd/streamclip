@@ -207,9 +207,11 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
 
         token = None
         refresh = None
+        token_expires_at = None
         if account is not None and account.status is SocialAccountStatus.CONNECTED:
             token = social_service.unseal_token(ctx.settings, account.access_token_encrypted)
             refresh = social_service.unseal_token(ctx.settings, account.refresh_token_encrypted)
+            token_expires_at = account.token_expires_at
 
         if not token or token == "dev-token":
             pub.status = PublicationStatus.MANUAL_REQUIRED
@@ -245,7 +247,42 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
     video_bytes = None
     video_url = None
     tiktok_post = None
+
+    async def _keep_tokens(
+        access: str, rotated: str | None, expires: datetime | None
+    ) -> None:
+        nonlocal token, refresh
+        token = access
+        if rotated:
+            refresh = rotated
+        if account_id is None:
+            return
+        async with ctx.db.system_tx() as session:
+            acc = await session.get(SocialAccount, account_id)
+            if acc is None:
+                return
+            acc.access_token_encrypted = social_service.seal_token(ctx.settings, token)
+            if refresh:
+                acc.refresh_token_encrypted = social_service.seal_token(ctx.settings, refresh)
+            if expires is not None:
+                acc.token_expires_at = expires
+            await session.flush()
+
     try:
+        if social_upload.tiktok_token_expired(token_expires_at):
+            if platform.value == "tiktok" and refresh:
+                access, rotated, expires = await social_upload.refresh_tiktok_token(
+                    ctx.settings, refresh_token=refresh
+                )
+                await _keep_tokens(access, rotated, expires)
+            elif platform.value == "youtube" and refresh:
+                access, rotated, expires = await social_upload.refresh_youtube_token(
+                    ctx.settings, refresh_token=refresh
+                )
+                await _keep_tokens(access, rotated, expires)
+            elif platform.value == "instagram":
+                access, rotated, expires = await social_upload.refresh_instagram_token(token)
+                await _keep_tokens(access, rotated, expires)
         if platform.value == "tiktok":
             privacy = str(tiktok_options.get("privacy_level") or "")
             if not privacy or not tiktok_options.get("consented"):
@@ -283,7 +320,7 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
             ctx.settings,
             platform=platform,
             access_token=token,
-            refresh_token=refresh,
+            refresh_token=None,
             external_account_id=external_account_id,
             title=title,
             description=description,
@@ -353,6 +390,10 @@ async def publish_social_clip(ctx: AppContext, task: ClaimedTask) -> None:
                 if result.access_token:
                     acc.access_token_encrypted = social_service.seal_token(
                         ctx.settings, result.access_token
+                    )
+                if result.refresh_token:
+                    acc.refresh_token_encrypted = social_service.seal_token(
+                        ctx.settings, result.refresh_token
                     )
                 if result.token_expires_at:
                     acc.token_expires_at = result.token_expires_at

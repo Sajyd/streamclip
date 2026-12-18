@@ -29,8 +29,10 @@ TIKTOK_PRIVACY_LEVELS = (
     "SELF_ONLY",
 )
 META_GRAPH_VERSION = "v27.0"
-META_TOKEN = f"https://graph.facebook.com/{META_GRAPH_VERSION}/oauth/access_token"
-META_GRAPH = f"https://graph.facebook.com/{META_GRAPH_VERSION}"
+INSTAGRAM_TOKEN = "https://api.instagram.com/oauth/access_token"
+INSTAGRAM_LONG_LIVED = "https://graph.instagram.com/access_token"
+INSTAGRAM_REFRESH = "https://graph.instagram.com/refresh_access_token"
+INSTAGRAM_GRAPH = f"https://graph.instagram.com/{META_GRAPH_VERSION}"
 
 
 @dataclass(frozen=True)
@@ -100,7 +102,8 @@ async def refresh_youtube_token(
     settings: Settings,
     *,
     refresh_token: str,
-) -> tuple[str, datetime | None]:
+) -> tuple[str, str | None, datetime | None]:
+    """Return the new access token, a rotated refresh token when Google sends one, and expiry."""
     creds = _google_creds(settings)
     if creds is None:
         raise UploadManualRequired("Identifiants Google OAuth manquants.")
@@ -121,7 +124,8 @@ async def refresh_youtube_token(
             )
         data = res.json()
     expires = datetime.now(UTC) + timedelta(seconds=int(data.get("expires_in") or 3600))
-    return str(data["access_token"]), expires
+    rotated = str(data.get("refresh_token") or "") or None
+    return str(data["access_token"]), rotated, expires
 
 
 async def exchange_tiktok_code(
@@ -171,80 +175,150 @@ async def exchange_tiktok_code(
     )
 
 
-async def exchange_meta_code(
+def _instagram_code(code: str) -> str:
+    """Drop the `#_` fragment Instagram appends to the redirect."""
+    cleaned = code.strip()
+    if cleaned.endswith("#_"):
+        cleaned = cleaned[:-2]
+    return cleaned.split("#", 1)[0].strip()
+
+
+def _instagram_token_body(payload: object) -> dict[str, object]:
+    if not isinstance(payload, dict):
+        return {}
+    data = payload.get("data")
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        return data[0]
+    if isinstance(data, dict) and data.get("access_token"):
+        return data
+    return payload
+
+
+async def exchange_instagram_code(
     settings: Settings, *, code: str, redirect_uri: str
 ) -> UploadResult:
+    """Instagram Login: short-lived user token, then a 60-day token for Reels."""
     creds = _meta_creds(settings)
     if creds is None:
-        raise UploadManualRequired("Identifiants Meta OAuth manquants.")
+        raise UploadManualRequired("Identifiants Instagram OAuth manquants.")
     app_id, app_secret = creds
     async with httpx.AsyncClient(timeout=30) as client:
-        short = await client.get(
-            META_TOKEN,
-            params={
+        short = await client.post(
+            INSTAGRAM_TOKEN,
+            data={
                 "client_id": app_id,
                 "client_secret": app_secret,
+                "grant_type": "authorization_code",
                 "redirect_uri": redirect_uri,
-                "code": code,
+                "code": _instagram_code(code),
             },
         )
         if short.status_code >= 400:
-            raise UploadManualRequired(f"Échange Meta échoué ({short.status_code}).")
-        short_token = str(short.json().get("access_token") or "")
+            raise UploadManualRequired(f"Échange Instagram échoué ({short.status_code}).")
+        short_body = _instagram_token_body(short.json())
+        short_token = str(short_body.get("access_token") or "")
+        ig_user_id = str(short_body.get("user_id") or "")
+        if not short_token:
+            raise UploadManualRequired("Instagram n'a pas renvoyé de jeton d'accès.")
         long = await client.get(
-            META_TOKEN,
+            INSTAGRAM_LONG_LIVED,
             params={
-                "grant_type": "fb_exchange_token",
-                "client_id": app_id,
+                "grant_type": "ig_exchange_token",
                 "client_secret": app_secret,
-                "fb_exchange_token": short_token,
+                "access_token": short_token,
             },
         )
-        token = (
-            str(long.json().get("access_token") or short_token)
-            if long.status_code < 400
-            else short_token
-        )
-        expires_in = int((long.json() if long.status_code < 400 else {}).get("expires_in") or 5184000)
-        me = await client.get(
-            f"{META_GRAPH}/me/accounts",
-            params={"fields": "id,name,access_token,instagram_business_account", "access_token": token},
-        )
-        if me.status_code >= 400:
+        if long.status_code >= 400:
             raise UploadManualRequired(
-                "Impossible de lister les pages Meta. Vérifiez les permissions Instagram."
+                f"Jeton Instagram long terme refusé ({long.status_code})."
             )
-        pages = me.json().get("data") or []
-        ig_id = None
-        page_token = token
-        display = "Instagram"
-        for page in pages:
-            ig = page.get("instagram_business_account") or {}
-            if ig.get("id"):
-                ig_id = str(ig["id"])
-                page_token = str(page.get("access_token") or token)
-                display = str(page.get("name") or display)
-                break
-        if not ig_id:
-            raise UploadManualRequired(
-                "Aucun compte Instagram professionnel lié à une Page Facebook."
-            )
+        long_body = long.json()
+        token = str(long_body.get("access_token") or "")
+        if not token:
+            raise UploadManualRequired("Instagram n'a pas renvoyé de jeton long terme.")
+        expires_in = int(long_body.get("expires_in") or 5184000)
         profile = await client.get(
-            f"{META_GRAPH}/{ig_id}",
-            params={"fields": "username,name", "access_token": page_token},
+            f"{INSTAGRAM_GRAPH}/me",
+            params={"fields": "user_id,username,name", "access_token": token},
         )
+        display = "Instagram"
         if profile.status_code < 400:
             body = profile.json()
+            ig_user_id = str(body.get("user_id") or ig_user_id)
             display = str(body.get("username") or body.get("name") or display)
+        if not ig_user_id:
+            raise UploadManualRequired("Instagram n'a pas renvoyé d'identifiant de compte.")
     return UploadResult(
         external_post_id="",
         external_url="",
-        access_token=page_token,
-        refresh_token=None,
+        access_token=token,
+        refresh_token=str(long_body.get("refresh_token") or "") or None,
         token_expires_at=datetime.now(UTC) + timedelta(seconds=expires_in),
-        external_account_id=ig_id,
+        external_account_id=ig_user_id,
         display_name=display,
     )
+
+
+def tiktok_token_expired(expires_at: datetime | None, *, now: datetime | None = None) -> bool:
+    """True when the access token is missing an expiry or is about to lapse."""
+    if expires_at is None:
+        return True
+    current = now or datetime.now(UTC)
+    expiry = expires_at if expires_at.tzinfo is not None else expires_at.replace(tzinfo=UTC)
+    return expiry <= current + timedelta(minutes=2)
+
+
+async def refresh_tiktok_token(
+    settings: Settings, *, refresh_token: str
+) -> tuple[str, str, datetime]:
+    """Exchange a refresh token. TikTok rotates it: the previous one is then dead."""
+    creds = _tiktok_creds(settings)
+    if creds is None:
+        raise UploadManualRequired("Identifiants TikTok OAuth manquants.")
+    client_key, client_secret = creds
+    async with httpx.AsyncClient(timeout=30) as client:
+        res = await client.post(
+            TIKTOK_TOKEN,
+            data={
+                "client_key": client_key,
+                "client_secret": client_secret,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+        )
+    try:
+        data = res.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    access = str(data.get("access_token") or "")
+    rotated = str(data.get("refresh_token") or "")
+    if res.status_code >= 400 or not access or not rotated:
+        raise UploadManualRequired("Jeton TikTok expiré. Reconnectez le compte.")
+    expires = datetime.now(UTC) + timedelta(seconds=int(data.get("expires_in") or 7200))
+    return access, rotated, expires
+
+
+async def refresh_instagram_token(access_token: str) -> tuple[str, str | None, datetime]:
+    """Refresh a long-lived Instagram user token. The new access token replaces the old one."""
+    async with httpx.AsyncClient(timeout=30) as client:
+        res = await client.get(
+            INSTAGRAM_REFRESH,
+            params={"grant_type": "ig_refresh_token", "access_token": access_token},
+        )
+    try:
+        data = res.json()
+    except Exception:
+        data = {}
+    if not isinstance(data, dict):
+        data = {}
+    access = str(data.get("access_token") or "")
+    if res.status_code >= 400 or not access:
+        raise UploadManualRequired("Jeton Instagram expiré. Reconnectez le compte.")
+    rotated = str(data.get("refresh_token") or "") or None
+    expires = datetime.now(UTC) + timedelta(seconds=int(data.get("expires_in") or 5184000))
+    return access, rotated, expires
 
 
 async def upload_clip(
@@ -263,16 +337,20 @@ async def upload_clip(
     if platform is SocialPlatform.YOUTUBE:
         token = access_token
         expires: datetime | None = None
+        rotated: str | None = None
         if refresh_token:
             try:
-                token, expires = await refresh_youtube_token(settings, refresh_token=refresh_token)
+                token, rotated, expires = await refresh_youtube_token(
+                    settings, refresh_token=refresh_token
+                )
             except UploadManualRequired:
                 token = access_token
+                rotated = None
         if not video_bytes:
             raise UploadTransientError("Fichier clip manquant pour YouTube.")
         # OAuth alone. An API key from another Google project makes videos.insert
         # return 400 ("API Key and the authentication credential are from different projects").
-        return await _upload_youtube(
+        result = await _upload_youtube(
             access_token=token,
             title=title,
             description=description,
@@ -280,20 +358,58 @@ async def upload_clip(
             token_expires_at=expires,
             refreshed_access=token if token != access_token else None,
         )
+        if rotated is None:
+            return result
+        return replace(
+            result,
+            access_token=token,
+            refresh_token=rotated,
+            token_expires_at=expires,
+        )
     if platform is SocialPlatform.TIKTOK:
         if tiktok is None or not tiktok.video_bytes:
             raise UploadManualRequired(
                 "Publication TikTok refusée : le formulaire de consentement est requis."
             )
-        return await _upload_tiktok(access_token=access_token, post=tiktok)
+        token = access_token
+        rotated: str | None = None
+        refreshed_at: datetime | None = None
+        if refresh_token:
+            # Caller that still holds the previous refresh token. TikTok invalidates
+            # it on this call, so the result carries the replacement for storage.
+            token, rotated, refreshed_at = await refresh_tiktok_token(
+                settings, refresh_token=refresh_token
+            )
+        result = await _upload_tiktok(access_token=token, post=tiktok)
+        if rotated is None:
+            return result
+        return replace(
+            result,
+            access_token=token,
+            refresh_token=rotated,
+            token_expires_at=refreshed_at,
+        )
     if not video_bytes and not video_url:
         raise UploadTransientError("Fichier clip manquant pour Instagram.")
-    return await _upload_instagram(
-        access_token=access_token,
+    token = access_token
+    ig_rotated: str | None = None
+    ig_expires: datetime | None = None
+    if refresh_token:
+        token, ig_rotated, ig_expires = await refresh_instagram_token(access_token)
+    result = await _upload_instagram(
+        access_token=token,
         ig_user_id=external_account_id,
         caption=_caption(title, description),
         video_bytes=video_bytes,
         video_url=video_url,
+    )
+    if token == access_token and ig_rotated is None:
+        return result
+    return replace(
+        result,
+        access_token=token,
+        refresh_token=ig_rotated,
+        token_expires_at=ig_expires,
     )
 
 
@@ -768,7 +884,7 @@ async def _upload_instagram(
     video_bytes: bytes | None = None,
     video_url: str | None = None,
 ) -> UploadResult:
-    """Publish a Reel. Bytes use Meta's resumable upload so Instagram does not fetch S3."""
+    """Publish a Reel on graph.instagram.com. Bytes upload so Instagram does not fetch S3."""
     async with httpx.AsyncClient(timeout=180) as client:
         form: dict[str, str] = {
             "media_type": "REELS",
@@ -782,7 +898,7 @@ async def _upload_instagram(
             form["video_url"] = video_url
         else:
             raise UploadTransientError("Fichier clip manquant pour Instagram.")
-        create = await client.post(f"{META_GRAPH}/{ig_user_id}/media", data=form)
+        create = await client.post(f"{INSTAGRAM_GRAPH}/{ig_user_id}/media", data=form)
         if create.status_code in (401, 403):
             raise UploadManualRequired(
                 f"Instagram a refusé la création ({create.status_code}). "
@@ -792,7 +908,7 @@ async def _upload_instagram(
             raise UploadManualRequired(
                 f"Publication Instagram indisponible ({create.status_code}). "
                 f"{_meta_error_text(create)} "
-                "Vérifiez que le compte est un compte professionnel lié à une Page.".strip()[:1000]
+                "Vérifiez que le compte Instagram est un compte professionnel.".strip()[:1000]
             )
         created = create.json()
         creation_id = str(created.get("id") or "")
@@ -826,7 +942,7 @@ async def _upload_instagram(
         # Poll container until finished (Meta asks callers to wait before publish).
         for _ in range(20):
             status = await client.get(
-                f"{META_GRAPH}/{creation_id}",
+                f"{INSTAGRAM_GRAPH}/{creation_id}",
                 params={"fields": "status_code", "access_token": access_token},
             )
             body = status.json() if status.status_code < 400 else {}
@@ -843,7 +959,7 @@ async def _upload_instagram(
         else:
             raise UploadTransientError("Container Instagram toujours en traitement.")
         publish = await client.post(
-            f"{META_GRAPH}/{ig_user_id}/media_publish",
+            f"{INSTAGRAM_GRAPH}/{ig_user_id}/media_publish",
             data={"creation_id": creation_id, "access_token": access_token},
         )
         if publish.status_code >= 400:
@@ -853,7 +969,7 @@ async def _upload_instagram(
             )
         media_id = str(publish.json().get("id") or creation_id)
         permalink = await client.get(
-            f"{META_GRAPH}/{media_id}",
+            f"{INSTAGRAM_GRAPH}/{media_id}",
             params={"fields": "permalink", "access_token": access_token},
         )
         link = ""
