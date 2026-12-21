@@ -640,7 +640,7 @@ async def complete_render(
             "Le stockage des clips n'est pas disponible.", code="storage_unavailable"
         )
     async with ctx.db.system_tx() as session:
-        clip = await session.get(Clip, clip_id)
+        clip = await session.get(Clip, clip_id, with_for_update=True)
         version = await session.get(ClipVersion, version_id)
         if (
             clip is None
@@ -715,11 +715,12 @@ async def complete_render(
             dedupe_key=f"clip.ready:{ready_clip_id}",
         )
 
-    # Auto-publish to connected platforms when the org opted in.
-    from app.services import social as social_service
-    from app.tasks.queue import enqueue
+        # The render and the jobs it creates must commit together. A second
+        # callback will see READY and skip creating another post.
+        from app.services import social as social_service
+        from app.tasks.queue import enqueue
 
-    async with ctx.db.system_tx() as session:
+        await session.flush()
         pubs = await social_service.maybe_queue_auto_publish(
             session, organization_id=org_id, clip_id=ready_clip_id
         )

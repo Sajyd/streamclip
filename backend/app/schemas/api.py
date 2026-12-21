@@ -239,6 +239,8 @@ class ClipPublicationOut(ApiModel):
     platform: str
     status: str
     external_url: str | None = None
+    last_error: str | None = None
+    has_remote_post: bool = False
 
 
 class ClipLiveOut(ApiModel):
@@ -365,6 +367,7 @@ class SocialAccountOut(ApiModel):
     display_name: str
     connected_at: datetime
     auto_publish: bool = False
+    last_error: str | None = None
 
 
 class SocialAccountList(ApiModel):
@@ -443,6 +446,7 @@ class SocialPublicationOut(ApiModel):
     published_at: datetime | None = None
     external_url: str | None = None
     last_error: str | None = None
+    has_remote_post: bool = False
     created_at: datetime
 
 

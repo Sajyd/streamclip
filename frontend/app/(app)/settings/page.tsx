@@ -30,6 +30,7 @@ import {
   requireSession,
 } from "@/lib/dal";
 import { describeUserAgent, formatBytes, formatDateTime } from "@/lib/format";
+import { connectionErrorKey } from "@/lib/publications";
 import type { Locale } from "@/i18n/config";
 
 export async function generateMetadata(): Promise<Metadata> {
@@ -39,10 +40,19 @@ export async function generateMetadata(): Promise<Metadata> {
 
 const PATH = "/settings";
 
-async function Settings() {
+async function Settings({ searchParams }: PageProps<"/settings">) {
   const locale = (await getLocale()) as Locale;
   const t = await getTranslations("settings");
-  const { token, me } = await requireSession(PATH);
+  const ts = await getTranslations("social");
+  const query = await searchParams;
+  const callback = new URLSearchParams();
+  if (query.social === "error" || query.social === "connected") {
+    for (const key of ["social", "platform", "account", "reason_code", "reason"]) {
+      const value = query[key];
+      if (typeof value === "string") callback.set(key, value.slice(0, 220));
+    }
+  }
+  const { token, me } = await requireSession(callback.size ? `${PATH}?${callback}` : PATH);
   const { user, organization, capabilities } = me;
   const canManage = organization.role === "owner" || organization.role === "admin";
   const [sessions, exports, ingestKey, ingestSource, social] = await Promise.all([
@@ -78,6 +88,10 @@ async function Settings() {
     ? SUPPORTED_TIME_ZONES
     : [timeZone, ...SUPPORTED_TIME_ZONES];
   const pendingExport = exports.some((item) => item.status === "pending");
+  const linked = social.items.find((account) =>
+    account.id === callback.get("account") && account.status === "connected",
+  );
+  const reason = callback.get("reason") || "";
 
   return (
     <div className="space-y-6">
@@ -85,6 +99,17 @@ async function Settings() {
         <h1 className="text-2xl font-semibold tracking-tight text-white">{t("title")}</h1>
         <p className="mt-1 text-sm text-ink-300">{t("subtitle")}</p>
       </div>
+
+      {callback.get("social") === "error" ? (
+        <Notice tone="danger" title={ts("connectFailed")}>
+          {ts(connectionErrorKey(callback.get("reason_code") || reason, callback.get("platform") || "", reason))}{" "}
+          <a href="#social" className="underline">{t("socialTitle")}</a>
+        </Notice>
+      ) : callback.get("social") === "connected" && linked ? (
+        <Notice tone="ok" title={ts("connectSuccess", { name: linked.display_name })}>
+          <a href="/dashboard" className="underline">{ts("configurePublishing")}</a>
+        </Notice>
+      ) : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
@@ -198,7 +223,7 @@ async function Settings() {
         </Card>
 
         {capabilities.social_oauth && canManage ? (
-          <Card className="lg:col-span-2">
+          <Card id="social" className="scroll-mt-24 lg:col-span-2">
             <CardTitle>{t("socialTitle")}</CardTitle>
             <CardDescription>{t("socialDesc")}</CardDescription>
             <div className="mt-5">
@@ -367,10 +392,10 @@ async function SettingsSkeleton() {
   );
 }
 
-export default function SettingsPage() {
+export default function SettingsPage(props: PageProps<"/settings">) {
   return (
     <Suspense fallback={<SettingsSkeleton />}>
-      <Settings />
+      <Settings {...props} />
     </Suspense>
   );
 }

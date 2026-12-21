@@ -269,8 +269,15 @@ async def test_tiktok_file_upload_sends_the_mp4(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.asyncio
-async def test_tiktok_init_403_keeps_the_provider_code(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def handler(_request: httpx.Request) -> httpx.Response:
+@pytest.mark.parametrize("privacy", ["PUBLIC_TO_EVERYONE", "SELF_ONLY"])
+async def test_tiktok_unaudited_does_not_change_visibility_or_send_to_inbox(
+    monkeypatch: pytest.MonkeyPatch, privacy: str
+) -> None:
+    urls: list[str] = []
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        urls.append(str(request.url))
+        assert json.loads(request.content)["post_info"]["privacy_level"] == privacy
         return httpx.Response(
             403,
             json={
@@ -281,15 +288,8 @@ async def test_tiktok_init_403_keeps_the_provider_code(monkeypatch: pytest.Monke
             },
         )
 
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-
-    def fake_client(*args, **kwargs):  # type: ignore[no-untyped-def]
-        kwargs["transport"] = transport
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr(social_upload.httpx, "AsyncClient", fake_client)
-    with pytest.raises(social_upload.UploadManualRequired, match="unaudited_client"):
+    _mock_client(monkeypatch, handler)
+    with pytest.raises(social_upload.UploadManualRequired, match="approuver.*unaudited_client"):
         await social_upload.upload_clip(
             _settings(),  # type: ignore[arg-type]
             platform=SocialPlatform.TIKTOK,
@@ -300,7 +300,7 @@ async def test_tiktok_init_403_keeps_the_provider_code(monkeypatch: pytest.Monke
             description="",
             tiktok=social_upload.TikTokPost(
                 title="Live",
-                privacy_level="PUBLIC_TO_EVERYONE",
+                privacy_level=privacy,
                 allow_comment=False,
                 allow_duet=False,
                 allow_stitch=False,
@@ -309,71 +309,7 @@ async def test_tiktok_init_403_keeps_the_provider_code(monkeypatch: pytest.Monke
                 video_bytes=b"mp4",
             ),
         )
-
-
-@pytest.mark.asyncio
-async def test_tiktok_unaudited_public_account_uses_inbox(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    urls: list[str] = []
-
-    async def handler(request: httpx.Request) -> httpx.Response:
-        urls.append(str(request.url))
-        if request.url.path.endswith("/video/init/") and "inbox" not in request.url.path:
-            return httpx.Response(
-                403,
-                json={
-                    "error": {
-                        "code": "unaudited_client_can_only_post_to_private_accounts",
-                        "message": "private only",
-                    }
-                },
-            )
-        if request.url.path.endswith("/inbox/video/init/"):
-            return httpx.Response(
-                200,
-                json={
-                    "data": {
-                        "publish_id": "inbox-1",
-                        "upload_url": "https://open-upload.tiktokapis.com/video/?upload_id=2",
-                    },
-                    "error": {"code": "ok", "message": ""},
-                },
-            )
-        if request.method == "PUT":
-            return httpx.Response(201)
-        return httpx.Response(400, text="unexpected")
-
-    transport = httpx.MockTransport(handler)
-    real_client = httpx.AsyncClient
-
-    def fake_client(*args, **kwargs):  # type: ignore[no-untyped-def]
-        kwargs["transport"] = transport
-        return real_client(*args, **kwargs)
-
-    monkeypatch.setattr(social_upload.httpx, "AsyncClient", fake_client)
-    result = await social_upload.upload_clip(
-        _settings(),  # type: ignore[arg-type]
-        platform=SocialPlatform.TIKTOK,
-        access_token="token",
-        refresh_token=None,
-        external_account_id="tt-1",
-        title="Live",
-        description="",
-        tiktok=social_upload.TikTokPost(
-            title="Live",
-            privacy_level="SELF_ONLY",
-            allow_comment=False,
-            allow_duet=False,
-            allow_stitch=False,
-            brand_organic=False,
-            brand_content=False,
-            video_bytes=b"mp4",
-        ),
-    )
-    assert result.inbox is True
-    assert result.external_post_id == "inbox-1"
-    assert any("/inbox/video/init/" in url for url in urls)
+    assert urls == [social_upload.TIKTOK_INIT]
 
 
 def _mock_client(monkeypatch: pytest.MonkeyPatch, handler) -> None:  # type: ignore[no-untyped-def]
@@ -474,7 +410,8 @@ def test_instagram_authorize_skips_facebook_login() -> None:
     )
     url = social.build_authorize_url(settings, SocialPlatform.INSTAGRAM, "state-1")  # type: ignore[arg-type]
     assert url.startswith("https://www.instagram.com/oauth/authorize?")
-    assert "enable_fb_login=false" in url
+    assert "enable_fb_login=0" in url
+    assert "force_authentication=1" in url
     assert "instagram_business_content_publish" in url
     assert "facebook.com" not in url
 
@@ -506,7 +443,15 @@ async def test_instagram_reel_uses_instagram_graph(monkeypatch: pytest.MonkeyPat
         description="",
         video_url="https://cdn.example/clip.mp4",
     )
+    assert result.pending
+    assert result.external_post_id == "container-1"
+    assert len(urls) == 1
+    result = await social_upload.finish_instagram_reel(
+        "ig-token", result.external_post_id, "ig-user"
+    )
+    assert not result.pending
     assert result.external_post_id == "media-1"
+    assert result.external_url == "https://www.instagram.com/reel/media-1/"
     assert urls
     assert all("graph.instagram.com" in url for url in urls)
     assert all("graph.facebook.com" not in url for url in urls)

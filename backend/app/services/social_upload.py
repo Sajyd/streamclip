@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import quote
@@ -15,11 +14,14 @@ from app.models.enums import SocialPlatform
 
 log = structlog.get_logger(__name__)
 
+YOUTUBE_PERMISSIONS = (
+    "https://www.googleapis.com/auth/youtube.upload",
+    "https://www.googleapis.com/auth/youtube.readonly",
+)
 YOUTUBE_UPLOAD = "https://www.googleapis.com/upload/youtube/v3/videos"
 YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
 TIKTOK_TOKEN = "https://open.tiktokapis.com/v2/oauth/token/"
 TIKTOK_INIT = "https://open.tiktokapis.com/v2/post/publish/video/init/"
-TIKTOK_INBOX = "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"
 TIKTOK_CREATOR = "https://open.tiktokapis.com/v2/post/publish/creator_info/query/"
 TIKTOK_STATUS = "https://open.tiktokapis.com/v2/post/publish/status/fetch/"
 TIKTOK_PRIVACY_LEVELS = (
@@ -29,6 +31,7 @@ TIKTOK_PRIVACY_LEVELS = (
     "SELF_ONLY",
 )
 META_GRAPH_VERSION = "v27.0"
+INSTAGRAM_PERMISSIONS = ("instagram_business_basic", "instagram_business_content_publish")
 INSTAGRAM_TOKEN = "https://api.instagram.com/oauth/access_token"
 INSTAGRAM_LONG_LIVED = "https://graph.instagram.com/access_token"
 INSTAGRAM_REFRESH = "https://graph.instagram.com/refresh_access_token"
@@ -44,10 +47,9 @@ class UploadResult:
     token_expires_at: datetime | None = None
     external_account_id: str | None = None
     display_name: str | None = None
-    # TikTok Direct Post stays in processing until status/fetch says PUBLISH_COMPLETE.
+    # Some providers accept the file before confirming publication.
     pending: bool = False
-    # Unaudited TikTok apps cannot direct-post to a public account. The file
-    # is delivered to the creator inbox instead, and the user finishes in TikTok.
+    # Only when TikTok reports SEND_TO_USER_INBOX on an existing upload.
     inbox: bool = False
 
 
@@ -70,6 +72,7 @@ class TikTokPost:
     brand_content: bool
     video_bytes: bytes
     creator_username: str = ""
+    video_url: str = ""
 
 
 @dataclass(frozen=True)
@@ -98,79 +101,158 @@ class UploadTransientError(Exception):
     """Retryable provider / network failure."""
 
 
+def _youtube_data(response: httpx.Response) -> dict[str, object]:
+    try:
+        body = response.json()
+    except ValueError:
+        return {}
+    return body if isinstance(body, dict) else {}
+
+
+async def _youtube_tokens(
+    client: httpx.AsyncClient, settings: Settings, **grant: str
+) -> tuple[str, str | None, datetime]:
+    creds = youtube_credentials(settings)
+    if creds is None:
+        raise UploadManualRequired("Identifiants Google OAuth manquants.")
+    try:
+        res = await client.post(
+            YOUTUBE_TOKEN,
+            data={"client_id": creds[0], "client_secret": creds[1], **grant},
+        )
+    except httpx.HTTPError:
+        raise UploadTransientError("Google OAuth est temporairement indisponible.") from None
+    data = _youtube_data(res)
+    error = str(data.get("error") or "")
+    if res.status_code == 429 or res.status_code >= 500 or error == "temporarily_unavailable":
+        raise UploadTransientError("Google OAuth est temporairement indisponible.")
+    if error == "invalid_grant" and grant["grant_type"] == "refresh_token":
+        raise UploadManualRequired(
+            "Autorisation YouTube expirée ou révoquée. Reconnectez le compte (invalid_grant)."
+        )
+    client_errors = {"invalid_client", "deleted_client", "unauthorized_client"}
+    if error in client_errors or res.status_code == 401:
+        code = error if error in client_errors else "401"
+        raise UploadManualRequired(
+            "Google a refusé les identifiants OAuth de l'application. "
+            "L'administrateur doit vérifier le client Google et son secret "
+            f"({code})."
+        )
+    if error or not res.is_success:
+        raise UploadManualRequired(
+            f"Google a refusé l'autorisation YouTube ({res.status_code}). Reconnectez le compte."
+        )
+    if "scope" in data and not set(YOUTUBE_PERMISSIONS).issubset(str(data["scope"]).split()):
+        raise UploadManualRequired(
+            "Reconnectez YouTube en autorisant la publication et la lecture des vidéos."
+        )
+    access = str(data.get("access_token") or "")
+    expires_in = str(data.get("expires_in") or 3600)
+    if not access or not expires_in.isdecimal():
+        raise UploadTransientError("Réponse Google OAuth incomplète. Réessayez plus tard.")
+    expires = datetime.now(UTC) + timedelta(seconds=int(expires_in))
+    return access, str(data.get("refresh_token") or "") or None, expires
+
+
 async def refresh_youtube_token(
     settings: Settings,
     *,
     refresh_token: str,
-) -> tuple[str, str | None, datetime | None]:
-    """Return the new access token, a rotated refresh token when Google sends one, and expiry."""
-    creds = _google_creds(settings)
-    if creds is None:
-        raise UploadManualRequired("Identifiants Google OAuth manquants.")
-    client_id, client_secret = creds
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(
-            YOUTUBE_TOKEN,
-            data={
-                "client_id": client_id,
-                "client_secret": client_secret,
-                "refresh_token": refresh_token,
-                "grant_type": "refresh_token",
-            },
+) -> tuple[str, str | None, datetime]:
+    async with httpx.AsyncClient(timeout=15) as client:
+        return await _youtube_tokens(
+            client, settings, grant_type="refresh_token", refresh_token=refresh_token
         )
-        if res.status_code >= 400:
+
+
+async def exchange_youtube_code(
+    settings: Settings, *, code: str, redirect_uri: str
+) -> UploadResult:
+    """Only connect a channel that can be used again after the access token expires."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        access, refresh, expires = await _youtube_tokens(
+            client, settings, grant_type="authorization_code", code=code, redirect_uri=redirect_uri
+        )
+        if not refresh:
             raise UploadManualRequired(
-                f"Jeton YouTube expiré ({res.status_code}). Reconnectez le compte."
+                "Google n'a pas accordé l'accès hors connexion. Révoquez l'accès de STREAMCLIP "
+                "dans votre compte Google puis reconnectez YouTube."
             )
-        data = res.json()
-    expires = datetime.now(UTC) + timedelta(seconds=int(data.get("expires_in") or 3600))
-    rotated = str(data.get("refresh_token") or "") or None
-    return str(data["access_token"]), rotated, expires
+        channel = await _youtube_item(client, "channels", access, part="snippet", mine="true")
+    if not channel.get("id"):
+        raise UploadManualRequired(
+            "Aucune chaîne YouTube associée à ce compte. Créez ou choisissez une chaîne "
+            "puis reconnectez YouTube."
+        )
+    snippet = channel.get("snippet")
+    title = snippet.get("title") if isinstance(snippet, dict) else None
+    return UploadResult(
+        external_post_id="",
+        external_url="",
+        access_token=access,
+        refresh_token=refresh,
+        token_expires_at=expires,
+        external_account_id=str(channel["id"])[:128],
+        display_name=str(title or "YouTube")[:200],
+    )
+
+
+async def _tiktok_tokens(
+    settings: Settings, **grant: str
+) -> tuple[str, str, datetime, str]:
+    creds = _tiktok_creds(settings)
+    if creds is None:
+        raise UploadManualRequired("Identifiants TikTok OAuth manquants.")
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                TIKTOK_TOKEN,
+                data={"client_key": creds[0], "client_secret": creds[1], **grant},
+            )
+    except httpx.HTTPError:
+        raise UploadTransientError("La connexion à TikTok a échoué.") from None
+    tokens = _tiktok_response(response)
+    if "scope" in tokens and "video.publish" not in str(tokens["scope"]).replace(",", " ").split():
+        raise UploadManualRequired(tiktok_failure_reason("scope_not_authorized"))
+    access = str(tokens.get("access_token") or "")
+    refresh = str(tokens.get("refresh_token") or "")
+    expires_in = str(tokens.get("expires_in") or 86400)
+    if not access or not refresh or not expires_in.isdecimal():
+        raise UploadTransientError("Réponse TikTok OAuth incomplète.")
+    expires = datetime.now(UTC) + timedelta(seconds=int(expires_in))
+    return access, refresh, expires, str(tokens.get("open_id") or "")
 
 
 async def exchange_tiktok_code(
     settings: Settings, *, code: str, redirect_uri: str
 ) -> UploadResult:
-    creds = _tiktok_creds(settings)
-    if creds is None:
-        raise UploadManualRequired("Identifiants TikTok OAuth manquants.")
-    client_key, client_secret = creds
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(
-            TIKTOK_TOKEN,
-            data={
-                "client_key": client_key,
-                "client_secret": client_secret,
-                "code": code,
-                "grant_type": "authorization_code",
-                "redirect_uri": redirect_uri,
-            },
-        )
-        if res.status_code >= 400:
-            raise UploadManualRequired(f"Échange TikTok échoué ({res.status_code}).")
-        tokens = res.json()
-        open_id = str(tokens.get("open_id") or "")
-        access = str(tokens.get("access_token") or "")
-        if not access:
-            raise UploadManualRequired("TikTok n'a pas renvoyé de jeton d'accès.")
-        display = "TikTok"
-        if open_id:
+    access, refresh, expires, open_id = await _tiktok_tokens(
+        settings, code=code, grant_type="authorization_code", redirect_uri=redirect_uri
+    )
+    if not open_id:
+        raise UploadManualRequired("TikTok n'a pas renvoyé d'identifiant de compte.")
+    display = "TikTok"
+    try:
+        async with httpx.AsyncClient(timeout=10) as client:
             me = await client.get(
                 "https://open.tiktokapis.com/v2/user/info/",
-                params={"fields": "display_name,avatar_url"},
+                params={"fields": "display_name"},
                 headers={"Authorization": f"Bearer {access}"},
             )
-            if me.status_code < 400:
-                user = (me.json().get("data") or {}).get("user") or {}
-                display = str(user.get("display_name") or display)
-    expires = datetime.now(UTC) + timedelta(seconds=int(tokens.get("expires_in") or 86400))
+        body = me.json() if me.is_success else {}
+        data = body.get("data") if isinstance(body, dict) else None
+        user = data.get("user") if isinstance(data, dict) else None
+        if isinstance(user, dict):
+            display = str(user.get("display_name") or display)
+    except (httpx.HTTPError, ValueError):
+        log.info("tiktok_profile_unavailable")
     return UploadResult(
         external_post_id="",
         external_url="",
         access_token=access,
-        refresh_token=tokens.get("refresh_token"),
+        refresh_token=refresh,
         token_expires_at=expires,
-        external_account_id=open_id or f"tiktok-{access[:8]}",
+        external_account_id=open_id,
         display_name=display,
     )
 
@@ -194,60 +276,110 @@ def _instagram_token_body(payload: object) -> dict[str, object]:
     return payload
 
 
+def instagram_credentials(settings: Settings) -> tuple[str, str] | None:
+    """Use the Instagram Login pair together, never a mix of Meta and Instagram."""
+    app_id = (getattr(settings, "social_instagram_app_id", None) or "").strip()
+    secret = getattr(settings, "social_instagram_app_secret", None)
+    if not app_id and not secret:
+        app_id = (settings.social_meta_app_id or "").strip()
+        secret = settings.social_meta_app_secret
+    value = secret.get_secret_value().strip() if secret else ""
+    return (app_id, value) if app_id and value else None
+
+
+def _instagram_oauth_error(response: httpx.Response, body: dict[str, object]) -> str:
+    """The callback displays this string in the URL, so never echo provider text."""
+    error = body.get("error")
+    nested = error if isinstance(error, dict) else {}
+    detail = str(body.get("error_message") or nested.get("message") or "").lower()
+    if "redirect" in detail:
+        return "Vérifiez l'URL de redirection dans les paramètres Instagram Login."
+    if "secret" in detail or "client_id" in detail or "client id" in detail:
+        return "Vérifiez l'identifiant et le secret de l'application Instagram Login."
+    if "code" in detail and ("used" in detail or "expired" in detail):
+        return "Ce code Instagram est expiré ou déjà utilisé. Relancez la connexion."
+    if response.status_code >= 500 or response.status_code == 429:
+        return "Instagram est temporairement indisponible. Réessayez plus tard."
+    return (
+        f"Connexion Instagram refusée ({response.status_code}). "
+        "Utilisez un compte professionnel et autorisez la publication de contenu."
+    )
+
+
+def _instagram_oauth_token(response: httpx.Response) -> dict[str, object]:
+    try:
+        body = _instagram_token_body(response.json())
+    except ValueError:
+        body = {}
+    if not response.is_success or not body.get("access_token"):
+        raise UploadManualRequired(_instagram_oauth_error(response, body))
+    return body
+
+
 async def exchange_instagram_code(
     settings: Settings, *, code: str, redirect_uri: str
 ) -> UploadResult:
     """Instagram Login: short-lived user token, then a 60-day token for Reels."""
-    creds = _meta_creds(settings)
+    creds = instagram_credentials(settings)
     if creds is None:
         raise UploadManualRequired("Identifiants Instagram OAuth manquants.")
     app_id, app_secret = creds
-    async with httpx.AsyncClient(timeout=30) as client:
-        short = await client.post(
-            INSTAGRAM_TOKEN,
-            data={
-                "client_id": app_id,
-                "client_secret": app_secret,
-                "grant_type": "authorization_code",
-                "redirect_uri": redirect_uri,
-                "code": _instagram_code(code),
-            },
-        )
-        if short.status_code >= 400:
-            raise UploadManualRequired(f"Échange Instagram échoué ({short.status_code}).")
-        short_body = _instagram_token_body(short.json())
-        short_token = str(short_body.get("access_token") or "")
-        ig_user_id = str(short_body.get("user_id") or "")
-        if not short_token:
-            raise UploadManualRequired("Instagram n'a pas renvoyé de jeton d'accès.")
-        long = await client.get(
-            INSTAGRAM_LONG_LIVED,
-            params={
-                "grant_type": "ig_exchange_token",
-                "client_secret": app_secret,
-                "access_token": short_token,
-            },
-        )
-        if long.status_code >= 400:
-            raise UploadManualRequired(
-                f"Jeton Instagram long terme refusé ({long.status_code})."
+    try:
+        async with httpx.AsyncClient(timeout=12) as client:
+            # Instagram documents multipart form data for the one-time code.
+            short = await client.post(
+                INSTAGRAM_TOKEN,
+                files={
+                    "client_id": (None, app_id),
+                    "client_secret": (None, app_secret),
+                    "grant_type": (None, "authorization_code"),
+                    "redirect_uri": (None, redirect_uri),
+                    "code": (None, _instagram_code(code)),
+                },
             )
-        long_body = long.json()
-        token = str(long_body.get("access_token") or "")
-        if not token:
-            raise UploadManualRequired("Instagram n'a pas renvoyé de jeton long terme.")
-        expires_in = int(long_body.get("expires_in") or 5184000)
-        profile = await client.get(
-            f"{INSTAGRAM_GRAPH}/me",
-            params={"fields": "user_id,username,name", "access_token": token},
-        )
-        display = "Instagram"
-        if profile.status_code < 400:
-            body = profile.json()
-            ig_user_id = str(body.get("user_id") or ig_user_id)
-            display = str(body.get("username") or body.get("name") or display)
-        if not ig_user_id:
-            raise UploadManualRequired("Instagram n'a pas renvoyé d'identifiant de compte.")
+            short_body = _instagram_oauth_token(short)
+            permissions = short_body.get("permissions")
+            if isinstance(permissions, str):
+                permissions = permissions.replace(",", " ").split()
+            if permissions is not None and (
+                not isinstance(permissions, list)
+                or not all(p in permissions for p in INSTAGRAM_PERMISSIONS)
+            ):
+                raise UploadManualRequired(
+                    "Reconnectez Instagram et autorisez l'accès au profil et la publication."
+                )
+            long = await client.get(
+                INSTAGRAM_LONG_LIVED,
+                params={
+                    "grant_type": "ig_exchange_token",
+                    "client_secret": app_secret,
+                    "access_token": str(short_body["access_token"]),
+                },
+            )
+            long_body = _instagram_oauth_token(long)
+            token = str(long_body["access_token"])
+            expires_in = int(str(long_body.get("expires_in") or 5184000))
+            ig_user_id = str(short_body.get("user_id") or "")
+            display = "Instagram"
+            # The optional display-name lookup must not discard a successful exchange.
+            try:
+                profile = await client.get(
+                    f"{INSTAGRAM_GRAPH}/me",
+                    params={"fields": "user_id,username"},
+                    headers={"Authorization": f"Bearer {token}"},
+                )
+                body = profile.json() if profile.is_success else {}
+                if isinstance(body, dict):
+                    ig_user_id = str(body.get("user_id") or ig_user_id or body.get("id") or "")
+                    display = str(body.get("username") or display)
+            except (httpx.HTTPError, ValueError):
+                log.info("instagram_profile_unavailable")
+    except (httpx.HTTPError, ValueError):
+        raise UploadManualRequired(
+            "Connexion à Instagram interrompue. Relancez la connexion."
+        ) from None
+    if not ig_user_id:
+        raise UploadManualRequired("Instagram n'a pas renvoyé d'identifiant de compte.")
     return UploadResult(
         external_post_id="",
         external_url="",
@@ -272,52 +404,28 @@ async def refresh_tiktok_token(
     settings: Settings, *, refresh_token: str
 ) -> tuple[str, str, datetime]:
     """Exchange a refresh token. TikTok rotates it: the previous one is then dead."""
-    creds = _tiktok_creds(settings)
-    if creds is None:
-        raise UploadManualRequired("Identifiants TikTok OAuth manquants.")
-    client_key, client_secret = creds
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.post(
-            TIKTOK_TOKEN,
-            data={
-                "client_key": client_key,
-                "client_secret": client_secret,
-                "grant_type": "refresh_token",
-                "refresh_token": refresh_token,
-            },
-        )
-    try:
-        data = res.json()
-    except Exception:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
-    access = str(data.get("access_token") or "")
-    rotated = str(data.get("refresh_token") or "")
-    if res.status_code >= 400 or not access or not rotated:
-        raise UploadManualRequired("Jeton TikTok expiré. Reconnectez le compte.")
-    expires = datetime.now(UTC) + timedelta(seconds=int(data.get("expires_in") or 7200))
+    access, rotated, expires, _ = await _tiktok_tokens(
+        settings, grant_type="refresh_token", refresh_token=refresh_token
+    )
     return access, rotated, expires
 
 
 async def refresh_instagram_token(access_token: str) -> tuple[str, str | None, datetime]:
     """Refresh a long-lived Instagram user token. The new access token replaces the old one."""
-    async with httpx.AsyncClient(timeout=30) as client:
-        res = await client.get(
-            INSTAGRAM_REFRESH,
-            params={"grant_type": "ig_refresh_token", "access_token": access_token},
-        )
     try:
-        data = res.json()
-    except Exception:
-        data = {}
-    if not isinstance(data, dict):
-        data = {}
+        async with httpx.AsyncClient(timeout=15) as client:
+            res = await client.get(
+                INSTAGRAM_REFRESH,
+                params={"grant_type": "ig_refresh_token", "access_token": access_token},
+            )
+    except httpx.HTTPError:
+        raise UploadTransientError("Renouvellement Instagram indisponible.") from None
+    data = _instagram_response(res)
     access = str(data.get("access_token") or "")
-    if res.status_code >= 400 or not access:
-        raise UploadManualRequired("Jeton Instagram expiré. Reconnectez le compte.")
+    if not access:
+        raise UploadTransientError("Instagram n'a pas renvoyé de jeton d'accès.")
     rotated = str(data.get("refresh_token") or "") or None
-    expires = datetime.now(UTC) + timedelta(seconds=int(data.get("expires_in") or 5184000))
+    expires = datetime.now(UTC) + timedelta(seconds=int(str(data.get("expires_in") or 5184000)))
     return access, rotated, expires
 
 
@@ -339,13 +447,9 @@ async def upload_clip(
         expires: datetime | None = None
         rotated: str | None = None
         if refresh_token:
-            try:
-                token, rotated, expires = await refresh_youtube_token(
-                    settings, refresh_token=refresh_token
-                )
-            except UploadManualRequired:
-                token = access_token
-                rotated = None
+            token, rotated, expires = await refresh_youtube_token(
+                settings, refresh_token=refresh_token
+            )
         if not video_bytes:
             raise UploadTransientError("Fichier clip manquant pour YouTube.")
         # OAuth alone. An API key from another Google project makes videos.insert
@@ -367,29 +471,29 @@ async def upload_clip(
             token_expires_at=expires,
         )
     if platform is SocialPlatform.TIKTOK:
-        if tiktok is None or not tiktok.video_bytes:
+        if tiktok is None or not (tiktok.video_bytes or tiktok.video_url):
             raise UploadManualRequired(
                 "Publication TikTok refusée : le formulaire de consentement est requis."
             )
         token = access_token
-        rotated: str | None = None
+        tiktok_rotated: str | None = None
         refreshed_at: datetime | None = None
         if refresh_token:
             # Caller that still holds the previous refresh token. TikTok invalidates
             # it on this call, so the result carries the replacement for storage.
-            token, rotated, refreshed_at = await refresh_tiktok_token(
+            token, tiktok_rotated, refreshed_at = await refresh_tiktok_token(
                 settings, refresh_token=refresh_token
             )
         result = await _upload_tiktok(access_token=token, post=tiktok)
-        if rotated is None:
+        if tiktok_rotated is None:
             return result
         return replace(
             result,
             access_token=token,
-            refresh_token=rotated,
+            refresh_token=tiktok_rotated,
             token_expires_at=refreshed_at,
         )
-    if not video_bytes and not video_url:
+    if not video_url:
         raise UploadTransientError("Fichier clip manquant pour Instagram.")
     token = access_token
     ig_rotated: str | None = None
@@ -400,7 +504,6 @@ async def upload_clip(
         access_token=token,
         ig_user_id=external_account_id,
         caption=_caption(title, description),
-        video_bytes=video_bytes,
         video_url=video_url,
     )
     if token == access_token and ig_rotated is None:
@@ -413,36 +516,87 @@ async def upload_clip(
     )
 
 
-def _youtube_error_text(response: httpx.Response) -> str:
-    try:
-        body = response.json()
-    except Exception:
-        return (response.text or "")[:240]
-    err = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(err, dict):
-        return (response.text or "")[:240]
-    errors = err.get("errors") or []
+def _check_youtube_response(response: httpx.Response) -> None:
+    if response.is_success:
+        return
+    error = _youtube_data(response).get("error")
+    error = error if isinstance(error, dict) else {}
+    errors = error.get("errors") or []
     reason = ""
-    if errors and isinstance(errors[0], dict):
-        reason = str(errors[0].get("reason") or "")
-    message = str(err.get("message") or "")
-    text = f"{reason}: {message}".strip(": ")
-    return text[:300] or (response.text or "")[:240]
+    if isinstance(errors, list) and errors and isinstance(errors[0], dict):
+        reason = str(errors[0].get("reason") or "")[:80]
+    code = response.status_code
+    throttled = reason in {"rateLimitExceeded", "userRateLimitExceeded"}
+    if code in (408, 429) or code >= 500 or throttled:
+        raise UploadTransientError(f"YouTube est temporairement indisponible ({reason or code}).")
+    if reason in {"accessNotConfigured", "serviceDisabled"}:
+        message = "L'administrateur doit activer YouTube Data API v3 dans le projet Google."
+    elif reason == "youtubeSignupRequired":
+        message = "Choisissez un compte avec une chaîne YouTube et reconnectez-le."
+    elif code == 401 or reason == "insufficientPermissions":
+        message = "Reconnectez YouTube et accordez les autorisations de publication et de lecture."
+    elif reason in {"quotaExceeded", "dailyLimitExceeded"}:
+        message = "Le quota YouTube est épuisé. Réessayez après sa réinitialisation."
+    elif reason == "uploadLimitExceeded":
+        message = "La chaîne a atteint la limite de vidéos YouTube. Réessayez plus tard."
+    elif reason == "forbiddenPrivacySetting":
+        message = "YouTube a refusé la visibilité publique. Vérifiez les restrictions de la chaîne."
+    else:
+        message = str(error.get("message") or "YouTube a refusé la demande.")[:300]
+    raise UploadManualRequired(f"{message} ({reason or code})")
 
 
-def _youtube_privacy_rejected(response: httpx.Response) -> bool:
-    """Unverified Google clients cannot upload a public video."""
-    detail = _youtube_error_text(response).lower()
-    return any(
-        token in detail
-        for token in (
-            "privacy",
-            "public",
-            "forbidden",
-            "uploadlimit",
-            "youtube.video.insert",
+async def _youtube_item(
+    client: httpx.AsyncClient, resource: str, access_token: str, **params: str
+) -> dict[str, object]:
+    try:
+        response = await client.get(
+            f"https://www.googleapis.com/youtube/v3/{resource}",
+            params=params,
+            headers={"Authorization": f"Bearer {access_token}"},
         )
-    )
+    except httpx.HTTPError:
+        raise UploadTransientError("YouTube est temporairement indisponible.") from None
+    _check_youtube_response(response)
+    items = _youtube_data(response).get("items")
+    if isinstance(items, list):
+        if not items:
+            return {}
+        if isinstance(items[0], dict):
+            return items[0]
+    raise UploadTransientError("Réponse YouTube illisible.")
+
+
+def _youtube_status(video: dict[str, object]) -> tuple[str, str, str]:
+    video_id = str(video.get("id") or "")
+    status = video.get("status")
+    if isinstance(status, dict):
+        upload = status.get("uploadStatus")
+        if upload in ("failed", "rejected", "deleted"):
+            reason = status.get("rejectionReason") or status.get("failureReason") or upload
+            return "FAILED", video_id, f"YouTube n'a pas publié la vidéo ({reason})."
+        if upload == "processed":
+            privacy = status.get("privacyStatus")
+            if privacy == "public":
+                return "PUBLISH_COMPLETE", video_id, ""
+            if privacy in ("private", "unlisted"):
+                label = "privée" if privacy == "private" else "non répertoriée"
+                return (
+                    "MANUAL_REQUIRED",
+                    video_id,
+                    f"La vidéo est {label}. Vérifiez sa visibilité dans YouTube Studio.",
+                )
+    return "PROCESSING", video_id, ""
+
+
+async def fetch_youtube_status(access_token: str, video_id: str) -> tuple[str, str, str]:
+    """An upload ID alone confirms receipt of the file, not publication."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        video = await _youtube_item(client, "videos", access_token, part="status", id=video_id)
+    if video.get("id") != video_id:
+        # videos.list can briefly return no items after a successful insert.
+        return "PROCESSING", video_id, ""
+    return _youtube_status(video)
 
 
 def _youtube_text(value: str, *, limit: int, fallback: str) -> str:
@@ -456,6 +610,58 @@ def _youtube_text(value: str, *, limit: int, fallback: str) -> str:
     return encoded[:limit].decode("utf-8", errors="ignore").strip() or fallback
 
 
+async def _put_youtube_file(
+    client: httpx.AsyncClient, location: str, access_token: str, video: bytes
+) -> dict[str, object]:
+    """Recover a lost final response on this session before considering another upload."""
+    size = len(video)
+    headers = {"Authorization": f"Bearer {access_token}"}
+    offset = 0
+    for _attempt in range(2):
+        upload_headers = {**headers, "Content-Type": "video/mp4"}
+        if offset:
+            upload_headers["Content-Range"] = f"bytes {offset}-{size - 1}/{size}"
+        try:
+            response = await client.put(location, headers=upload_headers, content=video[offset:])
+        except httpx.HTTPError:
+            response = None
+        if response is not None and response.status_code != 308 and response.status_code < 500:
+            _check_youtube_response(response)
+            data = _youtube_data(response)
+            if data.get("id"):
+                return data
+
+        # An empty PUT with the total size reports the original result or the last byte.
+        if response is None or response.status_code != 308:
+            try:
+                response = await client.put(
+                    location,
+                    headers={**headers, "Content-Range": f"bytes */{size}"},
+                    content=b"",
+                    timeout=10,
+                )
+            except httpx.HTTPError:
+                break
+        if response.status_code != 308:
+            data = _youtube_data(response)
+            if response.is_success and data.get("id"):
+                return data
+            break
+        received = response.headers.get("Range", "")
+        if not received:
+            offset = 0
+        elif received.startswith("bytes=0-") and received[8:].isdigit():
+            offset = int(received[8:]) + 1
+        else:
+            break
+        if offset >= size:
+            break
+    raise UploadManualRequired(
+        "YouTube n'a pas confirmé le transfert. Vérifiez YouTube Studio avant de réessayer "
+        "pour éviter un doublon."
+    )
+
+
 async def _upload_youtube(
     *,
     access_token: str,
@@ -465,101 +671,45 @@ async def _upload_youtube(
     token_expires_at: datetime | None,
     refreshed_access: str | None,
 ) -> UploadResult:
-    # Public first. If this Google client is still unverified, YouTube only
-    # accepts a private upload — retry that instead of failing the post.
-    query = "uploadType=resumable&part=snippet,status"
-    safe_title = _youtube_text(title or "", limit=100, fallback="Clip STREAMCLIP")
-    safe_description = _youtube_text(description or "", limit=5000, fallback="")
-    async with httpx.AsyncClient(timeout=120) as client:
-        for privacy in ("public", "private"):
-            snippet = {
-                "snippet": {
-                    "title": safe_title,
-                    "description": safe_description,
-                    "categoryId": "22",
-                },
-                "status": {
-                    "privacyStatus": privacy,
-                    "selfDeclaredMadeForKids": False,
-                    "containsSyntheticMedia": False,
-                },
-            }
+    metadata = {
+        "snippet": {
+            "title": _youtube_text(title or "", limit=100, fallback="Clip STREAMCLIP"),
+            "description": _youtube_text(description or "", limit=5000, fallback=""),
+            "categoryId": "22",
+        },
+        "status": {
+            "privacyStatus": "public",
+            "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": False,
+        },
+    }
+    async with httpx.AsyncClient(timeout=60) as client:
+        try:
             start = await client.post(
-                f"{YOUTUBE_UPLOAD}?{query}",
+                YOUTUBE_UPLOAD,
+                params={"uploadType": "resumable", "part": "snippet,status"},
                 headers={
                     "Authorization": f"Bearer {access_token}",
-                    "Content-Type": "application/json; charset=UTF-8",
                     "X-Upload-Content-Length": str(len(video_bytes)),
                     "X-Upload-Content-Type": "video/mp4",
                 },
-                content=json.dumps(snippet),
+                json=metadata,
+                timeout=15,
             )
-            if (
-                start.status_code in (401, 403)
-                and privacy == "public"
-                and _youtube_privacy_rejected(start)
-            ):
-                log.warning("youtube_public_rejected", reason=_youtube_error_text(start))
-                continue
-            detail = _youtube_error_text(start)
-            if start.status_code in (401, 403):
-                log.warning(
-                    "youtube_upload_refused",
-                    status=start.status_code,
-                    reason=detail,
-                )
-                raise UploadManualRequired(
-                    f"YouTube a refusé l'upload ({start.status_code}). {detail}".strip()[:500]
-                )
-            if start.status_code >= 400:
-                log.warning(
-                    "youtube_upload_init_failed",
-                    status=start.status_code,
-                    reason=detail,
-                )
-                # A 400 is rejected metadata. Retrying the same body will not succeed.
-                if start.status_code == 400:
-                    raise UploadManualRequired(
-                        f"YouTube a refusé la publication (400). {detail}".strip()[:500]
-                    )
-                raise UploadTransientError(
-                    f"YouTube init échoué ({start.status_code}). {detail}".strip()[:500]
-                )
-            location = start.headers.get("Location")
-            if not location:
-                raise UploadTransientError("YouTube n'a pas renvoyé d'URL d'upload.")
-            put = await client.put(
-                location,
-                headers={
-                    "Authorization": f"Bearer {access_token}",
-                    "Content-Type": "video/mp4",
-                    "Content-Length": str(len(video_bytes)),
-                },
-                content=video_bytes,
-            )
-            if put.status_code not in (200, 201):
-                log.warning(
-                    "youtube_upload_put_failed",
-                    status=put.status_code,
-                    reason=_youtube_error_text(put),
-                )
-                if put.status_code in (401, 403):
-                    raise UploadManualRequired(f"YouTube upload refusé ({put.status_code}).")
-                raise UploadTransientError(f"YouTube upload échoué ({put.status_code}).")
-            body = put.json()
-            break
-        else:
-            raise UploadManualRequired(
-                "YouTube a refusé l'upload. Reconnectez le compte."
-            )
-    video_id = str(body.get("id") or "")
-    if not video_id:
-        raise UploadTransientError("YouTube n'a pas renvoyé d'identifiant vidéo.")
+        except httpx.HTTPError:
+            raise UploadTransientError("La connexion à YouTube a échoué.") from None
+        _check_youtube_response(start)
+        location = start.headers.get("Location")
+        if not location:
+            raise UploadTransientError("YouTube n'a pas renvoyé d'URL d'upload.")
+        body = await _put_youtube_file(client, location, access_token, video_bytes)
+    state, video_id, _reason = _youtube_status(body)
     return UploadResult(
         external_post_id=video_id,
         external_url=f"https://youtube.com/shorts/{quote(video_id)}",
         access_token=refreshed_access,
         token_expires_at=token_expires_at,
+        pending=state != "PUBLISH_COMPLETE",
     )
 
 
@@ -575,22 +725,21 @@ def tiktok_chunk_plan(video_size: int) -> tuple[int, int]:
     return TIKTOK_CHUNK, count
 
 
-def tiktok_inbox_payload(video_size: int) -> dict[str, object]:
-    """Inbox upload. Works for an unaudited app posting to a public account."""
-    chunk_size, total = tiktok_chunk_plan(video_size)
-    return {
-        "source_info": {
+def tiktok_init_payload(post: TikTokPost) -> dict[str, object]:
+    """Use a verified HTTPS URL for hosted media, or FILE_UPLOAD for local bytes."""
+    source: dict[str, object]
+    if post.video_url:
+        if not post.video_url.startswith("https://"):
+            raise UploadManualRequired("TikTok exige une URL HTTPS sur un domaine vérifié.")
+        source = {"source": "PULL_FROM_URL", "video_url": post.video_url}
+    else:
+        chunk_size, total = tiktok_chunk_plan(len(post.video_bytes))
+        source = {
             "source": "FILE_UPLOAD",
-            "video_size": video_size,
+            "video_size": len(post.video_bytes),
             "chunk_size": chunk_size,
             "total_chunk_count": total,
         }
-    }
-
-
-def tiktok_init_payload(post: TikTokPost) -> dict[str, object]:
-    """Direct Post body. The file is uploaded; TikTok does not pull our domain."""
-    chunk_size, total = tiktok_chunk_plan(len(post.video_bytes))
     return {
         "post_info": {
             "title": (post.title or "")[:2200],
@@ -601,20 +750,17 @@ def tiktok_init_payload(post: TikTokPost) -> dict[str, object]:
             "brand_organic_toggle": post.brand_organic,
             "brand_content_toggle": post.brand_content,
         },
-        "source_info": {
-            "source": "FILE_UPLOAD",
-            "video_size": len(post.video_bytes),
-            "chunk_size": chunk_size,
-            "total_chunk_count": total,
-        },
+        "source_info": source,
     }
 
 
 _TIKTOK_ERROR_TEXT = {
-    "url_ownership_unverified": "TikTok refuse de récupérer la vidéo depuis ce domaine.",
+    "url_ownership_unverified": (
+        "L'administrateur doit faire vérifier le domaine vidéo de STREAMCLIP par TikTok."
+    ),
     "unaudited_client_can_only_post_to_private_accounts": (
-        "L'application TikTok n'est pas encore auditée : "
-        "seule une publication privée est autorisée."
+        "TikTok exige que STREAMCLIP fasse approuver Direct Post pour les comptes publics. "
+        "En attendant, téléchargez le clip et publiez-le dans TikTok."
     ),
     "privacy_level_option_mismatch": "TikTok a refusé cette visibilité pour le compte.",
     "spam_risk_too_many_posts": "TikTok a atteint le plafond de publications pour ce compte.",
@@ -626,74 +772,83 @@ _TIKTOK_ERROR_TEXT = {
         "TikTok n'a pas accordé le droit de publication. Reconnectez le compte."
     ),
     "access_token_invalid": "Le jeton TikTok a expiré. Reconnectez le compte.",
+    "invalid_grant": "L'autorisation TikTok a expiré. Reconnectez le compte.",
+    "invalid_client": "L'administrateur doit vérifier les identifiants TikTok de STREAMCLIP.",
+    "auth_removed": "L'autorisation TikTok a été révoquée. Reconnectez le compte.",
+    "video_pull_failed": "TikTok n'a pas pu télécharger la vidéo depuis STREAMCLIP.",
+    "internal": "TikTok n'a pas pu traiter la vidéo. Réessayez plus tard.",
 }
 
 
-def _tiktok_error_code(body: dict[str, object]) -> tuple[str, str]:
-    error = body.get("error")
-    if not isinstance(error, dict):
-        return "", ""
-    return str(error.get("code") or ""), str(error.get("message") or "")
+def tiktok_failure_reason(code: str) -> str:
+    """Only return a known description and provider code, never a signed URL or token."""
+    if not code or not code.replace("_", "").isalnum() or len(code) > 100:
+        return "TikTok a refusé la publication."
+    text = _TIKTOK_ERROR_TEXT.get(code, "TikTok a refusé la publication.")
+    return f"{text} ({code})"
 
 
-def tiktok_failure_message(response: httpx.Response) -> str:
-    """Human-readable TikTok error, including the provider code."""
+def _tiktok_response(response: httpx.Response) -> dict[str, object]:
+    """TikTok may send errors inside a successful HTTP response."""
     try:
         body = response.json()
-    except Exception:
+    except ValueError:
         body = {}
-    code, message = _tiktok_error_code(body if isinstance(body, dict) else {})
+    error = body.get("error") if isinstance(body, dict) else None
+    code = str(error.get("code") or "") if isinstance(error, dict) else str(error or "")
+    if (
+        response.status_code in (408, 429)
+        or response.status_code >= 500
+        or code in {"internal_error", "rate_limit_exceeded", "server_error"}
+    ):
+        raise UploadTransientError(f"TikTok temporairement indisponible ({response.status_code}).")
     if code and code != "ok":
-        text = _TIKTOK_ERROR_TEXT.get(code) or message or "TikTok a refusé la publication."
-        return f"{text} ({code})"[:1000]
-    snippet = (response.text or "").strip().replace("\n", " ")[:180]
-    if snippet:
-        return f"TikTok a refusé la publication ({response.status_code}): {snippet}"[:1000]
-    return f"TikTok a refusé la publication ({response.status_code})."
+        raise UploadManualRequired(tiktok_failure_reason(code))
+    if not response.is_success:
+        raise UploadManualRequired(f"TikTok a refusé la publication ({response.status_code}).")
+    if not isinstance(body, dict) or not body:
+        raise UploadTransientError("Réponse TikTok illisible.")
+    return body
+
+
+async def _tiktok_post(
+    url: str, access_token: str, payload: dict[str, object]
+) -> dict[str, object]:
+    try:
+        async with httpx.AsyncClient(timeout=15) as client:
+            response = await client.post(
+                url,
+                headers={
+                    "Authorization": f"Bearer {access_token}",
+                    "Content-Type": "application/json; charset=UTF-8",
+                },
+                json=payload,
+            )
+    except httpx.HTTPError:
+        raise UploadTransientError("La connexion à TikTok a échoué.") from None
+    data = _tiktok_response(response).get("data")
+    if not isinstance(data, dict):
+        raise UploadTransientError("Réponse TikTok incomplète.")
+    return data
 
 
 async def query_tiktok_creator(access_token: str) -> TikTokCreatorInfo:
-    """Latest creator_info. A non-ok code means the user cannot post right now."""
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            TIKTOK_CREATOR,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json; charset=UTF-8",
-            },
-            json={},
-        )
-    if response.status_code in (401, 403):
-        return TikTokCreatorInfo(
-            nickname="",
-            username="",
-            avatar_url="",
-            privacy_level_options=[],
-            comment_disabled=True,
-            duet_disabled=True,
-            stitch_disabled=True,
-            max_video_post_duration_sec=0,
-            can_post=False,
-            block_reason="TikTok a refusé l'accès. Reconnectez le compte, puis réessayez.",
-        )
-    try:
-        body = response.json()
-    except Exception as exc:
-        raise UploadTransientError("Réponse TikTok illisible.") from exc
-    code, message = _tiktok_error_code(body if isinstance(body, dict) else {})
-    data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, dict):
-        data = {}
-    options = [str(item) for item in (data.get("privacy_level_options") or []) if str(item)]
-    blocked = response.status_code >= 400 or (code and code != "ok") or not options
+    """Latest creator_info. Never turn a refusal into a different privacy selection."""
     reason = None
-    if blocked:
-        reason = (
-            "TikTok n'accepte plus de publication sur ce compte pour le moment. "
-            "Réessayez plus tard."
-            if code in {"spam_risk_too_many_posts", "reached_active_user_cap"}
-            else (message or "TikTok n'autorise pas la publication pour le moment.")
-        )
+    try:
+        data = await _tiktok_post(TIKTOK_CREATOR, access_token, {})
+    except UploadManualRequired as exc:
+        data = {}
+        reason = exc.message
+    raw_options = data.get("privacy_level_options")
+    options = (
+        [str(item) for item in raw_options if item in TIKTOK_PRIVACY_LEVELS]
+        if isinstance(raw_options, list)
+        else []
+    )
+    if not options and not reason:
+        reason = "TikTok n'autorise pas la publication sur ce compte pour le moment."
+    duration = str(data.get("max_video_post_duration_sec") or 0)
     return TikTokCreatorInfo(
         nickname=str(data.get("creator_nickname") or ""),
         username=str(data.get("creator_username") or ""),
@@ -702,8 +857,8 @@ async def query_tiktok_creator(access_token: str) -> TikTokCreatorInfo:
         comment_disabled=bool(data.get("comment_disabled")),
         duet_disabled=bool(data.get("duet_disabled")),
         stitch_disabled=bool(data.get("stitch_disabled")),
-        max_video_post_duration_sec=int(data.get("max_video_post_duration_sec") or 0),
-        can_post=not blocked,
+        max_video_post_duration_sec=int(duration) if duration.isdecimal() else 0,
+        can_post=bool(options),
         block_reason=reason,
     )
 
@@ -711,30 +866,20 @@ async def query_tiktok_creator(access_token: str) -> TikTokCreatorInfo:
 async def fetch_tiktok_status(
     access_token: str, publish_id: str
 ) -> tuple[str, str | None, str | None]:
-    async with httpx.AsyncClient(timeout=30) as client:
-        response = await client.post(
-            TIKTOK_STATUS,
-            headers={
-                "Authorization": f"Bearer {access_token}",
-                "Content-Type": "application/json; charset=UTF-8",
-            },
-            json={"publish_id": publish_id},
-        )
-    if response.status_code in (401, 403):
-        raise UploadManualRequired(
-            "TikTok a refusé le suivi de publication. Reconnectez le compte."
-        )
-    if response.status_code >= 400:
-        raise UploadTransientError(f"Statut TikTok indisponible ({response.status_code}).")
-    body = response.json()
-    data = body.get("data") if isinstance(body, dict) else None
-    if not isinstance(data, dict):
-        raise UploadTransientError("Statut TikTok illisible.")
+    data = await _tiktok_post(TIKTOK_STATUS, access_token, {"publish_id": publish_id})
     status = str(data.get("status") or "")
-    ids = data.get("publicaly_available_post_id") or data.get("publicly_available_post_id") or []
-    post_id = str(ids[0]) if isinstance(ids, list) and ids else None
+    if not status:
+        raise UploadTransientError("Statut TikTok illisible.")
+    # TikTok's documented spelling is "publicaly".
+    ids = data.get("publicaly_available_post_id") or data.get("publicly_available_post_id")
+    post_id = str(ids[0]) if isinstance(ids, list) and ids and ids[0] else None
     reason = str(data.get("fail_reason") or "") or None
     return status, post_id, reason
+
+
+def tiktok_post_complete(status: str, post_id: str | None, privacy_level: str) -> bool:
+    """TikTok can report completion before a public video clears moderation."""
+    return status == "PUBLISH_COMPLETE" and (privacy_level != "PUBLIC_TO_EVERYONE" or bool(post_id))
 
 
 async def _put_tiktok_file(
@@ -758,122 +903,78 @@ async def _put_tiktok_file(
         # 206 while chunks remain, 201 when the file is complete.
         expected = {201, 200} if index == total - 1 else {206, 201, 200}
         if response.status_code not in expected:
-            raise UploadManualRequired(tiktok_failure_message(response))
+            _tiktok_response(response)
+            raise UploadManualRequired("Envoi du fichier TikTok refusé.")
         offset = end
 
 
-def _tiktok_rejected(code: str, message: str) -> str:
-    text = _TIKTOK_ERROR_TEXT.get(code) or message or "TikTok a refusé la publication."
-    return f"{text} ({code})"[:1000] if code else text[:1000]
-
-
-async def _tiktok_init(
-    client: httpx.AsyncClient, url: str, access_token: str, body: dict[str, object]
-) -> tuple[str, dict[str, object]]:
-    response = await client.post(
-        url,
-        headers={
-            "Authorization": f"Bearer {access_token}",
-            "Content-Type": "application/json; charset=UTF-8",
-        },
-        json=body,
-    )
-    try:
-        payload = response.json()
-    except Exception:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    code, _message = _tiktok_error_code(payload)
-    if response.status_code >= 400 or (code and code != "ok"):
-        if not code:
-            raise UploadManualRequired(tiktok_failure_message(response))
-        return code, payload
-    return "ok", payload
-
-
 async def _upload_tiktok(*, access_token: str, post: TikTokPost) -> UploadResult:
-    """Direct Post, then a private retry, then the inbox when the app is unaudited.
+    """Submit exactly one Direct Post with the creator's selected privacy level."""
+    data = await _tiktok_post(TIKTOK_INIT, access_token, tiktok_init_payload(post))
+    publish_id = str(data.get("publish_id") or "")
+    if not publish_id:
+        raise UploadManualRequired("TikTok n'a pas fourni d'identifiant de publication.")
+    pending = UploadResult(external_post_id=publish_id, external_url="", pending=True)
+    if post.video_url:
+        # The provider is now fetching the clip. Save the ID before any polling.
+        return pending
 
-    TikTok blocks /video/init/ for an unaudited client whose account is public,
-    even when privacy_level is SELF_ONLY. The inbox endpoint still accepts the file.
-    """
-    inbox = False
+    upload_url = str(data.get("upload_url") or "")
+    if not upload_url:
+        raise UploadManualRequired("TikTok n'a pas fourni d'URL d'envoi.")
     async with httpx.AsyncClient(timeout=120) as client:
-        code, payload = await _tiktok_init(
-            client, TIKTOK_INIT, access_token, tiktok_init_payload(post)
-        )
-        if (
-            code == "unaudited_client_can_only_post_to_private_accounts"
-            and post.privacy_level != "SELF_ONLY"
-        ):
-            post = replace(post, privacy_level="SELF_ONLY")
-            code, payload = await _tiktok_init(
-                client, TIKTOK_INIT, access_token, tiktok_init_payload(post)
-            )
-        if code == "unaudited_client_can_only_post_to_private_accounts":
-            inbox = True
-            log.info("tiktok_direct_post_unaudited", fallback="inbox")
-            code, payload = await _tiktok_init(
-                client, TIKTOK_INBOX, access_token, tiktok_inbox_payload(len(post.video_bytes))
-            )
-        if code != "ok":
-            message = ""
-            error = payload.get("error")
-            if isinstance(error, dict):
-                message = str(error.get("message") or "")
-            raise UploadManualRequired(_tiktok_rejected(code, message))
-        raw_data = payload.get("data")
-        data = raw_data if isinstance(raw_data, dict) else {}
-        publish_id = str(data.get("publish_id") or "")
-        upload_url = str(data.get("upload_url") or "")
-        if not publish_id or not upload_url:
-            raise UploadManualRequired("TikTok n'a pas fourni d'URL d'envoi.")
         await _put_tiktok_file(client, upload_url=upload_url, video=post.video_bytes)
-        if inbox:
-            return UploadResult(
-                external_post_id=publish_id,
-                external_url="https://www.tiktok.com/",
-                inbox=True,
-            )
-        try:
-            status, post_id, reason = await fetch_tiktok_status(access_token, publish_id)
-        except UploadTransientError:
-            # Do not retry the init: TikTok already accepted the file.
-            status, post_id, reason = "PROCESSING_UPLOAD", None, None
-    if status == "FAILED":
-        raise UploadManualRequired(reason or "TikTok a refusé la publication.")
+    try:
+        status, post_id, _reason = await fetch_tiktok_status(access_token, publish_id)
+    except (UploadManualRequired, UploadTransientError):
+        # Never repeat init after acceptance. The worker checks the same ID later.
+        return pending
     if status == "SEND_TO_USER_INBOX":
-        return UploadResult(
-            external_post_id=publish_id,
-            external_url="https://www.tiktok.com/",
-            inbox=True,
-        )
+        return UploadResult(external_post_id=publish_id, external_url="", inbox=True)
+    if not tiktok_post_complete(status, post_id, post.privacy_level):
+        return pending
     username = post.creator_username.strip().lstrip("@")
     url = (
         f"https://www.tiktok.com/@{quote(username)}/video/{quote(post_id)}"
         if username and post_id
-        else "https://www.tiktok.com/"
+        else ""
     )
-    return UploadResult(
-        external_post_id=publish_id,
-        external_url=url,
-        pending=status != "PUBLISH_COMPLETE",
-    )
+    return UploadResult(external_post_id=publish_id, external_url=url)
 
 
-def _meta_error_text(response: httpx.Response) -> str:
+def _instagram_response(response: httpx.Response) -> dict[str, object]:
+    """Separate retryable Graph errors from permission and media errors.
+
+    Never send the raw provider message to the UI. It may include a signed media URL.
+    """
     try:
         body = response.json()
-    except Exception:
-        return (response.text or "")[:240]
-    err = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(err, dict):
-        return (response.text or "")[:240]
-    message = str(err.get("message") or "")
-    code = err.get("code")
-    detail = f"{message} ({code})" if code else message
-    return detail[:300] or (response.text or "")[:240]
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    if response.is_success and not error:
+        if not isinstance(body, dict):
+            raise UploadTransientError("Réponse Instagram illisible.")
+        return body
+    detail = error if isinstance(error, dict) else {}
+    code = str(detail.get("code") or response.status_code)
+    if (
+        response.status_code >= 500
+        or response.status_code in (408, 429)
+        or detail.get("is_transient")
+        or code in {"1", "2", "4", "17", "32", "613", "80002"}
+        or str(detail.get("error_subcode")) == "2207027"  # Media not yet ready
+    ):
+        raise UploadTransientError(f"Instagram temporairement indisponible ({code}).")
+    if response.status_code in (401, 403) or code in {"10", "102", "190", "200"}:
+        raise UploadManualRequired(
+            f"Accès Instagram refusé ({code}). Reconnectez votre compte professionnel "
+            "et autorisez la publication."
+        )
+    raise UploadManualRequired(
+        f"Instagram a refusé le Reel ({code}). Vérifiez le format de la vidéo "
+        "et les autorisations de publication."
+    )
 
 
 async def _upload_instagram(
@@ -881,104 +982,74 @@ async def _upload_instagram(
     access_token: str,
     ig_user_id: str,
     caption: str,
-    video_bytes: bytes | None = None,
-    video_url: str | None = None,
+    video_url: str,
 ) -> UploadResult:
-    """Publish a Reel on graph.instagram.com. Bytes upload so Instagram does not fetch S3."""
-    async with httpx.AsyncClient(timeout=180) as client:
-        form: dict[str, str] = {
-            "media_type": "REELS",
-            "caption": caption[:2200],
-            "share_to_feed": "true",
-            "access_token": access_token,
-        }
-        if video_bytes:
-            form["upload_type"] = "resumable"
-        elif video_url:
-            form["video_url"] = video_url
-        else:
-            raise UploadTransientError("Fichier clip manquant pour Instagram.")
-        create = await client.post(f"{INSTAGRAM_GRAPH}/{ig_user_id}/media", data=form)
-        if create.status_code in (401, 403):
+    """Instagram Login pulls the file. Resumable upload requires Facebook Login."""
+    async with httpx.AsyncClient(timeout=20) as client:
+        create = await client.post(
+            f"{INSTAGRAM_GRAPH}/{ig_user_id}/media",
+            headers={"Authorization": f"Bearer {access_token}"},
+            json={
+                "media_type": "REELS",
+                "video_url": video_url,
+                "caption": caption[:2200],
+                "share_to_feed": True,
+            },
+        )
+    creation_id = str(_instagram_response(create).get("id") or "")
+    if not creation_id:
+        raise UploadTransientError("Instagram n'a pas renvoyé d'identifiant de conteneur.")
+    return UploadResult(external_post_id=creation_id, external_url="", pending=True)
+
+
+async def finish_instagram_reel(
+    access_token: str, creation_id: str, ig_user_id: str
+) -> UploadResult:
+    """Resume the same container in each worker invocation, even after a timeout."""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    async with httpx.AsyncClient(timeout=15) as client:
+        status = await client.get(
+            f"{INSTAGRAM_GRAPH}/{creation_id}",
+            params={"fields": "status_code"},
+            headers=headers,
+        )
+        code = _instagram_response(status).get("status_code")
+        if code == "PUBLISHED":
+            # A previous media_publish may have succeeded before a timeout.
+            return UploadResult(external_post_id=creation_id, external_url="")
+        if code == "IN_PROGRESS":
+            return UploadResult(external_post_id=creation_id, external_url="", pending=True)
+        if code in ("ERROR", "EXPIRED"):
             raise UploadManualRequired(
-                f"Instagram a refusé la création ({create.status_code}). "
-                f"{_meta_error_text(create)} Reconnectez le compte.".strip()[:1000]
+                f"Instagram n'a pas pu traiter le Reel ({code}). "
+                "Vérifiez la vidéo puis relancez la publication."
             )
-        if create.status_code >= 400:
-            raise UploadManualRequired(
-                f"Publication Instagram indisponible ({create.status_code}). "
-                f"{_meta_error_text(create)} "
-                "Vérifiez que le compte Instagram est un compte professionnel.".strip()[:1000]
-            )
-        created = create.json()
-        creation_id = str(created.get("id") or "")
-        if not creation_id:
-            raise UploadTransientError("Instagram n'a pas renvoyé de container id.")
-        if video_bytes:
-            uri = str(
-                created.get("uri")
-                or f"https://rupload.facebook.com/ig-api-upload/{META_GRAPH_VERSION}/{creation_id}"
-            )
-            uploaded = await client.post(
-                uri,
-                content=video_bytes,
-                headers={
-                    "Authorization": f"OAuth {access_token}",
-                    "offset": "0",
-                    "file_size": str(len(video_bytes)),
-                    "Content-Type": "application/octet-stream",
-                },
-            )
-            ok = False
-            try:
-                ok = bool(uploaded.json().get("success"))
-            except Exception:
-                ok = False
-            if uploaded.status_code >= 400 or not ok:
-                raise UploadManualRequired(
-                    f"Envoi Instagram échoué ({uploaded.status_code}). "
-                    f"{_meta_error_text(uploaded)}".strip()[:1000]
-                )
-        # Poll container until finished (Meta asks callers to wait before publish).
-        for _ in range(20):
-            status = await client.get(
-                f"{INSTAGRAM_GRAPH}/{creation_id}",
-                params={"fields": "status_code", "access_token": access_token},
-            )
-            body = status.json() if status.status_code < 400 else {}
-            code = str(body.get("status_code") or "")
-            if code == "FINISHED":
-                break
-            if code in {"ERROR", "EXPIRED"}:
-                raise UploadManualRequired(
-                    f"Container Instagram en erreur ({code}). {_meta_error_text(status)}".strip()[
-                        :1000
-                    ]
-                )
-            await _sleep(3)
-        else:
-            raise UploadTransientError("Container Instagram toujours en traitement.")
+        if code != "FINISHED":
+            raise UploadTransientError("Statut du Reel Instagram inconnu.")
         publish = await client.post(
             f"{INSTAGRAM_GRAPH}/{ig_user_id}/media_publish",
-            data={"creation_id": creation_id, "access_token": access_token},
+            headers=headers,
+            json={"creation_id": creation_id},
         )
-        if publish.status_code >= 400:
-            raise UploadManualRequired(
-                f"Publication Instagram échouée ({publish.status_code}). "
-                f"{_meta_error_text(publish)}".strip()[:1000]
-            )
-        media_id = str(publish.json().get("id") or creation_id)
-        permalink = await client.get(
-            f"{INSTAGRAM_GRAPH}/{media_id}",
-            params={"fields": "permalink", "access_token": access_token},
-        )
+        media_id = str(_instagram_response(publish).get("id") or "")
+        if not media_id:
+            # Check the same container on the next tick to resolve ambiguous success.
+            return UploadResult(external_post_id=creation_id, external_url="", pending=True)
         link = ""
-        if permalink.status_code < 400:
-            link = str(permalink.json().get("permalink") or "")
-    return UploadResult(
-        external_post_id=media_id,
-        external_url=link or f"https://www.instagram.com/reel/{quote(media_id)}/",
-    )
+        try:
+            permalink = await client.get(
+                f"{INSTAGRAM_GRAPH}/{media_id}",
+                params={"fields": "permalink"},
+                headers=headers,
+                timeout=5,
+            )
+            body = permalink.json() if permalink.is_success else {}
+            if isinstance(body, dict):
+                link = str(body.get("permalink") or "")
+        except (httpx.HTTPError, ValueError):
+            # The post is already live. A media ID is not an Instagram shortcode.
+            log.info("instagram_permalink_unavailable")
+    return UploadResult(external_post_id=media_id, external_url=link)
 
 
 def _caption(title: str, description: str) -> str:
@@ -986,10 +1057,10 @@ def _caption(title: str, description: str) -> str:
     return "\n\n".join(parts)[:2200]
 
 
-def _google_creds(settings: Settings) -> tuple[str, str] | None:
+def youtube_credentials(settings: Settings) -> tuple[str, str] | None:
     cid = (settings.social_google_client_id or "").strip()
     secret = (
-        settings.social_google_client_secret.get_secret_value()
+        settings.social_google_client_secret.get_secret_value().strip()
         if settings.social_google_client_secret
         else ""
     )
@@ -1006,22 +1077,6 @@ def _tiktok_creds(settings: Settings) -> tuple[str, str] | None:
     return (cid, secret) if cid and secret else None
 
 
-def _meta_creds(settings: Settings) -> tuple[str, str] | None:
-    cid = (settings.social_meta_app_id or "").strip()
-    secret = (
-        settings.social_meta_app_secret.get_secret_value()
-        if settings.social_meta_app_secret
-        else ""
-    )
-    return (cid, secret) if cid and secret else None
-
-
-async def _sleep(seconds: float) -> None:
-    import asyncio
-
-    await asyncio.sleep(seconds)
-
-
 def platform_needs_bytes(platform: SocialPlatform) -> bool:
-    # TikTok and YouTube send the file. Instagram receives a public URL.
+    # Legacy FILE_UPLOAD clients still need bytes. Hosted clips use TikTok URL pull.
     return platform in (SocialPlatform.YOUTUBE, SocialPlatform.TIKTOK)

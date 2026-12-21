@@ -2,13 +2,16 @@ import type { Metadata } from "next";
 import { getLocale, getTranslations } from "next-intl/server";
 import { Suspense } from "react";
 
+import { AutoRefresh } from "@/components/app/auto-refresh";
 import { CancelPublicationButton } from "@/components/app/cancel-publication-button";
+import { PublicationError } from "@/components/app/publication-error";
 import { TikTokCalendarPost } from "@/components/app/tiktok-post-form";
 import { ButtonLink } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle, Skeleton } from "@/components/ui/primitives";
 import type { Locale } from "@/i18n/config";
 import { getClips, getSocialAccounts, getSocialPublications, requireSession } from "@/lib/dal";
 import { formatDateTime } from "@/lib/format";
+import { canSubmitPublication, isPublishing } from "@/lib/publications";
 
 export async function generateMetadata(): Promise<Metadata> {
   const t = await getTranslations("calendar");
@@ -52,6 +55,7 @@ async function Calendar() {
 
   return (
     <div className="space-y-8">
+      {publications.items.some(isPublishing) ? <AutoRefresh intervalMs={8000} attempts={45} /> : null}
       <div>
         <p className="text-xs font-medium tracking-[0.16em] text-ink-400 uppercase">{t("eyebrow")}</p>
         <h1 className="mt-2 text-3xl font-semibold tracking-tight text-white">{t("title")}</h1>
@@ -60,7 +64,9 @@ async function Calendar() {
 
       {tiktokConnected ? (
         <TikTokCalendarPost
-          clips={clips.items.map((clip) => ({
+          clips={clips.items.filter((clip) =>
+            canSubmitPublication(clip.publications?.find((item) => item.platform === "tiktok")),
+          ).map((clip) => ({
             id: clip.id,
             title: clip.title,
             download_available: clip.download_available,
@@ -76,7 +82,7 @@ async function Calendar() {
             <ButtonLink href="/clips" size="sm">
               {t("viewClips")}
             </ButtonLink>
-            <ButtonLink href="/settings" variant="secondary" size="sm">
+            <ButtonLink href="/settings#social" variant="secondary" size="sm">
               {t("socialSettings")}
             </ButtonLink>
           </div>
@@ -85,9 +91,8 @@ async function Calendar() {
         <ul className="space-y-3">
           {publications.items.map((item) => {
             const when = item.scheduled_at || item.published_at || item.created_at;
-            const canCancel = ["draft", "scheduled", "queued", "failed", "manual_required"].includes(
-              item.status,
-            );
+            const canCancel = !item.has_remote_post && !item.external_url &&
+              ["draft", "scheduled", "queued", "failed", "manual_required"].includes(item.status);
             const statusKey = `status.${item.status}` as
               | "status.draft"
               | "status.scheduled"
@@ -114,8 +119,8 @@ async function Calendar() {
                       </Badge>
                     </div>
                     <p className="text-sm text-ink-400">{formatDateTime(when, timeZone, locale)}</p>
-                    {item.last_error ? (
-                      <p className="text-sm text-warn-300">{item.last_error}</p>
+                    {item.last_error && item.status !== "canceled" ? (
+                      <PublicationError platform={item.platform} message={item.last_error} />
                     ) : null}
                     {item.external_url ? (
                       <a
@@ -124,13 +129,13 @@ async function Calendar() {
                         rel="noreferrer"
                         className="text-sm text-brand-300 hover:underline"
                       >
-                        {t("openPublication")}
+                        {item.status === "published" ? t("openPublication") : t("openOnPlatform")}
                       </a>
                     ) : null}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {item.clip_id ? (
-                      <ButtonLink href="/clips" variant="secondary" size="sm">
+                      <ButtonLink href={`/clips?clip=${item.clip_id}`} variant="secondary" size="sm">
                         {tn("clips")}
                       </ButtonLink>
                     ) : null}

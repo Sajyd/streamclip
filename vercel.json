@@ -18,7 +18,7 @@
       "entrypoint": "main:app",
       "functions": {
         "main.py": {
-          "maxDuration": 60,
+          "maxDuration": 120,
           "memory": 3008,
           "includeFiles": "{migrations/**,alembic.ini}"
         }

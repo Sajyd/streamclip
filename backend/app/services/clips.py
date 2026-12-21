@@ -19,6 +19,15 @@ from app.services.auth import Principal
 
 
 @dataclass(frozen=True)
+class ClipPublication:
+    platform: str
+    status: str
+    external_url: str | None
+    last_error: str | None
+    has_remote_post: bool
+
+
+@dataclass(frozen=True)
 class ClipRow:
     id: uuid.UUID
     title: str
@@ -37,7 +46,7 @@ class ClipRow:
     error: str | None = None
     preview_key: str | None = None
     live_title: str | None = None
-    publications: tuple[tuple[str, str, str | None], ...] = ()
+    publications: tuple[ClipPublication, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -151,7 +160,7 @@ async def list_clips(
             )
         ).all():
             live_titles[row.id] = (row.title or "").strip() or "Live"
-    publications: dict[uuid.UUID, list[tuple[str, str, str | None]]] = {}
+    publications: dict[uuid.UUID, list[ClipPublication]] = {}
     for pub in (
         await session.execute(
             select(SocialPublication)
@@ -162,9 +171,17 @@ async def list_clips(
         if pub.clip_id is None:
             continue
         bucket = publications.setdefault(pub.clip_id, [])
-        if any(item[0] == pub.platform.value for item in bucket):
+        if any(item.platform == pub.platform.value for item in bucket):
             continue
-        bucket.append((pub.platform.value, pub.status.value, pub.external_url))
+        bucket.append(
+            ClipPublication(
+                platform=pub.platform.value,
+                status=pub.status.value,
+                external_url=pub.external_url,
+                last_error=pub.last_error,
+                has_remote_post=bool(pub.external_post_id or pub.external_url),
+            )
+        )
 
     rows: list[ClipRow] = []
     for clip in clips:

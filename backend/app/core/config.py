@@ -81,6 +81,9 @@ class Settings(BaseSettings):
     social_youtube_api_key: SecretStr | None = None
     social_tiktok_client_key: str | None = None
     social_tiktok_client_secret: SecretStr | None = None
+    # Instagram Login has its own credentials within a Meta app.
+    social_instagram_app_id: str | None = None
+    social_instagram_app_secret: SecretStr | None = None
     social_meta_app_id: str | None = None
     social_meta_app_secret: SecretStr | None = None
     social_instagram_webhook_verify_token: SecretStr | None = None

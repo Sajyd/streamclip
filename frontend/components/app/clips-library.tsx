@@ -1,6 +1,6 @@
 "use client";
 
-import { useActionState, useEffect, useRef, useState } from "react";
+import { useActionState, useEffect, useEffectEvent, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
 
 import {
@@ -10,12 +10,14 @@ import {
   type ClipQuery,
   type DownloadState,
 } from "@/app/actions/clips";
+import { PublicationError } from "@/components/app/publication-error";
 import { TikTokPostForm } from "@/components/app/tiktok-post-form";
 import { buttonClasses } from "@/components/ui/button";
 import { Badge, Card, CardDescription, CardTitle } from "@/components/ui/primitives";
 import { toast, useActionToast } from "@/components/ui/toast";
 import { idleState, type FormState } from "@/lib/form-state";
 import { formatDateTime } from "@/lib/format";
+import { canSubmitPublication, isPublishing } from "@/lib/publications";
 import type { Clip, ClipLibrary, ClipPublication } from "@/types/api";
 
 const CATEGORY_IDS = [
@@ -63,12 +65,14 @@ function statusLabel(status: string, t: (key: string) => string): string {
   return status;
 }
 
-function publicationTone(status: string): "ok" | "brand" | "danger" | "warn" {
-  if (status === "published") return "ok";
-  if (status === "manual_required" || status === "scheduled") return "warn";
-  if (status === "failed" || status === "canceled") return "danger";
-  return "brand";
-}
+const PUBLICATION_LABELS = {
+  published: ["publishedOn", "ok"],
+  scheduled: ["scheduledOn", "brand"],
+  manual_required: ["publishNeedsYou", "warn"],
+  failed: ["publishFailed", "danger"],
+  canceled: ["publishCanceled", "neutral"],
+  draft: ["publishDraft", "neutral"],
+} as const;
 
 function PublicationPills({ items }: { items: ClipPublication[] }) {
   const t = useTranslations("clipsUi");
@@ -77,21 +81,21 @@ function PublicationPills({ items }: { items: ClipPublication[] }) {
     <div className="mt-2 flex flex-wrap gap-1.5">
       {items.map((item) => {
         const label = PLATFORM_LABELS[item.platform] ?? item.platform;
-        const text =
-          item.status === "published"
-            ? t("publishedOn", { platform: label })
-            : item.status === "manual_required"
-              ? t("publishNeedsYou", { platform: label })
-              : item.status === "failed"
-                ? t("publishFailed", { platform: label })
-                : t("publishingOn", { platform: label });
-        const pill = <Badge tone={publicationTone(item.status)}>{text}</Badge>;
-        return item.external_url && item.status === "published" ? (
-          <a key={item.platform} href={item.external_url} target="_blank" rel="noreferrer">
-            {pill}
-          </a>
-        ) : (
-          <span key={item.platform}>{pill}</span>
+        const [key, tone] = PUBLICATION_LABELS[item.status as keyof typeof PUBLICATION_LABELS]
+          ?? ["publishingOn", "brand"];
+        const pill = <Badge tone={tone}>{t(key, { platform: label })}</Badge>;
+        const problem = item.status === "failed" || item.status === "manual_required";
+        return (
+          <div key={item.platform} className={problem ? "w-full space-y-1" : undefined}>
+            {item.external_url ? (
+              <a href={item.external_url} target="_blank" rel="noreferrer" className="hover:underline">
+                {pill}
+              </a>
+            ) : pill}
+            {problem && item.last_error ? (
+              <PublicationError platform={item.platform} message={item.last_error} />
+            ) : null}
+          </div>
         );
       })}
     </div>
@@ -123,10 +127,10 @@ function PublishButton({
       <input type="hidden" name="platform" value={platform} />
       <button
         type="submit"
-        disabled={pending}
+        disabled={pending || state.status === "success"}
         className={buttonClasses({ variant: "secondary", size: "sm" })}
       >
-        {pending
+        {pending || state.status === "success"
           ? t("sending")
           : t("publishOn", { platform: PLATFORM_LABELS[platform] ?? platform })}
       </button>
@@ -228,9 +232,7 @@ export function ClipsLibrary({
     (clip) =>
       clip.status === "queued" ||
       clip.status === "rendering" ||
-      (clip.publications ?? []).some((item) =>
-        ["queued", "uploading", "processing", "scheduled"].includes(item.status),
-      ),
+      clip.publications?.some((item) => isPublishing(item) || item.status === "scheduled"),
   );
 
   function currentQuery(offset = 0): ClipQuery {
@@ -315,11 +317,13 @@ export function ClipsLibrary({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nextOffset, q, live, dateFrom, dateTo, loading]);
 
+  const refreshVisible = useEffectEvent(() => {
+    if (!loading && document.visibilityState !== "hidden") void reload();
+  });
+
   useEffect(() => {
     if (!rendering) return;
-    const timer = window.setInterval(() => {
-      void reload();
-    }, 8000);
+    const timer = window.setInterval(refreshVisible, 8000);
     return () => window.clearInterval(timer);
   }, [rendering]);
 
@@ -439,7 +443,8 @@ export function ClipsLibrary({
                   </div>
                   <div className="flex shrink-0 flex-wrap justify-end gap-2">
                     <DownloadButton clip={clip} />
-                    {clip.download_available && platforms.includes("tiktok") ? (
+                    {clip.download_available && platforms.includes("tiktok") &&
+                      canSubmitPublication(clip.publications?.find((item) => item.platform === "tiktok")) ? (
                       <TikTokPostForm
                         clipId={clip.id}
                         defaultTitle={clip.title}
@@ -450,7 +455,8 @@ export function ClipsLibrary({
                     ) : null}
                     {clip.download_available && platforms.length > 0
                       ? platforms
-                          .filter((platform) => platform !== "tiktok")
+                          .filter((platform) => platform !== "tiktok" &&
+                            canSubmitPublication(clip.publications?.find((item) => item.platform === platform)))
                           .map((platform) => (
                             <PublishButton
                               key={platform}
@@ -463,9 +469,9 @@ export function ClipsLibrary({
                           ))
                       : null}
                     {clip.download_available && platforms.length === 0 ? (
-                      <p className="max-w-48 text-right text-xs text-ink-500">
+                      <a href="/settings#social" className="max-w-48 text-right text-xs text-brand-300 hover:underline">
                         {t("connectToPublish")}
-                      </p>
+                      </a>
                     ) : null}
                   </div>
                 </div>

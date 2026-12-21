@@ -26,6 +26,9 @@ export async function saveIngestSourceAction(
     mode: text(formData, `mode_${index}`) === "rtmp" ? "rtmp" : "watch",
     platform: platformOf(text(formData, `platform_${index}`)),
     channel: text(formData, `channel_${index}`).trim(),
+    ...(formData.has(`auto_publish_${index}`)
+      ? { auto_publish: text(formData, `auto_publish_${index}`).split(",").filter(Boolean) }
+      : {}),
   }));
   const result = await authorized((token) =>
     api<IngestSource>("/ingest/source", {

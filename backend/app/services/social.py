@@ -36,12 +36,11 @@ from app.services import social_upload
 log = structlog.get_logger(__name__)
 
 YOUTUBE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
-YOUTUBE_TOKEN = "https://oauth2.googleapis.com/token"
-YOUTUBE_SCOPES = "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly"
+YOUTUBE_SCOPES = " ".join(social_upload.YOUTUBE_PERMISSIONS)
 TIKTOK_AUTH = "https://www.tiktok.com/v2/auth/authorize/"
 INSTAGRAM_AUTH = "https://www.instagram.com/oauth/authorize"
 # Instagram API with Instagram Login. Facebook Login is hidden on this dialog.
-INSTAGRAM_SCOPES = "instagram_business_basic,instagram_business_content_publish"
+INSTAGRAM_SCOPES = ",".join(social_upload.INSTAGRAM_PERMISSIONS)
 
 
 @dataclass(frozen=True)
@@ -51,6 +50,7 @@ class SocialAccountRow:
     status: str
     display_name: str
     connected_at: datetime
+    last_error: str | None
     auto_publish: bool = False
 
 
@@ -128,11 +128,20 @@ def _parse_state(settings: Settings, state: str) -> dict[str, Any]:
             raise ValueError("bad sig")
         pad = "=" * (-len(body) % 4)
         payload = json.loads(base64.urlsafe_b64decode(body + pad))
-        if int(payload["exp"]) < int(datetime.now(UTC).timestamp()):
+        if not isinstance(payload, dict) or int(payload["exp"]) < int(datetime.now(UTC).timestamp()):
             raise ValueError("expired")
         return payload
     except Exception as exc:
         raise AppError("Session OAuth invalide ou expirée.", code="oauth_state_invalid", status_code=400) from exc
+
+
+def callback_platform(settings: Settings, state: str | None) -> str | None:
+    if not state:
+        return None
+    try:
+        return platform_or_raise(str(_parse_state(settings, state).get("platform"))).value
+    except AppError:
+        return None
 
 
 def redirect_uri(settings: Settings) -> str:
@@ -144,12 +153,7 @@ def redirect_uri(settings: Settings) -> str:
 
 def credentials_for(settings: Settings, platform: SocialPlatform) -> tuple[str, str] | None:
     if platform is SocialPlatform.YOUTUBE:
-        cid = (settings.social_google_client_id or "").strip()
-        secret = (
-            settings.social_google_client_secret.get_secret_value()
-            if settings.social_google_client_secret
-            else ""
-        )
+        return social_upload.youtube_credentials(settings)
     elif platform is SocialPlatform.TIKTOK:
         cid = (settings.social_tiktok_client_key or "").strip()
         secret = (
@@ -158,12 +162,7 @@ def credentials_for(settings: Settings, platform: SocialPlatform) -> tuple[str, 
             else ""
         )
     else:
-        cid = (settings.social_meta_app_id or "").strip()
-        secret = (
-            settings.social_meta_app_secret.get_secret_value()
-            if settings.social_meta_app_secret
-            else ""
-        )
+        return social_upload.instagram_credentials(settings)
     if cid and secret:
         return cid, secret
     return None
@@ -201,7 +200,7 @@ def build_authorize_url(settings: Settings, platform: SocialPlatform, state: str
                     "client_key": client_id,
                     "redirect_uri": cb,
                     "response_type": "code",
-                    "scope": "user.info.basic,video.publish,video.upload",
+                    "scope": "user.info.basic,video.publish",
                     "state": state,
                 }
             )
@@ -214,7 +213,8 @@ def build_authorize_url(settings: Settings, platform: SocialPlatform, state: str
                 "redirect_uri": cb,
                 "response_type": "code",
                 "scope": INSTAGRAM_SCOPES,
-                "enable_fb_login": "false",
+                "enable_fb_login": "0",
+                "force_authentication": "1",
                 "state": state,
             }
         )
@@ -241,6 +241,7 @@ async def list_accounts(
             display_name=row.display_name,
             connected_at=row.created_at,
             auto_publish=row.platform.value in auto,
+            last_error=row.last_error,
         )
         for row in rows
     ]
@@ -324,64 +325,6 @@ async def upsert_account(
     return existing
 
 
-def _google_error_reason(response: httpx.Response) -> str:
-    try:
-        body = response.json()
-    except Exception:
-        return ""
-    err = body.get("error") if isinstance(body, dict) else None
-    if not isinstance(err, dict):
-        return ""
-    errors = err.get("errors") or []
-    if errors and isinstance(errors[0], dict) and errors[0].get("reason"):
-        return str(errors[0]["reason"])[:80]
-    return str(err.get("status") or "")[:80]
-
-
-async def _youtube_identity(
-    client: httpx.AsyncClient,
-    *,
-    access_token: str,
-    user_id: uuid.UUID,
-) -> tuple[str, str]:
-    """Channel title when YouTube returns one. A refused channel lookup still connects.
-
-    Do not attach an API key: the OAuth client and the key live in different
-    Google projects, and YouTube answers 400 when both are sent.
-    """
-    headers = {"Authorization": f"Bearer {access_token}"}
-    params: dict[str, str] = {"part": "snippet", "mine": "true"}
-    me = await client.get(
-        "https://www.googleapis.com/youtube/v3/channels",
-        params=params,
-        headers=headers,
-    )
-    if me.status_code < 400:
-        items = me.json().get("items") or []
-        if items:
-            channel = items[0]
-            snippet = channel.get("snippet") or {}
-            title = str(snippet.get("title") or "YouTube")[:200]
-            return str(channel["id"])[:128], title
-    else:
-        log.warning(
-            "youtube_channel_lookup_skipped",
-            status=me.status_code,
-            reason=_google_error_reason(me),
-        )
-
-    info = await client.get(
-        "https://oauth2.googleapis.com/tokeninfo",
-        params={"access_token": access_token},
-    )
-    if info.status_code < 400:
-        body = info.json()
-        subject = str(body.get("sub") or body.get("user_id") or "")
-        if subject:
-            return f"google-{subject}"[:128], "YouTube"
-    return f"youtube-{user_id}"[:128], "YouTube"
-
-
 async def complete_oauth(
     session: AsyncSession,
     settings: Settings,
@@ -399,56 +342,18 @@ async def complete_oauth(
         raise ServiceUnavailableError(
             "Identifiants OAuth manquants.", code="oauth_credentials_missing"
         )
-    client_id, client_secret = creds
     cb = redirect_uri(settings)
-
-    if platform is SocialPlatform.YOUTUBE:
-        async with httpx.AsyncClient(timeout=30) as client:
-            token_res = await client.post(
-                YOUTUBE_TOKEN,
-                data={
-                    "code": code,
-                    "client_id": client_id,
-                    "client_secret": client_secret,
-                    "redirect_uri": cb,
-                    "grant_type": "authorization_code",
-                },
-            )
-            if token_res.status_code >= 400:
-                log.warning("youtube_token_exchange_failed", status=token_res.status_code)
-                raise AppError(
-                    "Google a refusé l'échange du code. Relancez la connexion YouTube.",
-                    code="oauth_exchange_failed",
-                    status_code=400,
-                )
-            tokens = token_res.json()
-            external_id, display_name = await _youtube_identity(
-                client,
-                access_token=str(tokens["access_token"]),
-                user_id=user_id,
-            )
-        return await upsert_account(
-            session,
-            settings,
-            organization_id=organization_id,
-            user_id=user_id,
-            platform=platform,
-            external_account_id=external_id,
-            display_name=display_name,
-            access_token=tokens["access_token"],
-            refresh_token=tokens.get("refresh_token"),
-            scopes=YOUTUBE_SCOPES.split(),
-            expires_at=datetime.now(UTC) + timedelta(seconds=int(tokens.get("expires_in") or 3600)),
-        )
-
-    from app.services import social_upload
-
     try:
-        if platform is SocialPlatform.TIKTOK:
+        if platform is SocialPlatform.YOUTUBE:
+            exchanged = await social_upload.exchange_youtube_code(
+                settings, code=code, redirect_uri=cb
+            )
+            scopes = YOUTUBE_SCOPES.split()
+        elif platform is SocialPlatform.TIKTOK:
             exchanged = await social_upload.exchange_tiktok_code(
                 settings, code=code, redirect_uri=cb
             )
-            scopes = ["user.info.basic", "video.publish", "video.upload"]
+            scopes = ["user.info.basic", "video.publish"]
         else:
             exchanged = await social_upload.exchange_instagram_code(
                 settings, code=code, redirect_uri=cb
@@ -456,6 +361,8 @@ async def complete_oauth(
             scopes = INSTAGRAM_SCOPES.split(",")
     except social_upload.UploadManualRequired as exc:
         raise AppError(exc.message, code="oauth_exchange_failed", status_code=400) from exc
+    except social_upload.UploadTransientError as exc:
+        raise ServiceUnavailableError(str(exc), code="oauth_exchange_unavailable") from exc
 
     return await upsert_account(
         session,
@@ -524,6 +431,7 @@ class PublicationRow:
     published_at: datetime | None
     external_url: str | None
     last_error: str | None
+    has_remote_post: bool
     created_at: datetime
 
 
@@ -547,7 +455,7 @@ class TikTokComposer:
 
 
 def clip_pull_url(settings: Settings, storage_key: str) -> str:
-    """Signed URL on our domain. TikTok Direct Post uploads the file itself."""
+    """Short-lived pull URL on the domain verified with TikTok."""
     exp = int((datetime.now(UTC) + timedelta(hours=6)).timestamp())
     body = base64.urlsafe_b64encode(
         json.dumps({"k": storage_key, "e": exp}, separators=(",", ":")).encode()
@@ -575,6 +483,43 @@ def parse_pull_token(settings: Settings, token: str) -> str:
         raise NotFoundError("Lien vidéo expiré.", code="pull_token_invalid") from exc
 
 
+async def account_token(settings: Settings, account: SocialAccount) -> str:
+    """The caller holds a row lock until any refreshed credentials are committed."""
+    token = unseal_token(settings, account.access_token_encrypted)
+    if not token or token == "dev-token" or account.status != SocialAccountStatus.CONNECTED:
+        raise social_upload.UploadManualRequired(
+            "Compte social non connecté. Reconnectez le compte dans les paramètres."
+        )
+    instagram = account.platform == SocialPlatform.INSTAGRAM
+    expiry = account.token_expires_at
+    margin = timedelta(days=7) if instagram else timedelta(minutes=2)
+    if expiry and expiry > datetime.now(UTC) + margin:
+        return token
+
+    refresh = unseal_token(settings, account.refresh_token_encrypted)
+    rotated: str | None
+    expires: datetime | None
+    if instagram:
+        token, rotated, expires = await social_upload.refresh_instagram_token(token)
+    elif not refresh:
+        raise social_upload.UploadManualRequired(
+            "Autorisation expirée. Reconnectez le compte pour autoriser la publication."
+        )
+    elif account.platform == SocialPlatform.TIKTOK:
+        token, rotated, expires = await social_upload.refresh_tiktok_token(
+            settings, refresh_token=refresh
+        )
+    else:
+        token, rotated, expires = await social_upload.refresh_youtube_token(
+            settings, refresh_token=refresh
+        )
+    account.access_token_encrypted = seal_token(settings, token)
+    if rotated:
+        account.refresh_token_encrypted = seal_token(settings, rotated)
+    account.token_expires_at = expires
+    return token
+
+
 async def _ready_tiktok_clip(
     session: AsyncSession,
     settings: Settings,
@@ -592,20 +537,13 @@ async def _ready_tiktok_clip(
                 SocialAccount.organization_id == organization_id,
                 SocialAccount.platform == SocialPlatform.TIKTOK,
                 SocialAccount.status == SocialAccountStatus.CONNECTED,
-            )
+            ).with_for_update()
         )
     ).scalars().first()
     if account is None:
         raise AppError(
             "Connectez TikTok dans Paramètres avant de publier.",
             code="no_connected_account",
-            status_code=400,
-        )
-    access = unseal_token(settings, account.access_token_encrypted)
-    if not access or access == "dev-token":
-        raise AppError(
-            "Reconnectez TikTok : le jeton d'accès est absent.",
-            code="tiktok_token_missing",
             status_code=400,
         )
     if clip.current_version_id is None:
@@ -629,7 +567,7 @@ async def _ready_tiktok_clip(
     span = int(props.get("relativeEndMs") or 0) - int(props.get("relativeStartMs") or 0)
     duration_ms = span if span > 0 else int(version.duration_ms or 0)
     return (
-        access,
+        await account_token(settings, account),
         duration_ms,
         bool(props.get("showWatermark")),
         clip.highlight_candidate_id,
@@ -675,11 +613,19 @@ async def tiktok_composer(
     clip_id: uuid.UUID,
 ) -> TikTokComposer:
     """Fresh creator_info plus clip checks for the Post to TikTok page."""
-    async with ctx.db.system_tx() as session:
-        access, duration_ms, watermarked, highlight_id, storage_key = await _ready_tiktok_clip(
-            session, ctx.settings, organization_id=organization_id, clip_id=clip_id
-        )
-    info = await social_upload.query_tiktok_creator(access)
+    try:
+        async with ctx.db.system_tx() as session:
+            access, duration_ms, watermarked, highlight_id, storage_key = await _ready_tiktok_clip(
+                session, ctx.settings, organization_id=organization_id, clip_id=clip_id
+            )
+        info = await social_upload.query_tiktok_creator(access)
+    except social_upload.UploadManualRequired as exc:
+        raise AppError(exc.message, code="tiktok_creator_blocked") from exc
+    except (httpx.HTTPError, social_upload.UploadTransientError) as exc:
+        raise ServiceUnavailableError(
+            "TikTok est temporairement indisponible. Réessayez plus tard.",
+            code="tiktok_unavailable",
+        ) from exc
     preview = None
     if ctx.storage is not None:
         preview = await ctx.storage.presigned_download_url(storage_key, expires_seconds=3600)
@@ -768,12 +714,14 @@ async def queue_publish(
     scheduled_at: datetime | None = None,
     title: str | None = None,
     tiktok_options: dict[str, Any] | None = None,
+    automatic: bool = False,
 ) -> list[SocialPublication]:
-    clip = await session.get(Clip, clip_id)
-    if clip is None or clip.organization_id != organization_id:
+    clip = await session.get(Clip, clip_id, with_for_update=True)
+    if clip is None or clip.organization_id != organization_id or clip.deleted_at is not None:
         raise NotFoundError("Clip introuvable.", code="clip_not_found")
     settings_row = await session.get(OrganizationSettings, organization_id)
-    auto = list((settings_row.preference_profile or {}).get("auto_publish_platforms") or [])
+    profile = (settings_row.preference_profile if settings_row else None) or {}
+    auto = list(profile.get("auto_publish_platforms") or [])
     wanted = platforms if platforms is not None else auto
     if not wanted:
         raise AppError(
@@ -783,7 +731,7 @@ async def queue_publish(
         )
     allowed = {p.value for p in SocialPlatform}
     plats = [SocialPlatform(p) for p in wanted if p in allowed]
-    if SocialPlatform.TIKTOK in plats and not tiktok_options:
+    if SocialPlatform.TIKTOK in plats and not automatic and not tiktok_options:
         raise AppError(
             "La publication TikTok exige le formulaire de consentement.",
             code="tiktok_form_required",
@@ -804,13 +752,42 @@ async def queue_publish(
             code="no_connected_account",
             status_code=400,
         )
+    previous = (
+        await session.scalars(
+            select(SocialPublication).where(
+                SocialPublication.organization_id == organization_id,
+                SocialPublication.clip_id == clip.id,
+                SocialPublication.clip_version_id == clip.current_version_id,
+                SocialPublication.social_account_id.in_([a.id for a in accounts]),
+            ).with_for_update()
+        )
+    ).all()
     now = datetime.now(UTC)
     future = scheduled_at is not None and scheduled_at > now
     created: list[SocialPublication] = []
     for account in accounts:
+        prior = [p for p in previous if p.social_account_id == account.id]
+        if automatic and prior:
+            continue
+        if any(
+            p.external_post_id or p.external_url or p.status in (
+                PublicationStatus.SCHEDULED, PublicationStatus.QUEUED, PublicationStatus.UPLOADING,
+                PublicationStatus.PROCESSING, PublicationStatus.PUBLISHED,
+            ) for p in prior
+        ):
+            raise AppError(
+                "Ce clip a déjà été envoyé ou programmé pour ce compte.",
+                code="publication_already_sent", status_code=409,
+            )
         is_tiktok = account.platform is SocialPlatform.TIKTOK
+        if is_tiktok and tiktok_options:
+            # Retire only the placeholder created by this render.
+            for item in prior:
+                if item.status == PublicationStatus.MANUAL_REQUIRED and not item.post_options:
+                    await session.delete(item)
+        publication_id = uuid7()
         pub = SocialPublication(
-            id=uuid7(),
+            id=publication_id,
             organization_id=organization_id,
             clip_id=clip.id,
             clip_version_id=clip.current_version_id,
@@ -823,8 +800,13 @@ async def queue_publish(
             privacy=str(tiktok_options["privacy_level"]) if is_tiktok and tiktok_options else None,
             post_options=dict(tiktok_options) if is_tiktok and tiktok_options else None,
             scheduled_at=scheduled_at if future else None,
-            idempotency_key=f"pub:{clip.id}:{account.id}:{uuid7().hex[:8]}",
+            idempotency_key=f"pub:{publication_id}",
         )
+        if is_tiktok and automatic:
+            pub.status = PublicationStatus.MANUAL_REQUIRED
+            pub.last_error = (
+                "Choisissez la visibilité et confirmez la publication de ce clip sur TikTok."
+            )
         session.add(pub)
         created.append(pub)
     await session.flush()
@@ -839,8 +821,8 @@ async def maybe_queue_auto_publish(
 ) -> list[SocialPublication]:
     """Queue the platforms armed on this clip's live. Never raises for an empty choice.
 
-    TikTok is sent as a public post with interactions and commercial disclosure
-    left off. An unaudited app falls back to a private post, then the inbox.
+    TikTok requires the creator to preview and approve each post. Prepare a
+    review item without inferring consent or visibility from a slot preference.
     Free plans are excluded: their clips carry the watermark.
     """
     from app.services.entitlements import watermark_required
@@ -862,25 +844,13 @@ async def maybe_queue_auto_publish(
     auto = effective_platforms(profile, slot_index)
     if not auto:
         return []
-    tiktok_options = None
-    if SocialPlatform.TIKTOK.value in auto:
-        tiktok_options = {
-            "privacy_level": "PUBLIC_TO_EVERYONE",
-            "allow_comment": False,
-            "allow_duet": False,
-            "allow_stitch": False,
-            "brand_organic": False,
-            "brand_content": False,
-            "consented": True,
-            "auto": True,
-        }
     try:
         return await queue_publish(
             session,
             organization_id=organization_id,
             clip_id=clip_id,
             platforms=auto,
-            tiktok_options=tiktok_options,
+            automatic=True,
         )
     except AppError as exc:
         log.info(
@@ -934,6 +904,7 @@ async def list_publications(
             published_at=row.published_at,
             external_url=row.external_url,
             last_error=row.last_error,
+            has_remote_post=bool(row.external_post_id or row.external_url),
             created_at=row.created_at,
         )
         for row in rows
@@ -949,7 +920,7 @@ async def cancel_publication(
         raise NotFoundError("Publication introuvable.", code="publication_not_found")
     if pub.status in (PublicationStatus.PUBLISHED, PublicationStatus.CANCELED):
         return
-    if pub.status not in (
+    if pub.external_post_id or pub.external_url or pub.status not in (
         PublicationStatus.DRAFT,
         PublicationStatus.SCHEDULED,
         PublicationStatus.QUEUED,

@@ -58,6 +58,8 @@ export type ClipPublication = {
   platform: string;
   status: string;
   external_url?: string | null;
+  has_remote_post?: boolean;
+  last_error?: string | null;
 };
 
 export type ClipLive = {
@@ -133,6 +135,7 @@ export type SocialAccount = {
   display_name: string;
   connected_at: string;
   auto_publish?: boolean;
+  last_error?: string | null;
 };
 
 export type SocialAccountList = {
@@ -152,6 +155,7 @@ export type SocialPublication = {
   scheduled_at: string | null;
   published_at: string | null;
   external_url: string | null;
+  has_remote_post?: boolean;
   last_error: string | null;
   created_at: string;
 };

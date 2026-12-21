@@ -45,8 +45,7 @@ def _clip_out(row: clips_service.ClipRow, *, preview_url: str | None) -> ClipOut
         preview_url=preview_url,
         live_title=row.live_title,
         publications=[
-            ClipPublicationOut(platform=platform, status=status, external_url=url)
-            for platform, status, url in row.publications
+            ClipPublicationOut.model_validate(pub, from_attributes=True) for pub in row.publications
         ],
     )
 

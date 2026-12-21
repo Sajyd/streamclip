@@ -80,14 +80,18 @@ export function DashboardLiveUrl({
   const [saving, setSaving] = useState(false);
   const multi = maxSlots > 1;
 
-  useEffect(() => {
+  const sourceKey = JSON.stringify([maxSlots, source.slots.map((slot) =>
+    [slot.mode, slot.platform, slotUrl(slot), slot.auto_publish],
+  )]);
+  const [savedSource, setSavedSource] = useState(sourceKey);
+  if (savedSource !== sourceKey) {
+    setSavedSource(sourceKey);
     const next = source.slots.length ? source.slots.map((slot) => ({ ...slot })) : [emptySlot()];
     setSlots(next);
     setValues(next.map((slot) => slotUrl(slot)));
     setEditing(next.map((slot) => !slotUrl(slot)));
     setActive((current) => Math.min(current, Math.max(0, next.length - 1)));
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- reset when server slots change
-  }, [source.slots.map((slot) => `${slot.mode}:${slot.platform}:${slotUrl(slot)}:${(slot.auto_publish ?? []).join(",")}`).join("\0"), source.max_slots]);
+  }
 
   useEffect(() => {
     onActiveSlotChange?.(active);
@@ -146,6 +150,9 @@ export function DashboardLiveUrl({
       data.set(`mode_${slotIndex}`, item.slot.mode || "watch");
       data.set(`platform_${slotIndex}`, parsed?.platform ?? item.slot.platform ?? "twitch");
       data.set(`channel_${slotIndex}`, item.value);
+      if (!slotUrl(item.slot) && autoPublish?.available) {
+        data.set(`auto_publish_${slotIndex}`, (item.slot.auto_publish ?? []).join(","));
+      }
     });
     setSaving(true);
     try {
@@ -200,6 +207,9 @@ export function DashboardLiveUrl({
       data.set(`mode_${index}`, slot?.mode || "watch");
       data.set(`platform_${index}`, parsed!.platform);
       data.set(`channel_${index}`, trimmed[index]!);
+      if (!slotUrl(slot) && autoPublish?.available) {
+        data.set(`auto_publish_${index}`, (slot?.auto_publish ?? []).join(","));
+      }
     });
 
     const nextSlots = parsedSlots.map((parsed, slotIndex) => ({
@@ -360,6 +370,7 @@ export function DashboardLiveUrl({
               {autoPublish ? (
                 <LiveAutoPublish
                   slotIndex={index}
+                  unsaved={!savedUrl}
                   selected={slot.auto_publish ?? []}
                   available={autoPublish.available}
                   connected={autoPublish.connected}
@@ -408,12 +419,14 @@ export function DashboardLiveUrl({
 
 function LiveAutoPublish({
   slotIndex,
+  unsaved = false,
   selected,
   available,
   connected,
   onSaved,
 }: {
   slotIndex: number;
+  unsaved?: boolean;
   selected: string[];
   available: boolean;
   connected: string[];
@@ -422,12 +435,7 @@ function LiveAutoPublish({
   const t = useTranslations("live");
   const rootRef = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false);
-  const [picked, setPicked] = useState(selected);
   const [saving, setSaving] = useState(false);
-  const selectedKey = selected.join(",");
-  useEffect(() => {
-    setPicked(selectedKey ? selectedKey.split(",") : []);
-  }, [selectedKey]);
   useEffect(() => {
     if (!open) return;
     function onPointer(event: MouseEvent) {
@@ -444,22 +452,23 @@ function LiveAutoPublish({
     };
   }, [open]);
 
-  const summary = picked.length
-    ? PUBLISH_TARGETS.filter((item) => picked.includes(item.id))
-        .map((item) => item.label)
-        .join(", ")
-    : t("autoPublishOff");
+  const summary = PUBLISH_TARGETS
+    .filter((item) => available && connected.includes(item.id) && selected.includes(item.id))
+    .map((item) => item.id === "tiktok" ? t("tiktokReview") : item.label)
+    .join(", ") || t("autoPublishOff");
 
   async function toggle(id: string) {
     if (!connected.includes(id) || saving) return;
-    const next = picked.includes(id) ? picked.filter((item) => item !== id) : [...picked, id];
-    const previous = picked;
-    setPicked(next);
+    const next = selected.includes(id) ? selected.filter((item) => item !== id) : [...selected, id];
+    // A new live has no server-side index until its URL is saved.
+    if (unsaved) {
+      onSaved(next);
+      return;
+    }
     setSaving(true);
     try {
       const result = await saveSlotAutoPublishAction(slotIndex, next);
       if (result.status === "error") {
-        setPicked(previous);
         toast(result.message ?? t("liveNotFound"), "error");
         return;
       }
@@ -500,7 +509,7 @@ function LiveAutoPublish({
           ) : (
             PUBLISH_TARGETS.map((item) => {
               const linked = connected.includes(item.id);
-              const checked = picked.includes(item.id);
+              const checked = selected.includes(item.id);
               if (!linked) {
                 return (
                   <div
@@ -508,7 +517,7 @@ function LiveAutoPublish({
                     className="flex items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-sm text-ink-400"
                   >
                     <span>{item.label}</span>
-                    <a href="/settings" className="text-brand-300 hover:text-brand-200">
+                    <a href={`/settings#social-${item.id}`} className="text-brand-300 hover:text-brand-200">
                       {t("autoPublishConnect")}
                     </a>
                   </div>
@@ -535,7 +544,7 @@ function LiveAutoPublish({
                   >
                     ✓
                   </span>
-                  {item.label}
+                  {item.id === "tiktok" ? t("tiktokReview") : item.label}
                 </button>
               );
             })

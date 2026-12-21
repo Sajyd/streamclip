@@ -9,9 +9,10 @@ from datetime import UTC, datetime
 from typing import Annotated
 from urllib.parse import urlencode
 
+import httpx
 import structlog
 from fastapi import APIRouter, Query, Request, status
-from fastapi.responses import PlainTextResponse, RedirectResponse, Response
+from fastapi.responses import PlainTextResponse, RedirectResponse, Response, StreamingResponse
 
 from app.api.deps import Ctx, CurrentPrincipal
 from app.core import release
@@ -80,6 +81,7 @@ def _account_out(item: social_service.SocialAccountRow) -> SocialAccountOut:
         display_name=item.display_name,
         connected_at=item.connected_at,
         auto_publish=item.auto_publish,
+        last_error=item.last_error,
     )
 
 
@@ -133,17 +135,28 @@ async def social_oauth_callback(
     error: Annotated[str | None, Query()] = None,
 ) -> RedirectResponse:
     base = ctx.settings.public_app_url.rstrip("/")
+    def failed(reason_code: str, reason: str) -> RedirectResponse:
+        query = {"social": "error", "reason_code": reason_code, "reason": reason}
+        platform = social_service.callback_platform(ctx.settings, state)
+        if platform:
+            query["platform"] = platform
+        return RedirectResponse(f"{base}/settings?{urlencode(query)}", status_code=302)
+
     if error or not code or not state:
-        q = urlencode({"social": "error", "reason": error or "missing_code"})
-        return RedirectResponse(f"{base}/settings?{q}", status_code=302)
+        reason = "missing_code"
+        if error:
+            denied = {"access_denied", "user_denied", "user_cancelled"}
+            reason = error if error in denied else "oauth_authorization_failed"
+        return failed(reason, reason)
     try:
         async with ctx.db.system_tx() as session:
             account = await social_service.complete_oauth(
                 session, ctx.settings, code=code, state=state
             )
     except AppError as exc:
-        q = urlencode({"social": "error", "reason": exc.message})
-        return RedirectResponse(f"{base}/settings?{q}", status_code=302)
+        return failed(exc.code, exc.message)
+    except (httpx.HTTPError, ValueError, KeyError):
+        return failed("oauth_exchange_unavailable", "Connexion temporairement indisponible.")
     q = urlencode(
         {"social": "connected", "platform": account.platform.value, "account": str(account.id)}
     )
@@ -209,6 +222,7 @@ async def list_social_publications(
                 published_at=item.published_at,
                 external_url=item.external_url,
                 last_error=item.last_error,
+                has_remote_post=item.has_remote_post,
                 created_at=item.created_at,
             )
             for item in items
@@ -260,8 +274,9 @@ async def tiktok_creator(
     )
 
 
+@router.head("/social/pull/{token:path}")
 @router.get("/social/pull/{token:path}")
-async def social_media_pull(token: str, ctx: Ctx) -> Response:
+async def social_media_pull(token: str, ctx: Ctx, request: Request) -> Response:
     """Unsigned-for-TikTok fetch of a clip we host. The token is the credential."""
     key = social_service.parse_pull_token(ctx.settings, token)
     if ctx.storage is None:
@@ -269,10 +284,19 @@ async def social_media_pull(token: str, ctx: Ctx) -> Response:
             "Le stockage des clips n'est pas disponible.", code="storage_unavailable"
         )
     try:
+        if request.method == "HEAD":
+            size = await ctx.storage.object_size(key)
+            return Response(media_type="video/mp4", headers={"Content-Length": str(size)})
         data = await ctx.storage.get_object(key)
     except Exception as exc:
         raise NotFoundError("Vidéo introuvable.", code="pull_not_found") from exc
-    return Response(content=data, media_type="video/mp4")
+    # Stream the response on our verified domain without redirecting to S3.
+    chunk = 256 * 1024
+    return StreamingResponse(
+        (data[i : i + chunk] for i in range(0, len(data), chunk)),
+        media_type="video/mp4",
+        headers={"Content-Length": str(len(data)), "Cache-Control": "private, no-store"},
+    )
 
 
 @router.post("/clips/{clip_id}/publish", response_model=SocialPublishResult)

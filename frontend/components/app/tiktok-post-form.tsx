@@ -2,9 +2,11 @@
 
 import { useActionState, useEffect, useRef, useState } from "react";
 import { useTranslations } from "next-intl";
+import { useRouter } from "next/navigation";
 
 import { publishClipAction } from "@/app/actions/clips";
 import { tiktokCreatorInfoAction, type TikTokCreatorInfo } from "@/app/actions/social";
+import { PublicationError } from "@/components/app/publication-error";
 import { buttonClasses } from "@/components/ui/button";
 import { useActionToast } from "@/components/ui/toast";
 import { idleState, type FormState } from "@/lib/form-state";
@@ -31,10 +33,12 @@ function privacyLabel(
 export function TikTokPostForm({
   clipId,
   defaultTitle,
+  showPreview = false,
   onDone,
 }: {
   clipId: string;
   defaultTitle: string;
+  showPreview?: boolean;
   onDone?: () => void;
 }) {
   const t = useTranslations("clipsUi");
@@ -60,9 +64,10 @@ export function TikTokPostForm({
     }
   }, [onDone, state.status]);
 
-  useEffect(() => {
-    if (!open) return;
-    const controller = new AbortController();
+  function toggleForm() {
+    setOpen(!open);
+    if (open) return;
+    setInfo(null);
     setLoading(true);
     setLoadError(null);
     setPrivacy("");
@@ -73,6 +78,11 @@ export function TikTokPostForm({
     setBrandOrganic(false);
     setBrandContent(false);
     setTitle(defaultTitle);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
     tiktokCreatorInfoAction(clipId).then((result) => {
       if (controller.signal.aborted) return;
       setLoading(false);
@@ -84,12 +94,13 @@ export function TikTokPostForm({
       setInfo(result.info);
     });
     return () => controller.abort();
-  }, [open, clipId, defaultTitle]);
+  }, [open, clipId]);
 
   const commercialInvalid = disclose && !brandOrganic && !brandContent;
   const blocked =
     !info || !info.canPost || info.watermarked || info.durationExceedsMax || Boolean(info.blockReason);
-  const canSubmit = Boolean(info) && !blocked && privacy !== "" && !commercialInvalid && !pending;
+  const submitting = pending || state.status === "success";
+  const canSubmit = Boolean(info) && !blocked && privacy !== "" && !commercialInvalid && !submitting;
   const brandedDeclaration = brandContent;
   const hover = commercialInvalid ? t("tiktokNeedDisclosure") : undefined;
 
@@ -98,7 +109,8 @@ export function TikTokPostForm({
       <button
         type="button"
         className={buttonClasses({ variant: "secondary", size: "sm" })}
-        onClick={() => setOpen((value) => !value)}
+        onClick={toggleForm}
+        disabled={submitting}
       >
         {open ? t("tiktokClose") : t("tiktokPost")}
       </button>
@@ -118,7 +130,7 @@ export function TikTokPostForm({
           <input type="hidden" name="platform" value="tiktok" />
 
           {loading ? <p className="text-sm text-ink-300">{t("tiktokLoading")}</p> : null}
-          {loadError ? <p className="text-sm text-warn-300">{loadError}</p> : null}
+          {loadError ? <PublicationError platform="tiktok" message={loadError} /> : null}
 
           {info ? (
             <>
@@ -152,7 +164,17 @@ export function TikTokPostForm({
                   {t("tiktokDuration", { max: info.maxDurationSec })}
                 </p>
               ) : null}
-              {info.blockReason ? <p className="text-sm text-warn-300">{info.blockReason}</p> : null}
+              {info.blockReason ? <PublicationError platform="tiktok" message={info.blockReason} /> : null}
+              {showPreview && info.previewUrl ? (
+                <video
+                  controls
+                  playsInline
+                  preload="metadata"
+                  aria-label={t("tiktokPreview")}
+                  src={info.previewUrl}
+                  className="mx-auto max-h-80 max-w-full rounded-lg bg-black"
+                />
+              ) : null}
 
               <label className="block space-y-1">
                 <span className="text-xs font-medium text-ink-300">{t("tiktokTitle")}</span>
@@ -302,7 +324,7 @@ export function TikTokPostForm({
                 title={hover}
                 className={buttonClasses({ className: "w-full" })}
               >
-                {pending ? t("sending") : t("tiktokPublish")}
+                {submitting ? t("sending") : t("tiktokPublish")}
               </button>
             </>
           ) : null}
@@ -318,9 +340,10 @@ export function TikTokCalendarPost({
   clips: Array<{ id: string; title: string; download_available: boolean }>;
 }) {
   const t = useTranslations("clipsUi");
+  const router = useRouter();
   const ready = clips.filter((clip) => clip.download_available);
   const [clipId, setClipId] = useState(ready[0]?.id ?? "");
-  const selected = ready.find((clip) => clip.id === clipId);
+  const selected = ready.find((clip) => clip.id === clipId) ?? ready[0];
   if (ready.length === 0) return null;
   return (
     <section className="surface space-y-4 p-5 sm:p-6">
@@ -331,7 +354,7 @@ export function TikTokCalendarPost({
       <label className="block space-y-1">
         <span className="text-xs font-medium text-ink-300">{t("tiktokChooseClip")}</span>
         <select
-          value={clipId}
+          value={selected?.id}
           onChange={(event) => setClipId(event.target.value)}
           className="w-full max-w-md rounded-xl border border-white/10 bg-ink-900 px-3 py-2 text-sm text-white"
         >
@@ -342,7 +365,15 @@ export function TikTokCalendarPost({
           ))}
         </select>
       </label>
-      {selected ? <TikTokPostForm key={selected.id} clipId={selected.id} defaultTitle={selected.title} /> : null}
+      {selected ? (
+        <TikTokPostForm
+          key={selected.id}
+          clipId={selected.id}
+          defaultTitle={selected.title}
+          showPreview
+          onDone={() => router.refresh()}
+        />
+      ) : null}
     </section>
   );
 }

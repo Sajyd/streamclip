@@ -1,12 +1,12 @@
 """Service metadata, health probes and scheduled maintenance."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
-from sqlalchemy import text
+from sqlalchemy import select, text
 
 from app.api.deps import Ctx, require_cron_secret
 from app.context import AppContext
@@ -175,11 +175,28 @@ async def cron_drain(request: Request, ctx: Ctx) -> dict[str, Any]:
 async def cron_maintenance(request: Request, ctx: Ctx) -> dict[str, Any]:
     """Scheduled entry point: queue the daily housekeeping, then drain every
     due task (including retries left behind by earlier requests)."""
+    from app.models.clips import SocialAccount
+    from app.models.enums import SocialAccountStatus, SocialPlatform
+
     today = datetime.now(UTC).date().isoformat()
     async with ctx.db.system_tx() as session:
         await enqueue(
             session, "maintenance.cleanup", idempotency_key=f"maintenance.cleanup:{today}"
         )
+        expiring = await session.scalars(
+            select(SocialAccount).where(
+                SocialAccount.platform == SocialPlatform.INSTAGRAM,
+                SocialAccount.status == SocialAccountStatus.CONNECTED,
+                SocialAccount.token_expires_at <= datetime.now(UTC) + timedelta(days=7),
+                SocialAccount.token_expires_at > datetime.now(UTC),
+            )
+        )
+        for account in expiring:
+            await enqueue(
+                session, "social.refresh_instagram", {"account_id": str(account.id)},
+                queue="social", organization_id=account.organization_id,
+                idempotency_key=f"instagram-refresh:{account.id}:{today}",
+            )
     summary = await run_due_tasks(
         ctx,
         worker=f"cron-{getattr(request.state, 'request_id', 'unknown')}",
